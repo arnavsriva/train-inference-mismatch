@@ -127,3 +127,41 @@ ends belong here too.
   Compute balance was 786.79 units, so this was not a quota problem.
 - **Possible explanation:** no A100 capacity in the pool at that time.
 - **Follow-up:** keep retrying; the A100 acceptance run is still owed.
+
+## O-007 — P0 acceptance run on an A100: gap 1.02e-2 per token; a different GPU moves log-probs just as much
+
+- **Date:** 2026-11-25
+- **Run id(s):** p0-envcheck-a100 (commit `6846cef`, NVIDIA A100-SXM4-40GB, Colab image
+  `release-colab-external-images_20261118-060058_RC00`, driver 580.82.07, CUDA 13.0);
+  compared with p0-envcheck-l4-dryrun (O-005).
+- **What was seen** (`results/env_report.json`; same settings as O-005):
+  - Clean run: 29 of 29 tests passed, no pin mismatches, working tree clean, all three
+    prompts produced 64 tokens from each engine.
+  - Mean |log-prob gap| per token (HF re-scoring vLLM's tokens): **1.02e-2** over 192
+    tokens; max 1.47e-1. Per prompt: 5.33e-3, 6.34e-3, 1.90e-2.
+  - Mean signed gap (vLLM minus HF): -5.6e-4, +1.3e-3, +2.8e-3. Not consistently positive,
+    so the bias suspected in O-005 is not supported.
+  - First divergence of the greedy continuations: token 21, none, none. At token 21
+    vLLM's top-2 margin is exactly 0.0 (HF's is 0.125), the same exact-tie pattern as on
+    the L4. Argmax flips: 0 of 192.
+  - The largest per-token gaps (5.9e-2 to 1.47e-1) all sit at positions where vLLM's top-2
+    margin is 0.25, within the first 8 tokens.
+  - **A100 vs L4, same engine, same commit, same prompts** (`results/env_report.json` vs
+    `results/env_report_l4_dryrun.json`), mean |log-prob difference| on the common prefix:
+    vLLM 5.9e-3, 6.0e-3, 1.11e-2; HF 1.10e-2, 5.4e-3, 1.28e-2. vLLM's own greedy output
+    for prompt 0 changes at token 21 between the two GPUs, and HF's for prompt 2 changes
+    at token 28.
+  - The A100 was allocated on the 11th round of retries, at 12:57 UTC, about 70 minutes
+    after the first refusal (O-006).
+- **Possible explanation:** the same engine on a different GPU uses different kernels and
+  reduction orders, and in bf16 that is enough to move per-token log-probs by about 1e-2,
+  the same size as the vLLM-vs-HF gap on a single GPU. Exact ties in bf16 logits then turn
+  those small differences into different tokens.
+- **Consequence:** the hardware is part of the mismatch. A gap measured on one GPU type
+  does not transfer to another, and a rollout engine on one GPU type paired with a trainer
+  on another would add a hardware term of comparable size. This is three prompts and one
+  run per GPU, so it is an indication, not a measurement.
+- **Follow-up:** P0 acceptance is met by this run. For the study: keep GPU type fixed
+  within every comparison between conditions, and consider measuring the cross-GPU gap
+  properly (many prompts, repeated runs, including run-to-run variation on one GPU, which
+  has not been measured at all yet).

@@ -231,3 +231,5 @@ revisit it, phase ID (P0-P11).
   Options: record nvcc/gcc versions in every run's metadata; add verl's prebuilt
   `flashinfer-jit-cache` wheel to the pinned set; or turn vLLM's flashinfer sampler off.
   The last two change the stack and need a decision entry before any real run.
+- **Q2 fully answered (2026-11-25):** the A100 runtime has the same image and driver
+  (580.82.07, CUDA 13.0); the pinned stack installed and ran there (OBSERVATIONS O-007).
