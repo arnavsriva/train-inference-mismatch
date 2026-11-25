@@ -18,11 +18,12 @@ Framework: [verl](https://github.com/verl-project/verl) (GRPO). Target: ICML 202
 ## Layout
 
 ```
+configs/base.yaml     settings shared by every run
 configs/conditions/   the only fields allowed to differ between conditions
-configs/models/       model definitions
-configs/runs/         one YAML per run
-src/mismatch_rl/      library code
-scripts/              entry points (env_check.py; launch.py and modal_budget.py to come)
+configs/models/       model identity and size-dependent settings
+configs/runs/         one YAML per run: id, phase, condition, model, seed, steps
+src/mismatch_rl/      library code (metrics, trainer hook, run logging, config resolution)
+scripts/              env_check.py, launch.py, build_summary.py, plot_mismatch.py
 notebooks/            colab_runner.ipynb
 modal/                Modal launch code (multi-GPU and FP8 only)
 results/              env_report.json, summary.parquet; results/raw/ is not in git
@@ -54,6 +55,53 @@ kernels at engine start with the `ninja` installed in the venv, so `.venv/bin` m
 greedy-generates 64 tokens on 3 prompts with each, and writes `results/env_report.json`:
 GPU, CUDA and library versions, the first token where the two engines diverge, and the mean
 absolute log-prob gap per token. That gap is the object of study.
+
+## Running a run
+
+Every run is one YAML in `configs/runs/`, launched by `scripts/launch.py`:
+
+```bash
+python scripts/launch.py --config configs/runs/p1_smoke_c1_qwen05b_gsm8k_s0.yaml
+```
+
+The launcher resolves `base.yaml` + model + condition + run into overrides for verl's GRPO
+trainer, writes `run_meta.json` (git commit, config hash, platform, GPU, library versions),
+prepares the dataset and model at their pinned revisions, and starts training. Running the
+same command again resumes from the latest checkpoint. Add `--dry-run` to see the resolved
+settings without starting anything. With no `WANDB_API_KEY` set, wandb logs offline into
+the run directory (`wandb sync` uploads it later).
+
+Outputs go to `$RESULTS_DIR/raw/<run_id>/` (default `results/raw/`, not in git):
+
+```
+run_meta.json                    what ran, where, on which code
+metrics.jsonl                    one line per step: everything verl logs plus mismatch/*
+histograms/step_NNNNNN.parquet   per-token log-ratio histogram, every hist_freq steps
+train.log                        full console output
+checkpoints/                     every 25 steps
+```
+
+A step that does not log every required metric stops the run, and the launcher exits
+non-zero if any step is missing: missing metrics mean a failed run.
+
+## What is measured
+
+At every training step, for every response token, the trainer's log-prob of the token minus
+the log-prob vLLM reported when it sampled it (`log ratio`; its exponential is the
+importance ratio). `src/mismatch_rl/metrics.py` turns that into: mean and 99th percentile of
+|log ratio|, a k3 estimate of KL(rollout ‖ trainer), max and 99th percentile of the
+importance ratio, and the share of tokens with |log ratio| > 0.1, for all tokens and for
+response positions 0-127, 128-511 and 512+. Where this sits in verl's loop and why is in
+`DECISIONS.md` D-008 and D-009.
+
+## Figures
+
+```bash
+python scripts/build_summary.py                       # raw logs -> results/summary.parquet
+python scripts/plot_mismatch.py --run-id <run_id>     # summary -> results/smoke/<run_id>_mismatch_curve.png
+```
+
+Figures are made from `results/summary.parquet` only, and only `build_summary.py` writes it.
 
 ## Running on Colab
 

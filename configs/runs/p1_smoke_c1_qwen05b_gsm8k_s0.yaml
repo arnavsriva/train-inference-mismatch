@@ -1,0 +1,9 @@
+# P1 smoke test: 20 GRPO steps, condition C1, Qwen2.5-0.5B-Instruct on GSM8K.
+run_id: p1_smoke_c1_qwen05b_gsm8k_s0
+phase: P1
+purpose: smoke
+condition: c1
+model: qwen2.5-0.5b
+seed: 0
+total_steps: 20
+hist_freq: 10        # histograms at steps 10 and 20, so the smoke test exercises that path (default 100)

@@ -196,6 +196,184 @@ revisit it, phase ID (P0-P11).
 - **Revisit if:** the pinned set gains prebuilt flashinfer kernels (see Q5), which would
   remove the need for ninja at run time.
 
+## D-008 — Where rollout and trainer log-probs meet in verl 0.9.1's GRPO loop (data flow)
+
+- **Date:** 2026-11-25
+- **Phase:** P1
+- **Decision:** This entry records how verl 0.9.1 moves log-probs through one GRPO step,
+  read from the source before any P1 code was written. P1 measures at step 4 below.
+  All paths are in the `verl` package at tag v0.9.1.
+
+  verl's default trainer is the "V1" trainer (`trainer.use_v1: true`,
+  `trainer.v1.trainer_mode: sync`): `trainer/main_ppo.py` builds a `PPOTrainerSync`
+  (`trainer/ppo/v1/trainer_sync.py`, base class in `trainer/ppo/v1/trainer_base.py`) and
+  calls `fit()`. Tensors travel between components through a key-value store
+  (TransferQueue), not as function arguments. One step (`_step_once`) is:
+
+  1. **Rollout (vLLM).** `AgentLoopManagerTQ.generate_sequences`
+     (`trainer/ppo/v1/agent_loop_tq.py`) sends each prompt with `temperature`, `top_p`,
+     `top_k` from the rollout config, `repetition_penalty=1.0`, and
+     `logprobs=rollout.calculate_log_probs` (default `True`). The vLLM server
+     (`workers/rollout/vllm_rollout/vllm_async_server.py`) turns that into
+     `SamplingParams(logprobs=0)`, which makes vLLM return the log-prob of the sampled
+     token only, and reads `logprobs[token_id].logprob` for every generated token. The
+     engine runs with `logprobs_mode=processed_logprobs`: the log-prob is taken after
+     temperature, top-k and top-p have been applied. The list becomes the float32 tensor
+     `rollout_log_probs` (`experimental/agent_loop/agent_loop.py`) and is stored with
+     `responses` and `response_mask`.
+  2. **Sample and reward.** The trainer takes a batch of keys from the replay buffer,
+     scores it, and `_balance_batch` may append padding samples (tagged `is_padding`).
+  3. **Recompute (FSDP actor).** `_compute_old_log_prob` calls
+     `actor_rollout_wg.compute_log_prob(batch)` unless
+     `algorithm.rollout_correction.bypass_mode` is true (default false; in bypass mode
+     verl copies `rollout_log_probs` into `old_log_probs` and nothing is recomputed). The
+     worker (`workers/engine_workers.py`, `infer_batch`) runs the FSDP engine in eval mode
+     (`workers/engine/fsdp/transformer_impl.py`): bf16 parameters cast from the fp32
+     masters, bf16 autocast (D-005), logits divided by the rollout temperature, then
+     `logprobs_from_logits`, which uses flash-attn's cross-entropy kernel when flash-attn
+     is importable and a plain log-softmax otherwise. The result is cut to the response
+     tokens and stored as `old_log_probs`, with `entropy`.
+  4. **The meeting point.** At the end of `_compute_old_log_prob` the trainer holds
+     `rollout_log_probs`, `old_log_probs`, `responses` and `response_mask` for the same
+     tokens. verl already calls `calculate_debug_metrics` here
+     (`utils/debug/metrics.py`), which logs `training/rollout_probs_diff_{max,mean,std}`
+     and a Pearson correlation. Those compare probabilities, not log-probabilities.
+  5. **Advantages.** `_compute_advantage` reads both log-prob tensors again and always
+     calls `compute_rollout_correction_and_add_to_batch`
+     (`trainer/ppo/rollout_corr_helper.py`), which logs `rollout_corr/kl`,
+     `rollout_corr/k3_kl`, perplexities and chi-squared in float32. Importance weights are
+     only produced when `rollout_is` is set (default null).
+  6. **Update.** `_update_actor` runs the PPO/GRPO loss with `old_log_probs` as the
+     denominator of the policy ratio.
+  7. **Weight sync.** `PPOTrainerSync.on_step_end` pushes the actor's weights to vLLM
+     (`checkpoint_manager.update_weights`). vLLM starts with `load_format: dummy`, so its
+     weights only ever come from the trainer.
+  8. **Logging.** `_compute_metrics` adds reward, length and timing metrics, and
+     `fit()` sends the whole dict to the tracking backends.
+
+- **Why this matters for the study:**
+  - In the default mode vLLM's log-probs never enter the loss. The loss ratio is
+    trainer-over-trainer. The mismatch acts only through the data: tokens are sampled
+    from the vLLM distribution and then treated as samples from the trainer's.
+  - Rollout at step k and the recompute at step k use the same parameters (the weights
+    synced at the end of step k-1), so `old_log_probs - rollout_log_probs` is engine and
+    precision mismatch only, with no policy staleness mixed in. This holds for the sync
+    trainer; it would not for the async trainers.
+  - With `top_p < 1` or `top_k > 0`, vLLM's processed log-probs are renormalised over
+    the truncated vocabulary while the trainer's are not, which would create a large gap
+    that is configuration, not numerics. verl's defaults (`top_p: 1`, `top_k: -1`,
+    `temperature: 1.0`) avoid this and C1 must keep them.
+- **Alternatives considered:** n/a (a description, not a choice).
+- **Revisit if:** the pinned verl version changes, or a run uses bypass mode or an async
+  trainer mode, where steps 3-5 behave differently.
+
+## D-009 — Design of the P1 measurement layer
+
+- **Date:** 2026-11-25
+- **Phase:** P1
+- **Decision:**
+  - **Definitions.** Per response token, `log ratio = trainer_logp - rollout_logp`
+    (`old_log_probs - rollout_log_probs`); the importance ratio is its exponential,
+    trainer probability over rollout probability. This is verl's own sign convention and
+    the weight C4 will truncate. `src/mismatch_rl/metrics.py` computes, over the tokens
+    where the response mask is on: mean and p99 of |log ratio|, the k3 KL estimate
+    `mean(exp(x) - x - 1)` (an estimate of KL(rollout || trainer)), max and p99 of the
+    importance ratio, and the fraction with |log ratio| > 0.1; the same for response
+    positions 0-127, 128-511 and 512+. All arithmetic is float64.
+  - **Hook.** A subclass of verl's `PPOTrainerSync` (`src/mismatch_rl/trainer.py`)
+    overrides `_compute_old_log_prob`: it calls verl's method unchanged, then reads
+    `rollout_log_probs`, `old_log_probs` and `response_mask` back from the key-value store
+    the same way verl's `_compute_advantage` does, drops padding samples, and adds the
+    metrics to the step's metric dict under `mismatch/`. It overrides `_compute_metrics`
+    to write the complete per-step dict to a JSONL file after verl has assembled it.
+    `src/mismatch_rl/train.py` is verl's own entry point with one change: it installs
+    this subclass under the registry name `sync`.
+  - **Outputs** in `$RESULTS_DIR/raw/<run_id>/`: `metrics.jsonl` (one line per step, every
+    metric verl logs plus ours), `histograms/step_NNNNNN.parquet` (per-token log-ratio
+    histogram, every `hist_freq` steps, default 100), `run_meta.json`. The same metrics go
+    to wandb through verl's logger. A step that lacks a required metric raises.
+- **Why:**
+  - Step 4 of D-008 is the only place the two tensors exist for identical tokens under
+    identical parameters, and it runs before any correction or rejection modifies the
+    mask.
+  - Subclassing keeps the pinned verl untouched and leaves verl's own computation of
+    `old_log_probs` exactly as it is, so the measurement cannot change the training.
+  - The trainer mode name must stay `sync` because verl branches on that string in six
+    places (replay buffer choice, checkpointing); registering under a new name would
+    silently change behaviour.
+  - float64: at the gap sizes seen in P0 (about 1e-2) `exp(x) - x - 1` is about 5e-5,
+    close to float32 rounding of `exp(x)`. verl's own `rollout_corr/k3_kl` is float32 and
+    is kept in the log as a cross-check.
+- **Alternatives considered:** monkeypatching `calculate_debug_metrics` (gets the tensors
+  for free, but has no access to the step number or the run directory); reading verl's
+  `rollout_corr/*` metrics only (no percentiles, no position buckets, float32, and they
+  run after rejection sampling can alter the mask); forking verl (breaks the pin).
+- **Revisit if:** the async trainers are used (the hook is written for `sync` only and
+  asserts `parameter_sync_step == 1`), or metrics per sequence are needed, not per
+  token.
+
+## D-010 — Add TransferQueue to the pinned stack (answers Q4)
+
+- **Date:** 2026-11-25
+- **Phase:** P1
+- **Decision:** `requirements.txt` adds
+  `TransferQueue @ git+https://github.com/Ascend/TransferQueue.git@434f8c476b4be24bc087e6e95070e64efcc739f9`
+  and `requirements.lock` gains that one line (261 packages; every other pin unchanged).
+  No other package from verl's extras is added.
+- **Why:** verl 0.9.1's default trainer imports `transfer_queue` at module level
+  (`trainer/ppo/v1/trainer_base.py`), so a GRPO run cannot start without it, yet it is not
+  among verl's PyPI dependencies. The commit is the one verl 0.9.1's `uv.lock` resolves the
+  package to, following the rule of D-001. Checked on a Colab VM: it installs, the import
+  and pin tests pass, and verl's config composes. Its dependencies were already in the
+  lock. This is a pin addition made before any run exists, not an upgrade.
+- **Alternatives considered:** the PyPI release `TransferQueue>=0.1.10` that verl's PyPI
+  metadata names (a later build than the one verl's lockfile tested); verl's legacy
+  trainer (`trainer.use_v1=false`), which needs no TransferQueue but is deprecated and is
+  not what verl runs by default.
+- **Revisit if:** the smoke test shows another missing package (it would be added the
+  same way, from verl's lockfile), or the git commit becomes unreachable.
+
+## D-011 — The fields that define a condition, and provisional shared settings
+
+- **Date:** 2026-11-25
+- **Phase:** P1
+- **Decision:**
+  - **Condition fields.** `configs/conditions/c1.yaml` sets seven verl fields, and these
+    are the only fields any condition may set: rollout engine (`rollout.name`), rollout
+    precision (`rollout.dtype`), trainer master-weight precision
+    (`actor.fsdp_config.model_dtype`), trainer forward precision
+    (`actor.fsdp_config.mixed_precision`), and the correction settings
+    (`rollout_correction.rollout_is`, `rollout_is_threshold`, `bypass_mode`).
+    `src/mismatch_rl/runconfig.py` rejects a run whose base, model or run file sets any of
+    them, and requires every condition file to set exactly the same keys. Only C1 is
+    written; C0, C2, C3 and C4 are not, because their exact settings are not decided.
+  - **Run structure.** run = `configs/base.yaml` + model file + condition file + run
+    file. The run file may hold only: run_id, phase, purpose, condition, model, seed,
+    total_steps, hist_freq. The seed drives verl's four seed fields. The config hash covers
+    task, model identity, condition, all verl overrides, seed, steps and hist_freq, and not
+    the run id or machine paths.
+  - **Shared settings (provisional).** GRPO with no KL term and no entropy bonus,
+    lr 1e-6, 64 prompts x 8 samples per step, one gradient update per step, prompts up to
+    512 and responses up to 1024 tokens, temperature 1 with no top-p/top-k, validation and
+    checkpoint every 25 steps. Chosen so the smoke test fits one Colab GPU; see Q6.
+  - **Task for P1.** GSM8K in verl's own format (`src/mismatch_rl/data.py` mirrors verl's
+    `examples/data_preprocess/gsm8k.py`), dataset revision pinned, scored by verl's GSM8K
+    reward (strict `#### <number>` match). Model revision pinned to the one P0 measured.
+- **Why:** CLAUDE.md says conditions differ only in the fields listed in the condition
+  files, so the list has to exist before the first run and has to be enforced by code, not
+  by review. The seven fields are the ones the five conditions are defined by (engine,
+  the two precisions, correction). Responses up to 1024 tokens are needed for the 512+
+  position bucket to have any tokens. One update per step keeps the trainer's weights
+  equal to the rollout weights at every measurement (D-008).
+- **Alternatives considered:** leaving `mixed_precision` out of the condition (verl's
+  default equals C1, but C2 has to change it, so it must be a condition field);
+  math-verify as the GSM8K scorer (it is in the pinned set, but verl's GSM8K reward is the
+  one verl's examples and published numbers use); response length 512 (verl's quickstart;
+  leaves the last bucket empty).
+- **Revisit if:** a condition turns out to need a field outside the seven (C3's FP8
+  rollouts probably need a quantisation field: add it to every condition file in one
+  change), or Q6 is answered.
+
 ---
 
 ## Open questions
@@ -233,3 +411,22 @@ revisit it, phase ID (P0-P11).
   The last two change the stack and need a decision entry before any real run.
 - **Q2 fully answered (2026-11-25):** the A100 runtime has the same image and driver
   (580.82.07, CUDA 13.0); the pinned stack installed and ran there (OBSERVATIONS O-007).
+- **Q4 answered (2026-11-25):** TransferQueue is required; nothing else from verl's extras
+  has been needed so far. Recorded as D-010.
+- **Q6 (2026-11-25, P1) — What are the study's GRPO hyperparameters?** `configs/base.yaml`
+  holds provisional values picked for the smoke test (D-011): batch 64 x 8, lr 1e-6, no KL
+  term, one update per step, response length 1024, GSM8K with verl's reward. Batch size,
+  learning rate, KL term, response length, task(s) and the number of steps for the real
+  runs all need a decision before the first full run; changing them later invalidates runs.
+- **Q7 (2026-11-25, P1) — Should study runs use `rollout.full_determinism: true`?** Without
+  it the same seed does not reproduce a run, and greedy validation of identical weights
+  varies by a problem or two (OBSERVATIONS O-011). With it verl seeds every request and
+  sets `VLLM_BATCH_INVARIANT=1`, which changes how vLLM computes and may change the
+  mismatch itself. It would have to be either a setting shared by all conditions or
+  something the study measures on purpose.
+- **Q8 (2026-11-25, P1) — Where should wandb runs go?** The smoke test logged to wandb
+  offline because the VM had no `WANDB_API_KEY`; the offline run is in
+  `results/raw/p1_smoke_c1_qwen05b_gsm8k_s0/wandb/` and can be uploaded with `wandb sync`.
+  For real runs the key has to reach the runtime (a Colab secret named `WANDB_API_KEY`
+  already works in the notebook), and the entity/project should be confirmed
+  (`trainer.project_name` is `mismatch-rl`).

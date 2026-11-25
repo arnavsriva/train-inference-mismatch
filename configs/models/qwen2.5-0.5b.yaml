@@ -1,0 +1,12 @@
+# Qwen2.5-0.5B-Instruct. Model identity plus the settings that depend on model size.
+id: qwen2.5-0.5b
+hf_repo: Qwen/Qwen2.5-0.5B-Instruct
+hf_revision: 7ae557604adf67be50417f59c2c2f167def9a775   # the revision env_check ran on (P0)
+
+verl:
+  actor_rollout_ref.model.enable_gradient_checkpointing: false
+  # Tokens per micro-batch. Memory is dominated by the logits (152k vocabulary): 16384 and
+  # 8192 tokens in the update both ran out of memory on a 24 GB L4 (OBSERVATIONS O-008).
+  actor_rollout_ref.actor.ppo_max_token_len_per_gpu: 4096
+  actor_rollout_ref.rollout.log_prob_max_token_len_per_gpu: 8192
+  actor_rollout_ref.rollout.gpu_memory_utilization: 0.4

@@ -1,0 +1,122 @@
+"""Local per-run logging: one JSONL line per step, plus log-ratio histograms as parquet.
+
+Layout of a run directory ($RESULTS_DIR/raw/<run_id>/):
+
+    run_meta.json                     written by scripts/launch.py before training starts
+    metrics.jsonl                     one line per training step (and one for step 0 validation)
+    histograms/step_000100.parquet    per-token log-ratio histogram, every `hist_freq` steps
+    checkpoints/                      verl's checkpoints
+
+A step that lacks a required metric raises MissingMetricsError: missing metrics mean a
+failed run (CLAUDE.md), and failing at the step is better than finding out afterwards.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import time
+from pathlib import Path
+
+from mismatch_rl.metrics import POSITION_BUCKETS, STAT_NAMES
+
+METRICS_FILE = "metrics.jsonl"
+HIST_DIR = "histograms"
+
+# Required at every training step. Names on the right are verl 0.9.1's.
+REQUIRED_EVERY_STEP: tuple[str, ...] = (
+    "critic/score/mean",  # reward
+    "actor/entropy",
+    "actor/grad_norm",
+    "response_length/mean",
+    *(f"mismatch/{name}" for name in STAT_NAMES),  # gap, k3 KL, max/p99 ratio, frac > 0.1
+    *(f"mismatch/{bucket}/n_tokens" for bucket, _, _ in POSITION_BUCKETS),
+)
+# Required at validation steps: at least one metric under this prefix (validation accuracy).
+VAL_PREFIX = "val-core/"
+
+
+class MissingMetricsError(RuntimeError):
+    pass
+
+
+def _jsonable(value):
+    """Plain Python for json: numpy/torch scalars become floats, nan/inf become null."""
+    if hasattr(value, "item") and not isinstance(value, str | bytes):
+        try:
+            value = value.item()
+        except (ValueError, RuntimeError):
+            return str(value)
+    if isinstance(value, bool | int | str) or value is None:
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    return str(value)
+
+
+def missing_required(metrics: dict, is_val_step: bool) -> list[str]:
+    missing = []
+    for key in REQUIRED_EVERY_STEP:
+        if key not in metrics:
+            missing.append(key)
+        elif _jsonable(metrics[key]) is None:
+            # The headline statistics must be real numbers; only empty position buckets may be nan.
+            missing.append(f"{key} (non-finite)")
+    if is_val_step and not any(key.startswith(VAL_PREFIX) for key in metrics):
+        missing.append(f"{VAL_PREFIX}* (validation accuracy)")
+    return missing
+
+
+class RunLogger:
+    def __init__(self, run_dir: str | os.PathLike, run_id: str):
+        self.run_dir = Path(run_dir)
+        self.run_id = run_id
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        (self.run_dir / HIST_DIR).mkdir(exist_ok=True)
+        self.metrics_path = self.run_dir / METRICS_FILE
+
+    def _append(self, record: dict) -> None:
+        with open(self.metrics_path, "a") as f:
+            f.write(json.dumps(record, allow_nan=False) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+
+    def log_step(self, step: int, metrics: dict, is_val_step: bool) -> None:
+        """Append one training step. Raises MissingMetricsError if a required metric is absent."""
+        missing = missing_required(metrics, is_val_step)
+        record = {"run_id": self.run_id, "step": int(step), "kind": "train", "time": time.time()}
+        record.update({str(k): _jsonable(v) for k, v in metrics.items()})
+        self._append(record)  # written even when incomplete, so the failure can be inspected
+        if missing:
+            raise MissingMetricsError(f"step {step} is missing required metrics: {missing}")
+
+    def log_validation_only(self, step: int, metrics: dict) -> None:
+        """Append a validation-only record (the validation verl runs before step 1)."""
+        record = {"run_id": self.run_id, "step": int(step), "kind": "val_only", "time": time.time()}
+        record.update({str(k): _jsonable(v) for k, v in metrics.items()})
+        self._append(record)
+
+    def save_histogram(self, step: int, rows: list[dict]) -> Path:
+        import pandas as pd
+
+        frame = pd.DataFrame(rows)
+        frame.insert(0, "step", int(step))
+        frame.insert(0, "run_id", self.run_id)
+        path = self.run_dir / HIST_DIR / f"step_{int(step):06d}.parquet"
+        frame.to_parquet(path, index=False)
+        return path
+
+
+def read_metrics(path: str | os.PathLike) -> list[dict]:
+    """Read metrics.jsonl, keeping the last record for each (kind, step).
+
+    A resumed run re-executes the steps after its last checkpoint and appends them again.
+    """
+    latest: dict[tuple[str, int], dict] = {}
+    with open(path) as f:
+        for line in f:
+            if line.strip():
+                record = json.loads(line)
+                latest[(record.get("kind", "train"), record["step"])] = record
+    return [latest[key] for key in sorted(latest, key=lambda k: (k[1], k[0] != "val_only"))]

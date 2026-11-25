@@ -1,0 +1,148 @@
+"""Resolve a run YAML into verl overrides.
+
+A run is configs/base.yaml + one model file + one condition file + the run file:
+
+    configs/base.yaml              settings shared by every run
+    configs/models/<model>.yaml    model identity and size-dependent settings
+    configs/conditions/<c>.yaml    the ONLY fields allowed to differ between conditions
+    configs/runs/<run>.yaml        run id, phase, condition, model, seed, steps
+
+Rules enforced here (CLAUDE.md):
+  * a run file may contain only the keys in RUN_KEYS;
+  * a key set by a condition file may not be set anywhere else;
+  * every condition file must set exactly the same keys.
+
+Standard library plus PyYAML only.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+CONFIG_DIR = REPO_ROOT / "configs"
+
+RUN_KEYS = {"run_id", "phase", "purpose", "condition", "model", "seed", "total_steps", "hist_freq"}
+REQUIRED_RUN_KEYS = {"run_id", "phase", "condition", "model", "seed", "total_steps"}
+DEFAULT_HIST_FREQ = 100
+
+# verl keys that the run seed drives. No config file may set them.
+SEED_KEYS = (
+    "data.seed",
+    "actor_rollout_ref.rollout.seed",
+    "actor_rollout_ref.actor.data_loader_seed",
+    "actor_rollout_ref.actor.fsdp_config.seed",
+)
+# verl keys scripts/launch.py sets itself (machine paths, run identity). No config file may set them.
+LAUNCHER_KEYS = (
+    "actor_rollout_ref.model.path",
+    "data.train_files",
+    "data.val_files",
+    "trainer.experiment_name",
+    "trainer.default_local_dir",
+    "trainer.total_training_steps",
+)
+
+
+class ConfigError(ValueError):
+    pass
+
+
+def _load(path: Path) -> dict:
+    if not path.exists():
+        raise ConfigError(f"missing config file: {path}")
+    data = yaml.safe_load(path.read_text())
+    if not isinstance(data, dict):
+        raise ConfigError(f"{path} must be a YAML mapping")
+    return data
+
+
+def condition_keys(config_dir: Path = CONFIG_DIR) -> set[str]:
+    """The fields a condition may set: the keys of the condition files, which must all agree."""
+    paths = sorted(p for p in (config_dir / "conditions").glob("*.yaml") if not p.name.startswith("."))
+    keysets = {p.name: set(_load(p).get("verl", {})) for p in paths}
+    if not keysets:
+        raise ConfigError("no condition files in configs/conditions/")
+    names = list(keysets)
+    for name in names[1:]:
+        if keysets[name] != keysets[names[0]]:
+            diff = sorted(keysets[name] ^ keysets[names[0]])
+            raise ConfigError(f"condition files {names[0]} and {name} do not set the same fields: {diff}")
+    return keysets[names[0]]
+
+
+def resolve(run_path: Path, config_dir: Path = CONFIG_DIR) -> dict:
+    """Load and validate a run. Returns the pieces, the merged verl overrides and the config hash."""
+    run = _load(Path(run_path))
+    unknown, missing = set(run) - RUN_KEYS, REQUIRED_RUN_KEYS - set(run)
+    if unknown:
+        raise ConfigError(f"{run_path}: keys not allowed in a run file: {sorted(unknown)}")
+    if missing:
+        raise ConfigError(f"{run_path}: missing keys: {sorted(missing)}")
+    run.setdefault("hist_freq", DEFAULT_HIST_FREQ)
+    if Path(run_path).stem != run["run_id"]:
+        raise ConfigError(f"{run_path}: file name must match run_id {run['run_id']!r}")
+
+    base = _load(config_dir / "base.yaml")
+    model = _load(config_dir / "models" / f"{run['model']}.yaml")
+    condition = _load(config_dir / "conditions" / f"{run['condition']}.yaml")
+
+    allowed = condition_keys(config_dir)
+    verl: dict = {}
+    for name, part in (("base.yaml", base), (f"models/{run['model']}.yaml", model)):
+        part_verl = part.get("verl", {})
+        if clash := sorted(set(part_verl) & allowed):
+            raise ConfigError(f"{name} sets fields that belong to a condition: {clash}")
+        if clash := sorted(set(part_verl) & set(verl)):
+            raise ConfigError(f"{name} sets fields already set by base.yaml: {clash}")
+        verl.update(part_verl)
+    verl.update(condition["verl"])
+    if reserved := sorted(set(verl) & (set(SEED_KEYS) | set(LAUNCHER_KEYS))):
+        raise ConfigError(f"config files may not set launcher-owned fields: {reserved}")
+    verl.update({key: run["seed"] for key in SEED_KEYS})
+
+    identity = {
+        "task": base.get("task"),
+        "model": {k: model.get(k) for k in ("id", "hf_repo", "hf_revision")},
+        "condition": condition.get("id"),
+        "verl": verl,
+        "seed": run["seed"],
+        "total_steps": run["total_steps"],
+        "hist_freq": run["hist_freq"],
+    }
+    config_hash = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+    return {
+        "run": run,
+        "task": base.get("task", {}),
+        "model": model,
+        "condition": condition,
+        "condition_fields": sorted(allowed),
+        "verl": verl,
+        "config_hash": config_hash,
+    }
+
+
+def hydra_value(value) -> str:
+    """Format a YAML value for a Hydra command-line override."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int | float):
+        return repr(value)
+    if isinstance(value, list | tuple):
+        return "[" + ",".join(hydra_value(v) for v in value) + "]"
+    if isinstance(value, dict):
+        return "{" + ",".join(f"{k}:{hydra_value(v)}" for k, v in value.items()) + "}"
+    text = str(value)
+    if any(ch in text for ch in " ,[]{}:=\"'") or text == "":
+        return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
+    return text
+
+
+def hydra_overrides(verl: dict) -> list[str]:
+    return [f"{key}={hydra_value(value)}" for key, value in verl.items()]

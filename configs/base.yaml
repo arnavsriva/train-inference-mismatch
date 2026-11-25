@@ -1,0 +1,55 @@
+# Settings shared by every run, whatever the condition, model or seed.
+#
+# PROVISIONAL: these values were chosen so the P1 smoke test runs on one Colab GPU. The
+# hyperparameters for the study itself are not decided yet (DECISIONS.md Q6).
+#
+# `verl:` holds overrides for verl 0.9.1's ppo_trainer config, as dotted keys. Keys that
+# belong to a condition (configs/conditions/*.yaml) must not appear here.
+
+task:
+  name: gsm8k
+  dataset: openai/gsm8k
+  dataset_config: main
+  dataset_revision: 740312add88f781978c0658806c59bc2815b9866
+
+verl:
+  # GRPO
+  algorithm.adv_estimator: grpo
+  algorithm.use_kl_in_reward: false
+  actor_rollout_ref.actor.use_kl_loss: false
+  actor_rollout_ref.actor.entropy_coeff: 0
+  actor_rollout_ref.actor.ppo_epochs: 1
+  actor_rollout_ref.actor.optim.lr: 1.0e-6
+
+  # Batch: 64 prompts x 8 samples = 512 sequences per step, one gradient update per step.
+  data.train_batch_size: 64
+  actor_rollout_ref.rollout.n: 8
+  actor_rollout_ref.actor.ppo_mini_batch_size: 64
+
+  # Lengths. 1024 response tokens so the 512+ position bucket can be populated.
+  data.max_prompt_length: 512
+  data.max_response_length: 1024
+  data.filter_overlong_prompts: true
+  data.truncation: error
+
+  # Sampling. Must stay untruncated: with top_p < 1 or top_k > 0 vLLM's log-probs are
+  # renormalised over a truncated vocabulary and the trainer's are not (DECISIONS.md D-008).
+  actor_rollout_ref.rollout.temperature: 1.0
+  actor_rollout_ref.rollout.top_p: 1.0
+  actor_rollout_ref.rollout.top_k: -1
+  actor_rollout_ref.rollout.calculate_log_probs: true
+  actor_rollout_ref.rollout.tensor_model_parallel_size: 1
+
+  # Trainer mechanics
+  actor_rollout_ref.model.use_remove_padding: true
+  actor_rollout_ref.actor.use_dynamic_bsz: true
+  trainer.nnodes: 1
+  trainer.n_gpus_per_node: 1
+  trainer.total_epochs: 1000          # the step count in the run YAML is what stops a run
+  trainer.save_freq: 25               # CLAUDE.md: checkpoint every 25 steps
+  trainer.test_freq: 25               # CLAUDE.md: validation accuracy every 25 steps
+  trainer.val_before_train: true
+  trainer.resume_mode: auto           # CLAUDE.md: resume from the latest checkpoint
+  trainer.max_actor_ckpt_to_keep: 2
+  trainer.logger: [console, wandb]
+  trainer.project_name: mismatch-rl

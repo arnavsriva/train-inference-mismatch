@@ -9,6 +9,7 @@
 #   numpy 2.3.5 (verl's lock: 2.4.6) - vllm 0.24.0 pins mistral-common==1.11.3, which needs
 #     numpy<2.4 on Python 3.12; verl forces 2.4.6 with a uv override that pip cannot express.
 #   modal 1.6.4 and its dependencies, and verl itself - not in verl's lock.
+#   transferqueue - pinned to the git commit in verl 0.9.1's uv.lock (DECISIONS.md D-010).
 absl-py==2.4.0
 accelerate==1.14.0
 aiohappyeyeballs==2.6.2
@@ -246,6 +247,7 @@ torchaudio==2.11.0
 torchdata==0.11.0
 torchvision==0.26.0
 tqdm==4.68.2
+transferqueue @ git+https://github.com/Ascend/TransferQueue.git@434f8c476b4be24bc087e6e95070e64efcc739f9
 transformers==5.9.0
 triton==3.6.0
 typer==0.25.1

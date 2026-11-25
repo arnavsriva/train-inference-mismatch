@@ -165,3 +165,127 @@ ends belong here too.
   within every comparison between conditions, and consider measuring the cross-GPU gap
   properly (many prompts, repeated runs, including run-to-run variation on one GPU, which
   has not been measured at all yet).
+
+## O-008 — The gradient update runs out of memory on a 24 GB L4 until micro-batches are 4,096 tokens
+
+- **Date:** 2026-11-25
+- **Run id(s):** debug run and first attempt of p1_smoke_c1_qwen05b_gsm8k_s0 (NVIDIA L4,
+  23,034 MiB). Both run directories were removed before the restart; the numbers below are
+  from the launcher output seen during the session.
+- **What was seen:** with `actor.ppo_max_token_len_per_gpu: 16384` the first gradient
+  update failed: `torch.OutOfMemoryError ... this process has 21.02 GiB memory in use`.
+  With 8,192 the smoke test completed step 1 and failed in step 2 with 21.16 GiB in use
+  (20.37 GiB allocated by PyTorch; vLLM, asleep, held 0.8 GiB). With 4,096 (and 8,192 for
+  the forward-only log-prob pass) all 20 steps ran, at about 16.5 GiB.
+- **Possible explanation:** the model is small but its vocabulary is 151,936 tokens, so
+  the logits for 8,192 tokens are 2.5 GB in bf16 and 5 GB in fp32, and the loss, entropy
+  and backward pass hold several copies. Memory scales with tokens per micro-batch, not
+  with model size.
+- **Follow-up:** `configs/models/qwen2.5-0.5b.yaml` now sets 4,096 / 8,192. These only
+  change how a batch is split for gradient accumulation. An A100 could use larger values,
+  but then the setting would depend on the GPU; kept at the L4-safe value.
+
+## O-009 — P1 smoke test: 20 GRPO steps under C1, mismatch small, nonzero, and steady
+
+- **Date:** 2026-11-25
+- **Run id(s):** p1_smoke_c1_qwen05b_gsm8k_s0 (C1, Qwen2.5-0.5B-Instruct, GSM8K, seed 0,
+  NVIDIA L4, config hash `b82569e0...`). Code: commit `9f43f2b` plus the uncommitted P1
+  changes (diff sha256 `369745b4ec20...`, recorded in `run_meta.json`). wandb offline.
+- **What was seen** (`results/summary.parquet`; plot
+  `results/smoke/p1_smoke_c1_qwen05b_gsm8k_s0_mismatch_curve.png`; raw logs in
+  `results/raw/p1_smoke_c1_qwen05b_gsm8k_s0/`). Every required metric was logged at all 20
+  steps; about 150,000 response tokens per step; no non-finite values.
+
+  | per step | min | mean | max |
+  |---|---|---|---|
+  | mean abs. log ratio | 0.0130 | 0.0151 | 0.0174 |
+  | 99th percentile abs. log ratio | 0.130 | 0.144 | 0.157 |
+  | k3 KL(rollout ‖ trainer) | 5.4e-4 | 6.6e-4 | 7.7e-4 |
+  | importance ratio, 99th percentile | 1.118 | 1.123 | 1.128 |
+  | importance ratio, maximum | 1.56 | 2.05 | 2.91 |
+  | share of tokens with abs. log ratio > 0.1 | 3.2% | 3.7% | 4.4% |
+
+  - Mean signed log ratio is negative at every step (-5.4e-4 to -9.1e-4, mean -7.0e-4).
+  - Our float64 k3 and verl's float32 `rollout_corr/k3_kl` agree to within 5e-6 relative
+    at every step.
+  - Training works: mean reward 0.02 at step 1 to 0.36 at step 20; validation accuracy 0.0
+    before training and 0.389 after step 20. About 58 s per step.
+  - The log shows three tracebacks after "Final validation metrics" (a DataLoader worker
+    killed, wandb's exit hook). They occur while Ray tears the trainer down; training had
+    finished and the launcher exited 0.
+- **Possible explanation:** the negative signed mean is what the definition predicts, not
+  a bias: tokens are sampled from the rollout distribution, so the expected log ratio is
+  minus KL(rollout ‖ trainer). The direct estimate (7.0e-4) and the k3 estimate (6.6e-4)
+  agree. The per-token gap (0.015) is of the same order as the P0 env_check gap (0.007 to
+  0.010 on greedy tokens); sampled tokens include lower-probability ones.
+- **Follow-up:** acceptance for P1 is met by this run, with two caveats: it ran on an L4
+  (no A100 could be allocated) and on uncommitted code. Re-running it from the committed
+  tree would give a run whose commit is exact.
+
+## O-010 — Within a run the mismatch tracks entropy, and it is larger late in long responses
+
+- **Date:** 2026-11-25
+- **Run id(s):** p1_smoke_c1_qwen05b_gsm8k_s0
+- **What was seen** (`results/summary.parquet`):
+  - Over the 20 steps, mean abs. log ratio correlates with the actor's entropy at
+    r = 0.91 (entropy 0.49 to 0.80; gap 0.0130 to 0.0174). Its correlation with the step
+    number is 0.43: it rose until about step 14 and fell back as entropy did.
+  - By response position, averaged over steps: positions 0-127: gap 0.0147, k3 6.4e-4,
+    3.7% above 0.1 (62,000 tokens per step); positions 128-511: 0.0147, 6.5e-4, 3.7%
+    (80,000 tokens); positions 512+: 0.0236, 9.0e-4, 4.7% (7,100 tokens).
+  - Histograms (`results/raw/.../histograms/step_000010.parquet`, `step_000020.parquet`):
+    7.4% and 10.8% of tokens have a log ratio inside ±1e-6; the rest split almost evenly
+    between negative (45.7%, 45.6%) and positive (46.9%, 43.7%). One token in 279,000
+    has |log ratio| >= 1.
+- **Possible explanation:** when the model is certain about a token both engines report a
+  log-prob near 0 and agree exactly; where the distribution is flatter, small logit
+  differences move the sampled token's log-prob more. That would produce both the
+  entropy link and the block of exact agreements. The 512+ tokens come from responses
+  that ran long, which in this task are mostly rambling or failed answers with higher
+  entropy, so position and entropy are confounded here.
+- **Follow-up:** 20 steps of one seed. If it holds, the mismatch is partly a function of
+  the policy's entropy, which changes during training and differs between conditions, so
+  comparisons of mismatch between conditions should be made at matched entropy, or with
+  entropy as a covariate. Per-token entropy next to the log ratio would separate position
+  from entropy.
+
+## O-011 — The same weights and seed do not reproduce: validation and step-1 metrics vary between launches
+
+- **Date:** 2026-11-25
+- **Run id(s):** four launches on one NVIDIA L4 (two debug runs, two attempts of
+  p1_smoke_c1_qwen05b_gsm8k_s0). Only the last run's directory was kept; the other values
+  are from launcher output seen during the session.
+- **What was seen:**
+  - Validation before training (the unmodified pretrained weights, greedy decoding, the
+    same 1,319 GSM8K test problems) gave accuracy 0.0, 0.00076, 0.0015 and 0.0: that is
+    0, 1, 2 and 0 problems correct.
+  - Two launches of the smoke config with seed 0, differing only in the micro-batch token
+    limit (which does not touch rollouts), gave at step 1: reward 0.0098 vs 0.0215, mean
+    abs. log ratio 0.01343 vs 0.01347, k3 5.61e-4 vs 5.68e-4.
+- **Possible explanation:** verl's `rollout.full_determinism` is false by default, so
+  requests carry no per-request seed and vLLM batches them in arrival order; with bf16
+  near-ties (P0, O-005) batch composition changes which token wins. Training rollouts are
+  sampled without a fixed seed for the same reason.
+- **Consequence:** the run seed does not make a run reproducible, and validation accuracy
+  has a floor of at least ±1 problem (±0.08 points) from decoding alone. The aggregate
+  mismatch metrics moved by under 2% between the two launches.
+- **Follow-up:** decide whether study runs set `rollout.full_determinism: true` (it also
+  sets `VLLM_BATCH_INVARIANT=1`, which changes vLLM's numerics and so may change the very
+  mismatch being measured). Logged as Open question Q7. Either way, seeds should be
+  treated as labels for independent repeats, not as a way to replay a run.
+
+## O-012 — Colab GPU supply during P1
+
+- **Date:** 2026-11-25
+- **Run id(s):** none (session allocation)
+- **What was seen:** from 13:24 to 13:50 UTC, requests for A100, L4 and G4 all returned
+  `Service Unavailable` (two full rounds); a CPU session and a T4 were allocated at once;
+  an L4 arrived at about 13:52. No A100 was obtained during P1. `colab exec` lost its
+  connection several times ("Connection was lost") while the VM stayed healthy; runs were
+  started detached on the VM so they did not depend on the connection.
+- **Possible explanation:** GPU capacity, not account limits (the account lists A100, L4,
+  G4 and T4 as eligible).
+- **Follow-up:** long runs must not depend on a live client connection; the notebook route
+  has the same weakness when the browser tab disconnects, which is why resume-from-
+  checkpoint was tested (a run killed after its step-2 checkpoint resumed from it and
+  completed with a full log).
