@@ -40,10 +40,15 @@ runs.
 
 ```bash
 uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python -r requirements.txt -c requirements.lock
-.venv/bin/python -m pytest -q tests/test_env.py
-.venv/bin/python scripts/env_check.py
+source .venv/bin/activate
+uv pip install -r requirements.txt -c requirements.lock
+python -m pytest -q tests/test_env.py
+python scripts/env_check.py
 ```
+
+Activate the virtualenv; do not just call `.venv/bin/python`. vLLM compiles its sampler
+kernels at engine start with the `ninja` installed in the venv, so `.venv/bin` must be on
+`PATH` (DECISIONS.md D-007).
 
 `scripts/env_check.py` loads Qwen2.5-0.5B-Instruct in vLLM and in HF transformers,
 greedy-generates 64 tokens on 3 prompts with each, and writes `results/env_report.json`:

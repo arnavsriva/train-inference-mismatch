@@ -178,6 +178,24 @@ revisit it, phase ID (P0-P11).
   append-only rule).
 - **Revisit if:** not applicable. Q4 remains the place where the extras question is decided.
 
+## D-007 — Scripts run with the virtualenv activated and a headless plot backend
+
+- **Date:** 2026-11-25
+- **Phase:** P0
+- **Decision:** Everything that launches project code (the notebook's `sh` helper, the
+  README instructions, and later `scripts/launch.py`) runs it with the virtualenv
+  activated: `VIRTUAL_ENV` set and `<venv>/bin` first on `PATH`, plus `MPLBACKEND=Agg`.
+  This amends D-003, which said only "runs every script with that interpreter".
+- **Why:** Found in the L4 dry run (OBSERVATIONS O-004). vLLM's sampler compiles its
+  kernels at engine start using the `ninja` executable that lives in the venv's `bin`, so
+  calling `<venv>/bin/python` directly fails. Colab's kernel also exports a matplotlib
+  backend that does not exist in the venv, which breaks `import matplotlib` there.
+- **Alternatives considered:** having each script prepend its interpreter's directory to
+  `PATH` (works, but every entry point would need it, and it changes `env_check.py` after
+  the dry run); installing ninja system-wide (unpinned).
+- **Revisit if:** the pinned set gains prebuilt flashinfer kernels (see Q5), which would
+  remove the need for ninja at run time.
+
 ---
 
 ## Open questions
@@ -204,3 +222,12 @@ revisit it, phase ID (P0-P11).
   addition (new decision entry), not an upgrade.
 - **Q3 answered (2026-11-25):** verl's default: fp32 master weights with bf16 mixed
   precision. Recorded as D-005; env_check's HF side was changed to match.
+- **Q2 answered (2026-11-25):** yes for the L4 runtime: driver 580.82.07, CUDA 13.0
+  (OBSERVATIONS O-003). The A100 runtime could not be allocated to confirm (O-006).
+- **Q5 (2026-11-25, P0) — Should the compiler toolchain behind vLLM's sampling kernels be
+  pinned or at least recorded?** flashinfer compiles its sampling module on the VM at
+  engine start, with the Colab image's nvcc (cuda_13.0.r13.0) and gcc (13.3.0). Neither is
+  pinned by `requirements.lock` or written to `env_report.json` (OBSERVATIONS O-004).
+  Options: record nvcc/gcc versions in every run's metadata; add verl's prebuilt
+  `flashinfer-jit-cache` wheel to the pinned set; or turn vLLM's flashinfer sampler off.
+  The last two change the stack and need a decision entry before any real run.
