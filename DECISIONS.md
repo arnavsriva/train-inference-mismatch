@@ -130,6 +130,54 @@ revisit it, phase ID (P0-P11).
 - **Revisit if:** P1 defines the per-step training metric differently (env_check should
   then match it), or Q3 below is answered in a way that changes the HF side.
 
+## D-005 — "FSDP BF16" in C1 means verl's default FSDP precision
+
+- **Date:** 2026-11-25
+- **Phase:** P0
+- **Decision:** In C1, "FSDP BF16" is verl 0.9.1's FSDP engine at its defaults: fp32 master
+  weights (`model_dtype: fp32`), parameters cast to bf16 for the forward and backward pass
+  (FSDP `MixedPrecision(param_dtype=bf16, reduce_dtype=fp32, buffer_dtype=fp32)`), and the
+  forward pass under `torch.autocast(dtype=bf16)`. It does not mean bf16 master weights.
+  `scripts/env_check.py` now runs its HF side the same way: load fp32, cast parameters to
+  `--dtype`, forward under autocast of `--dtype` (no cast and no autocast for float32).
+  This supersedes the "both load bf16 weights" bullet of D-004; the rest of D-004 stands.
+- **Why:** Answer to Q3 from the project owner. C1 is the default condition, and this is
+  what verl does when nothing is overridden, so it is the mismatch people running verl
+  actually have. Confirmed in verl 0.9.1 source: `verl/workers/engine/fsdp/transformer_impl.py`
+  (`_build_module`, `_build_fsdp_module`, the autocast in the forward step) and
+  `verl/trainer/config/engine/fsdp.yaml`.
+- **Alternatives considered:** bf16 master weights (`model_dtype: bf16`): matches vLLM's
+  weight dtype exactly, but is not verl's default and stores the optimizer's target in bf16.
+- **Not settled by this entry:** C2 ("FSDP FP16"). By the same reading it would be verl with
+  `mixed_precision.param_dtype: fp16` over fp32 master weights; confirm when
+  `configs/conditions/` is written.
+- **Known remaining differences between env_check's HF side and the real trainer:** no FSDP
+  wrapper; batch size 1 with no sequence packing (verl's `use_remove_padding` path); no
+  `torch.compile` (verl default `use_torch_compile: true`); log-probs from a float32
+  log-softmax, where verl uses flash-attn's cross-entropy kernel when available. The
+  per-step training metric in P1 must come from the real trainer, not from this script.
+- **Revisit if:** a later pinned verl changes these defaults, or the gap env_check reports
+  differs materially from the gap the trainer itself logs in P1.
+
+## D-006 — Correction to D-001: verl's extras are installable from PyPI
+
+- **Date:** 2026-11-25
+- **Phase:** P0
+- **Decision:** One sentence in D-001, under "Alternatives considered", is wrong and is
+  corrected here. It says installing `verl[vllm,fsdp]` "pulls git-sourced and
+  wheelhouse-only packages (mbridge, cupy-cuda13x, liger-kernel, trl) that plain pip cannot
+  resolve". In fact mbridge, cupy-cuda13x, liger-kernel, trl and TransferQueue are all
+  published on PyPI (checked 2026-11-25). The accurate statement: the extras add about a
+  dozen more packages; verl's own setup takes mbridge from a git commit and flash-attn from
+  its wheelhouse through uv settings that a requirements file does not carry; and none of
+  them is needed to prove the stack. The decision in D-001 is unchanged: the extras are not
+  installed for now (Open question Q4).
+- **Why:** The original sentence was written before checking PyPI. The log is append only,
+  so the fix is a new entry rather than an edit to D-001.
+- **Alternatives considered:** editing D-001 in place before the first commit (breaks the
+  append-only rule).
+- **Revisit if:** not applicable. Q4 remains the place where the extras question is decided.
+
 ---
 
 ## Open questions
@@ -154,3 +202,5 @@ revisit it, phase ID (P0-P11).
   extras add TransferQueue, liger-kernel, cupy-cuda13x, trl and others. The P1 smoke test
   will show whether any are required; adding one before the first real run is a pin
   addition (new decision entry), not an upgrade.
+- **Q3 answered (2026-11-25):** verl's default: fp32 master weights with bf16 mixed
+  precision. Recorded as D-005; env_check's HF side was changed to match.

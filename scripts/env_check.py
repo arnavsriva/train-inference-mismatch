@@ -11,6 +11,9 @@ prompts with each, and reports
 The gap is measured the way training sees it: vLLM's tokens are the rollout, and HF
 re-scores those exact tokens in one teacher-forced forward pass (DECISIONS.md D-004).
 
+The HF side runs at the precision of verl's FSDP trainer (DECISIONS.md D-005): fp32 master
+weights, parameters cast to --dtype for the forward pass, forward under autocast(--dtype).
+
 Usage (on a GPU machine with requirements.txt installed):
     python scripts/env_check.py
 Writes results/env_report.json, and a copy to $RESULTS_DIR if that is set.
@@ -68,6 +71,11 @@ DEFINITIONS = {
         "vLLM chose."
     ),
     "top2_margin": "log-prob of the most likely token minus that of the second most likely.",
+    "hf_precision": (
+        "HF mirrors verl's FSDP trainer defaults: weights loaded as float32, parameters cast to "
+        "the forward dtype (buffers stay float32), forward pass under torch.autocast of that dtype. "
+        "With float32 there is no cast and no autocast."
+    ),
 }
 
 
@@ -168,12 +176,38 @@ def run_vllm(prompt_ids: list[list[int]], args) -> tuple[list[dict], dict]:
     return results, {"engine": engine_kwargs, "sampling": sampling_kwargs}
 
 
-def hf_greedy(model, prompt_ids: list[int], max_new_tokens: int, eos_ids: set[int]) -> dict:
+def load_hf_like_trainer(args):
+    """Load the model at the precision verl's FSDP engine trains at (verl 0.9.1 defaults:
+    model_dtype fp32, MixedPrecision param_dtype bf16, buffer_dtype fp32). FSDP keeps fp32
+    master weights and casts parameters to param_dtype for the forward pass."""
+    import torch
+    from transformers import AutoModelForCausalLM
+
+    model = AutoModelForCausalLM.from_pretrained(args.model, revision=args.revision, dtype=torch.float32)
+    forward_dtype = getattr(torch, args.dtype)
+    if forward_dtype != torch.float32:
+        for param in model.parameters():
+            param.data = param.data.to(forward_dtype)
+    return model.to("cuda").eval()
+
+
+def trainer_autocast(model, dtype: str):
+    """The autocast context verl's FSDP engine wraps its forward pass in (none for fp32)."""
+    import contextlib
+
+    import torch
+
+    if dtype == "float32":
+        return contextlib.nullcontext()
+    return torch.autocast(device_type=model.device.type, dtype=getattr(torch, dtype))
+
+
+def hf_greedy(model, prompt_ids: list[int], max_new_tokens: int, eos_ids: set[int], dtype: str) -> dict:
     """Plain argmax decoding with a KV cache. Hand-rolled rather than model.generate(), so no
     logits processor from generation_config.json can touch the scores."""
     import torch
 
-    with torch.inference_mode():
+    with torch.inference_mode(), trainer_autocast(model, dtype):
         out = model(input_ids=torch.tensor([prompt_ids], device=model.device), use_cache=True)
         tokens, logprobs, margins = [], [], []
         finish_reason = "length"
@@ -195,12 +229,12 @@ def hf_greedy(model, prompt_ids: list[int], max_new_tokens: int, eos_ids: set[in
     return {"token_ids": tokens, "logprobs": logprobs, "top2_margin": margins, "finish_reason": finish_reason}
 
 
-def hf_score(model, prompt_ids: list[int], continuation: list[int]) -> tuple[list[float], list[int]]:
+def hf_score(model, prompt_ids: list[int], continuation: list[int], dtype: str) -> tuple[list[float], list[int]]:
     """Teacher-forced: one forward pass over prompt + continuation. Returns HF's log-prob of
     each continuation token and HF's argmax token at each of those positions."""
     import torch
 
-    with torch.inference_mode():
+    with torch.inference_mode(), trainer_autocast(model, dtype):
         logits = model(
             input_ids=torch.tensor([prompt_ids + continuation], device=model.device), use_cache=False
         ).logits[0]
@@ -270,7 +304,12 @@ def parse_args():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--model", default=MODEL)
     p.add_argument("--revision", default=None, help="HF model revision (default: latest; resolved hash is recorded)")
-    p.add_argument("--dtype", default="bfloat16", choices=["bfloat16", "float16", "float32"])
+    p.add_argument(
+        "--dtype",
+        default="bfloat16",
+        choices=["bfloat16", "float16", "float32"],
+        help="vLLM weight dtype, and the trainer's forward (param + autocast) dtype on the HF side",
+    )
     p.add_argument("--max-new-tokens", type=int, default=64)
     p.add_argument("--max-model-len", type=int, default=1024)
     p.add_argument("--vllm-gpu-fraction", type=float, default=0.35)
@@ -298,7 +337,7 @@ def main() -> int:
         print("ERROR: nvidia-smi found no GPU. This check needs one (Colab: Runtime > Change runtime type).")
         return 1
 
-    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from transformers import AutoTokenizer
 
     tokenizer = AutoTokenizer.from_pretrained(args.model, revision=args.revision)
     # One tokenisation, shared by both engines as token ids, so tokenisation cannot differ.
@@ -315,17 +354,16 @@ def main() -> int:
     import torch
 
     torch.cuda.empty_cache()
-    print(f"== HF transformers: {args.model} ({args.dtype})")
-    model = AutoModelForCausalLM.from_pretrained(args.model, revision=args.revision, dtype=getattr(torch, args.dtype))
-    model = model.to("cuda").eval()
+    print(f"== HF transformers: {args.model} (fp32 master weights, {args.dtype} forward, as verl's FSDP trainer)")
+    model = load_hf_like_trainer(args)
     eos = model.generation_config.eos_token_id
     eos_ids = set(eos if isinstance(eos, list) else [eos]) | {tokenizer.eos_token_id}
     eos_ids.discard(None)
 
     per_prompt = []
     for prompt, ids, v in zip(PROMPTS, prompt_ids, vllm_outs, strict=True):
-        h = hf_greedy(model, ids, args.max_new_tokens, eos_ids)
-        tf_logprobs, tf_argmax = hf_score(model, ids, v["token_ids"])
+        h = hf_greedy(model, ids, args.max_new_tokens, eos_ids, args.dtype)
+        tf_logprobs, tf_argmax = hf_score(model, ids, v["token_ids"], args.dtype)
         entry = {"prompt": prompt, "n_prompt_tokens": len(ids)}
         entry["vllm"] = {**v, "text": tokenizer.decode(v["token_ids"])}
         entry["hf"] = {**h, "text": tokenizer.decode(h["token_ids"])}
@@ -375,7 +413,11 @@ def main() -> int:
             "max_new_tokens": args.max_new_tokens,
             "vllm": vllm_settings,
             "hf": {
-                "weights_dtype": str(next(model.parameters()).dtype),
+                "mirrors": "verl 0.9.1 FSDP engine defaults (model_dtype fp32, mixed precision)",
+                "master_weights_dtype": "torch.float32",
+                "forward_param_dtype": str(next(model.parameters()).dtype),
+                "buffer_dtypes": sorted({str(b.dtype) for b in model.buffers() if b.is_floating_point()}),
+                "autocast_dtype": None if args.dtype == "float32" else f"torch.{args.dtype}",
                 "attn_implementation": getattr(model.config, "_attn_implementation", None),
                 "logprobs_computed_in": "float32",
                 "batch_size": 1,
