@@ -1,0 +1,24 @@
+# mismatch-rl pinned stack. Rationale and exact provenance: DECISIONS.md D-001, D-002.
+# Do not change any line without a DECISIONS.md entry: an upgrade invalidates earlier runs.
+#
+# Target: Linux x86_64, Python 3.12, NVIDIA driver >= 580 (torch 2.11.0 wheels are CUDA 13.0).
+# Install: uv pip install -r requirements.txt -c requirements.lock
+#
+# Core engines: the exact set verl 0.9.1 pins together (its `vllm` + `fsdp` extras).
+verl==0.9.1
+vllm==0.24.0
+torch==2.11.0
+transformers==5.9.0
+# flash-attn 2.8.3 has no PyPI wheel. This is verl's own prebuilt cp312 / torch 2.11.0 / cu130 wheel.
+flash-attn @ https://github.com/verl-project/verl-wheelhouse/releases/download/flash-attention-v2.8.3-py3.12-torch2.11.0/flash_attn-2.8.3-cp312-cp312-linux_x86_64.whl#sha256=578253f946f93be01b31c89f02d6ab8d7d9d52c3d6130e9fef4ade1d8b750b4c
+# Data / analysis / tooling: the versions in verl 0.9.1's uv.lock (what verl CI ran together).
+datasets==5.0.0
+math-verify==0.9.0
+pandas==3.0.3
+pyarrow==24.0.0
+scipy==1.17.1
+matplotlib==3.11.0
+wandb==0.27.2
+pytest==9.1.0
+# Not in verl's lock; newest release that resolves with everything above.
+modal==1.6.4

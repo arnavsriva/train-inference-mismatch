@@ -1,0 +1,28 @@
+# Raw run outputs and checkpoints never go in git (CLAUDE.md).
+results/raw/
+checkpoints/
+*.ckpt
+*.pt
+*.safetensors
+outputs/
+wandb/
+
+# Secrets
+.env
+.env.*
+*.token
+credentials*.json
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+
+# Notebooks / OS / editors
+.ipynb_checkpoints/
+.DS_Store
+.vscode/
+.idea/

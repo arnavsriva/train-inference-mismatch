@@ -1,0 +1,50 @@
+# mismatch-rl — project rules for Claude Code
+
+## What this project is
+A controlled study of train–inference mismatch in LLM RL post-training.
+Rollouts come from vLLM; gradients come from an FSDP trainer. We ask whether
+mismatch lowers RL's reward plateau, slows learning, or both, and whether
+correction fixes either. Framework: verl (GRPO). Target: ICML 2027.
+
+## Conditions (never change their meaning)
+C0 HF sampling (no-mismatch reference, 0.5B only)
+C1 vLLM BF16 + FSDP BF16 (default)
+C2 vLLM FP16 + FSDP FP16
+C3 vLLM FP8 rollouts + FSDP BF16 (H100 only)
+C4 C1 + truncated importance sampling
+
+## Hard rules
+- Every run is one YAML in configs/runs/, launched by scripts/launch.py.
+- Conditions differ ONLY in the fields listed in configs/conditions/*.yaml.
+  A diff between two condition configs outside those fields is a bug.
+- Every run checkpoints every 25 steps and resumes from its latest checkpoint.
+- Log every step: reward, val acc (every 25), rollout-vs-trainer log-prob gap,
+  k3 KL, max/p99 importance ratio, frac |log ratio|>0.1, entropy, grad norm,
+  response length. Missing metrics = failed run.
+- Record git commit, config hash, platform, GPU type, library versions in each run.
+- Pin vllm, verl, torch, transformers versions. No upgrades without a
+  DECISIONS.md entry; an upgrade invalidates earlier runs.
+- Colab = single GPU. Modal = multi-GPU, or FP8. Nothing else goes to Modal.
+- Never launch on Modal without scripts/modal_budget.py approving the cost.
+- Never edit results by hand. Figures come only from results/summary.parquet.
+- Smoke test (20 steps) before any full run.
+
+## Decision and observation log
+- Log every decision in DECISIONS.md and every observation in OBSERVATIONS.md,
+  the same session they happen. Append only; never rewrite or delete entries.
+- Decision entry: date, title, decision, why, alternatives considered,
+  what would make us revisit it, phase ID (P0-P11).
+- Observation entry: date, run id(s), what was seen (with numbers and the
+  path to the plot or log), possible explanation, follow-up if any.
+- Surprises, failed runs, collapses and dead ends are observations too.
+
+## Git: I commit and push, you don't
+- Never run git commit, git push, git tag, git rebase or git reset.
+  Read-only git (status, diff, log) is fine.
+- At the end of each task, give me: the list of changed files, the exact
+  git add / git commit / git push commands, and a commit message in the
+  format "P<n>: <imperative summary>" with a short body of bullet points.
+- Never stage results/raw/, checkpoints, .env files, tokens or credentials.
+
+## When unsure
+Stop and ask. Write the question under "Open questions" in DECISIONS.md.
