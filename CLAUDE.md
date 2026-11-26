@@ -45,6 +45,7 @@ C4 C1 + truncated importance sampling
   git add / git commit / git push commands, and a commit message in the
   format "P<n>: <imperative summary>" with a short body of bullet points.
 - Never stage results/raw/, checkpoints, .env files, tokens or credentials.
+- Never read, print or edit .env; secrets come only from environment variables.
 
 ## When unsure
 Stop and ask. Write the question under "Open questions" in DECISIONS.md.

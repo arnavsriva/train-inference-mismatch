@@ -1,5 +1,6 @@
 # Qwen2.5-0.5B-Instruct. Model identity plus the settings that depend on model size.
 id: qwen2.5-0.5b
+scale: "0.5b"   # wandb tag and plot label; not part of the config hash
 hf_repo: Qwen/Qwen2.5-0.5B-Instruct
 hf_revision: 7ae557604adf67be50417f59c2c2f167def9a775   # the revision env_check ran on (P0)
 

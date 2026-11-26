@@ -1,0 +1,28 @@
+# Modal spending rules, enforced by scripts/modal_budget.py (CLAUDE.md, DECISIONS.md D-017).
+# Changing a cap or adding an exception needs a DECISIONS.md entry.
+
+# Total the project may commit on Modal: the sum over modal/ledger.jsonl of each launch's
+# actual cost once settled, or its worst case (hourly rate x timeout) until then.
+total_cap_usd: 30.0
+
+# Modal's prices, USD per second. Source: https://modal.com/pricing, read 2026-11-25.
+rates:
+  read_on: "2026-11-25"
+  gpu_per_second:
+    L4: 0.000222
+    A10: 0.000306
+    A100-40GB: 0.000583
+    A100-80GB: 0.000694
+    H100: 0.001097
+  cpu_core_per_second: 0.0000131      # physical core
+  memory_gib_per_second: 0.00000222
+
+# What a single-GPU container asks for besides the GPU. The P1 smoke run used 26 GB of RAM.
+resources:
+  cpu_cores: 4
+  memory_gib: 40
+
+# CLAUDE.md: Modal is for multi-GPU runs and FP8 (condition C3) only. A run that is neither
+# is refused unless it is listed here with the decision that allowed it.
+exceptions:
+  p1_check_c1_qwen05b_gsm8k_s0: D-017

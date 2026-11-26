@@ -32,7 +32,12 @@ REQUIRED_PINS = (
 )
 
 # Distribution name -> import name, where they differ.
-IMPORT_NAMES = {"flash-attn": "flash_attn", "math-verify": "math_verify", "transferqueue": "transfer_queue"}
+IMPORT_NAMES = {
+    "flash-attn": "flash_attn",
+    "math-verify": "math_verify",
+    "transferqueue": "transfer_queue",
+    "python-dotenv": "dotenv",
+}
 
 _EXACT = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s;#]+)$")
 _URL = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)\s*@\s*(\S+)$")

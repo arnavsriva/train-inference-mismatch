@@ -1,0 +1,9 @@
+# Pre-freeze check of the shared hyperparameters (DECISIONS.md D-013): C1, seed 0, 100 steps.
+# Reward must rise and training must be stable before configs/base.yaml is frozen.
+run_id: p1_check_c1_qwen05b_gsm8k_s0
+phase: P1
+purpose: hparam_check
+condition: c1
+model: qwen2.5-0.5b
+seed: 0
+total_steps: 100

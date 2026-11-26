@@ -13,15 +13,14 @@ What it does:
 Outputs go to $RESULTS_DIR/raw/<run_id>/ (default: results/raw/<run_id>/). Re-running the
 same command resumes from the latest checkpoint.
 
-Local and Colab single-GPU runs only. Modal launches are separate and need
-scripts/modal_budget.py to approve the cost first.
+This script runs on the machine with the GPU. For Modal, scripts/modal_launch.py asks
+scripts/modal_budget.py to approve the cost and then runs this script inside a container.
 """
 
 from __future__ import annotations
 
 import argparse
 import datetime as dt
-import hashlib
 import json
 import os
 import platform
@@ -29,11 +28,19 @@ import subprocess
 import sys
 from pathlib import Path
 
+from dotenv import load_dotenv
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
+# Secrets come only from environment variables (CLAUDE.md). On a local machine .env supplies
+# WANDB_API_KEY; on Colab and Modal there is no .env and this does nothing, and a variable
+# that is already set (a Colab or Modal secret) is never overridden. Nothing here reads,
+# prints or stores a secret's value.
+load_dotenv(REPO_ROOT / ".env", override=False)
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
 from mismatch_rl import runconfig  # noqa: E402
 from mismatch_rl.pins import installed_version, read_pins  # noqa: E402
+from mismatch_rl.provenance import git_info  # noqa: E402
 
 EXTRA_VERSIONS = ("numpy", "tokenizers", "huggingface-hub", "accelerate", "ray", "flashinfer-python", "triton", "tensordict")
 
@@ -44,19 +51,6 @@ def sh(*cmd: str) -> str | None:
     except (OSError, subprocess.TimeoutExpired):
         return None
     return out.stdout.strip() if out.returncode == 0 else None
-
-
-def git_info() -> dict:
-    commit = sh("git", "rev-parse", "HEAD")
-    status = sh("git", "status", "--porcelain")
-    diff = sh("git", "diff", "HEAD") if commit else None
-    return {
-        "commit": commit,
-        "dirty": bool(status) if commit else None,
-        # Identifies uncommitted changes to tracked files, when there are any.
-        "diff_sha256": hashlib.sha256(diff.encode()).hexdigest() if diff else None,
-        "untracked_or_modified": status.splitlines() if status else [],
-    }
 
 
 def gpu_info() -> list[dict]:
@@ -86,7 +80,18 @@ def library_versions() -> tuple[dict, list[dict]]:
     return versions, mismatches
 
 
-def child_env(run_dir: Path, run_id: str, hist_freq: int) -> dict:
+def wandb_mode() -> str:
+    """How wandb will start: WANDB_MODE if set, else online with a key and offline without one."""
+    return os.environ.get("WANDB_MODE") or ("online" if os.environ.get("WANDB_API_KEY") else "offline")
+
+
+def unsynced_wandb_dirs(run_dir: Path) -> list[Path]:
+    """Offline wandb segments of this run that have not been uploaded yet."""
+    segments = sorted((run_dir / "wandb").glob("offline-run-*"))
+    return [d for d in segments if not any(d.glob("*.synced"))]
+
+
+def child_env(run_dir: Path, run_id: str, hist_freq: int, wandb: dict) -> dict:
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(REPO_ROOT / "src"), env.get("PYTHONPATH")]))
     # Tools installed next to the interpreter (ninja) must be on PATH for vLLM (DECISIONS.md D-007).
@@ -97,10 +102,19 @@ def child_env(run_dir: Path, run_id: str, hist_freq: int) -> dict:
     env["MISMATCH_RUN_DIR"] = str(run_dir)
     env["MISMATCH_RUN_ID"] = run_id
     env["MISMATCH_HIST_FREQ"] = str(hist_freq)
+    # wandb (DECISIONS.md D-015). verl passes project and name itself (trainer.project_name,
+    # trainer.experiment_name = run_id); group, tags and the run id go through the environment.
+    # The wandb run id is the run id, so a relaunch after a disconnect continues the same
+    # wandb run instead of starting a second one.
     env.setdefault("WANDB_DIR", str(run_dir))
-    if "WANDB_API_KEY" not in env and "WANDB_MODE" not in env:
-        # No credentials: log to disk so the run does not stop at a login prompt. Sync later with `wandb sync`.
-        env["WANDB_MODE"] = "offline"
+    env["WANDB_RUN_GROUP"] = wandb["group"]
+    env["WANDB_TAGS"] = ",".join(wandb["tags"])
+    env["WANDB_RUN_ID"] = run_id
+    env["WANDB_RESUME"] = "allow"
+    env["WANDB_SILENT"] = "true"
+    # No key: log to disk so the run does not stop at a login prompt. A key that does not
+    # work is handled inside the training process (src/mismatch_rl/wandb_guard.py).
+    env["WANDB_MODE"] = wandb_mode()
     return env
 
 
@@ -137,6 +151,8 @@ def main() -> int:
     print(f"run        {run_id} ({run['phase']}, condition {resolved['condition']['id']}, model {model['id']}, seed {run['seed']})")
     print(f"config     {resolved['config_hash']}")
     print(f"run dir    {run_dir}")
+    print(f"wandb      {wandb_mode()}: project {resolved['verl']['trainer.project_name']}, name {run_id}, "
+          f"group {resolved['wandb']['group']}, tags {resolved['wandb']['tags']}")  # fmt: skip
     if args.dry_run:
         for line in runconfig.hydra_overrides(resolved["verl"]):
             print("  " + line)
@@ -161,11 +177,15 @@ def main() -> int:
             "os": platform.platform(),
             "machine": platform.machine(),
             "colab_release": os.environ.get("COLAB_RELEASE_TAG"),
+            # Set inside a Modal container (modal/app.py); None elsewhere.
+            "modal": {k: os.environ.get(k) for k in ("MODAL_TASK_ID", "MODAL_IMAGE_ID", "MODAL_REGION", "MODAL_CLOUD_PROVIDER")}
+            if os.environ.get("MODAL_TASK_ID")
+            else None,
         },
         "gpu": gpus,
         "toolchain": toolchain(),
         "library_versions": versions,
-        "wandb_mode": os.environ.get("WANDB_MODE", "online" if "WANDB_API_KEY" in os.environ else "offline"),
+        "wandb_mode": wandb_mode(),
     }
     meta_path = run_dir / "run_meta.json"
     if meta_path.exists():
@@ -189,6 +209,7 @@ def main() -> int:
             "hist_freq": run["hist_freq"],
             "config_hash": resolved["config_hash"],
             "verl_overrides": resolved["verl"],
+            "wandb": {"project": resolved["verl"]["trainer.project_name"], **resolved["wandb"]},
             "launches": [],
         }
     meta["launches"].append(launch_record)
@@ -225,7 +246,7 @@ def main() -> int:
         process = subprocess.Popen(
             command,
             cwd=REPO_ROOT,
-            env=child_env(run_dir, run_id, run["hist_freq"]),
+            env=child_env(run_dir, run_id, run["hist_freq"], resolved["wandb"]),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -237,6 +258,9 @@ def main() -> int:
             log.write(line)
         code = process.wait()
 
+    if pending := unsynced_wandb_dirs(run_dir):
+        print(f"wandb      {len(pending)} offline segment(s) not uploaded yet; upload with:")
+        print(f"           python scripts/wandb_sync.py {run_id}")
     problems = check_complete(run_dir, run["total_steps"])
     if code != 0:
         print(f"FAILED: training exited with code {code}")

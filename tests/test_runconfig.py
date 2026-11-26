@@ -38,6 +38,54 @@ def test_smoke_run_resolves():
     assert r["verl"]["actor_rollout_ref.rollout.top_k"] == -1
 
 
+def test_every_run_file_resolves():
+    for path in sorted((rc.CONFIG_DIR / "runs").glob("*.yaml")):
+        assert rc.resolve(path)["run"]["run_id"] == path.stem
+
+
+def test_shared_settings_match_d013():
+    """The Q6 answer (DECISIONS.md D-013), so a silent edit of base.yaml fails a test."""
+    v = rc.resolve(SMOKE)["verl"]
+    a, r = "actor_rollout_ref.actor.", "actor_rollout_ref.rollout."
+    expected = {
+        "data.train_batch_size": 64, r + "n": 8, a + "ppo_mini_batch_size": 64, a + "ppo_epochs": 1,
+        "data.max_prompt_length": 512, "data.max_response_length": 1024,
+        r + "do_sample": True, r + "temperature": 1.0, r + "top_p": 1.0, r + "top_k": -1,
+        r + "val_kwargs.do_sample": False, r + "val_kwargs.temperature": 0,
+        a + "optim.lr": 1.0e-6, a + "optim.lr_scheduler_type": "constant", a + "optim.lr_warmup_steps": 10,
+        a + "optim.clip_grad": 1.0, a + "optim.weight_decay": 0.0,
+        a + "clip_ratio": 0.2, a + "clip_ratio_low": 0.2, a + "clip_ratio_high": 0.2,
+        a + "loss_agg_mode": "token-mean",
+        a + "use_kl_loss": False, a + "kl_loss_coef": 0.0, "algorithm.kl_ctrl.kl_coef": 0.0,
+        "algorithm.use_kl_in_reward": False, a + "entropy_coeff": 0,
+        r + "full_determinism": False,  # D-014
+        "trainer.test_freq": 25, "trainer.save_freq": 25,
+        "trainer.project_name": "train-inference-mismatch",  # D-015
+    }  # fmt: skip
+    assert {k: v[k] for k in expected} == expected
+
+
+@pytest.mark.parametrize(
+    "key, value, match",
+    [
+        ("actor_rollout_ref.actor.ppo_epochs", 2, "ppo_epochs must be 1"),
+        ("actor_rollout_ref.actor.ppo_mini_batch_size", 32, "one update per rollout batch"),
+        ("actor_rollout_ref.rollout.top_p", 0.95, "not truncated"),
+        ("actor_rollout_ref.rollout.top_k", 50, "not truncated"),
+        ("actor_rollout_ref.rollout.do_sample", False, "do_sample must be true"),
+    ],
+)
+def test_extra_off_policy_sources_are_rejected(configs, key, value, match):
+    edit(configs / "base.yaml", lambda d: d["verl"].update({key: value}))
+    with pytest.raises(rc.ConfigError, match=match):
+        rc.resolve(configs / "runs" / SMOKE.name, configs)
+
+
+def test_wandb_identity():
+    r = rc.resolve(SMOKE)
+    assert r["wandb"] == {"name": r["run"]["run_id"], "group": "C1", "tags": ["0.5b", "C1", "seed0"]}
+
+
 def test_hash_changes_with_seed_and_not_with_run_id(configs):
     run = configs / "runs" / SMOKE.name
     h0 = rc.resolve(run, configs)["config_hash"]

@@ -23,5 +23,9 @@ scipy==1.17.1
 matplotlib==3.11.0
 wandb==0.27.2
 pytest==9.1.0
+# Loads WANDB_API_KEY from a local .env in scripts/launch.py (DECISIONS.md D-015). Already in
+# requirements.lock at this version as a dependency of vllm's server stack; pinned here
+# because the launcher now imports it directly.
+python-dotenv==1.2.2
 # Not in verl's lock; newest release that resolves with everything above.
 modal==1.6.4

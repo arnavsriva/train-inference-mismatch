@@ -23,9 +23,10 @@ configs/conditions/   the only fields allowed to differ between conditions
 configs/models/       model identity and size-dependent settings
 configs/runs/         one YAML per run: id, phase, condition, model, seed, steps
 src/mismatch_rl/      library code (metrics, trainer hook, run logging, config resolution)
-scripts/              env_check.py, launch.py, build_summary.py, plot_mismatch.py
+scripts/              env_check.py, launch.py, wandb_sync.py, build_summary.py, plot_mismatch.py,
+                      plot_training.py, modal_budget.py, modal_launch.py, modal_fetch.py
 notebooks/            colab_runner.ipynb
-modal/                Modal launch code (multi-GPU and FP8 only)
+modal/                Modal app, budget rules and spending ledger (multi-GPU and FP8 only)
 results/              env_report.json, summary.parquet; results/raw/ is not in git
 tests/
 DECISIONS.md          every decision, append only
@@ -68,8 +69,7 @@ The launcher resolves `base.yaml` + model + condition + run into overrides for v
 trainer, writes `run_meta.json` (git commit, config hash, platform, GPU, library versions),
 prepares the dataset and model at their pinned revisions, and starts training. Running the
 same command again resumes from the latest checkpoint. Add `--dry-run` to see the resolved
-settings without starting anything. With no `WANDB_API_KEY` set, wandb logs offline into
-the run directory (`wandb sync` uploads it later).
+settings without starting anything.
 
 Outputs go to `$RESULTS_DIR/raw/<run_id>/` (default `results/raw/`, not in git):
 
@@ -83,6 +83,24 @@ checkpoints/                     every 25 steps
 
 A step that does not log every required metric stops the run, and the launcher exits
 non-zero if any step is missing: missing metrics mean a failed run.
+
+## wandb and secrets
+
+Runs log to the private wandb project `train-inference-mismatch`: run name = run id,
+group = condition, tags = scale, condition, seed (DECISIONS.md D-015). wandb is a viewer;
+`metrics.jsonl` is the source of truth.
+
+The only secret is `WANDB_API_KEY`, and it reaches a run only as an environment variable:
+
+- local machine: copy `.env.example` to `.env` and fill it in; `scripts/launch.py` loads it;
+- Colab: the Colab secret `WANDB_API_KEY` (the notebook exports it);
+- Modal: the Modal secret `wandb`.
+
+`.env` is ignored by git. Never commit it, and never put the key in a config, a log or a
+notebook cell.
+
+A wandb problem never stops a run. With no key, or if wandb cannot start, the run logs
+offline into its run directory; `python scripts/wandb_sync.py <run_id>` uploads it later.
 
 ## What is measured
 
@@ -99,6 +117,7 @@ response positions 0-127, 128-511 and 512+. Where this sits in verl's loop and w
 ```bash
 python scripts/build_summary.py                       # raw logs -> results/summary.parquet
 python scripts/plot_mismatch.py --run-id <run_id>     # summary -> results/smoke/<run_id>_mismatch_curve.png
+python scripts/plot_training.py --run-id <run_id>     # summary -> results/check/<run_id>_training_curve.png
 ```
 
 Figures are made from `results/summary.parquet` only, and only `build_summary.py` writes it.
@@ -112,6 +131,17 @@ environment check, then runs each config in order.
 
 Colab is single-GPU only. Multi-GPU and FP8 runs go to Modal, and only after
 `scripts/modal_budget.py` approves the cost.
+
+## Running on Modal
+
+```bash
+python scripts/modal_launch.py --config configs/runs/<run_id>.yaml --gpu A100-40GB --max-hours 2.5
+python scripts/modal_fetch.py <run_id>          # copy the logs back into results/raw/
+```
+
+The launcher refuses unless `scripts/modal_budget.py` approves: the run must belong on
+Modal (multi-GPU, FP8, or a listed exception) and its worst-case cost must fit in the cap
+in `modal/budget.yaml`. Details are in `modal/README.md` and DECISIONS.md D-017.
 
 ## Rules
 

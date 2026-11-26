@@ -376,6 +376,244 @@ revisit it, phase ID (P0-P11).
 
 ---
 
+## D-012 — The P1 smoke test is not re-run from the committed tree
+
+- **Date:** 2026-11-25
+- **Phase:** P1
+- **Decision:** The P1 smoke run `p1_smoke_c1_qwen05b_gsm8k_s0` stands as it ran: on
+  commit `9f43f2b` plus uncommitted changes (diff sha256 `369745b4ec20…` and the list of
+  untracked files are in its `run_meta.json`), on an L4. It is not repeated from the P1
+  commit `97d2a99`. Decided by the user.
+- **Why:** The smoke test's job is to show that the measurement layer works end to end,
+  and it did. Its numbers are not study results. The P1 commit holds the same code the
+  run used, apart from files written after the run (logs, summary, plot).
+- **Alternatives considered:** re-running 20 steps from `97d2a99` for a clean
+  `git_dirty: false` record (about 25 minutes of L4 time; adds no information about
+  whether the layer works).
+- **Revisit if:** a smoke-run number is ever quoted outside this repo, or a later run
+  from committed code disagrees with it beyond the run-to-run spread in O-011. Every run
+  whose numbers enter `results/summary.parquet` as study data must start from a clean
+  tree.
+
+---
+
+## D-013 — Shared GRPO hyperparameters for the 0.5B grid (answers Q6)
+
+- **Date:** 2026-11-25
+- **Phase:** P1
+- **Decision:** (the user's answer to Q6; values live in `configs/base.yaml`)
+  - **Design goal.** Rollout-vs-trainer mismatch must be the ONLY off-policy source.
+  - **One gradient update per rollout batch.** `ppo_mini_batch_size` = `train_batch_size`
+    = 64 prompts, 8 rollouts each (512 sequences), `ppo_epochs` 1.
+  - **Lengths.** `max_prompt_length` 512, `max_response_length` 1024.
+  - **Sampling.** Training rollouts: temperature 1.0, top_p 1.0, top_k -1 (no truncation).
+    Validation: greedy (`val_kwargs.do_sample` false, temperature 0), one response each.
+  - **Optimiser.** Actor lr 1e-6, constant after 10 warmup steps
+    (`optim.lr_scheduler_type: constant`, `optim.lr_warmup_steps: 10`); gradient clip 1.0
+    (`optim.clip_grad`, the key verl 0.9.1's FSDP engine reads; `grad_clip` is its
+    deprecated alias); weight decay 0.
+  - **Loss.** `clip_ratio` 0.2 symmetric (`clip_ratio_low` = `clip_ratio_high` = 0.2, no
+    clip-higher); `loss_agg_mode` token-mean; `use_kl_loss` false; KL coefficients 0
+    (`actor.kl_loss_coef`, `algorithm.kl_ctrl.kl_coef`, `use_kl_in_reward` false);
+    `entropy_coeff` 0.
+  - **Length of a study run.** 300 steps (`total_steps` in the run YAML), validation every
+    25 steps, checkpoint every 25.
+  - **Before freezing.** Run C1 seed 0 for 100 steps
+    (`configs/runs/p1_check_c1_qwen05b_gsm8k_s0.yaml`). If reward does not rise or training
+    is unstable, propose ONE change (learning rate first) with evidence and wait for the
+    user's approval. After that these values are frozen for all conditions and seeds.
+  - **Enforced in code.** `runconfig.off_policy_problems` rejects a run unless
+    `ppo_epochs` is 1, `ppo_mini_batch_size` equals `train_batch_size`, and training
+    rollouts are sampled with top_p 1.0 and top_k -1. `tests/test_runconfig.py` pins every
+    value above, so an edit of `base.yaml` fails a test.
+- **Details the answer did not specify, set by Claude and open to correction:**
+  - verl's warmup starts from zero: update k uses lr x (k-1)/10 for k <= 10, so the first
+    update changes nothing and the full 1e-6 applies from update 11.
+  - `clip_ratio_c` stays at verl's default 3.0 (the outer "dual clip" bound for negative
+    advantages) and is written into `base.yaml` so it is recorded. With one update per
+    batch the PPO ratio is new-trainer over old-trainer log-probs on unchanged weights,
+    i.e. 1, so no clip bound is ever active in C0 to C3.
+  - AdamW with verl's defaults for everything not listed (betas 0.9/0.999).
+  - The token limit per micro-batch (4096, `configs/models/qwen2.5-0.5b.yaml`, O-008) is
+    part of what gets frozen: micro-batches are accumulated into the one update, so it
+    changes memory use and floating-point summation order, not the algorithm.
+  - `rollout.do_sample: true` and `rollout.full_determinism: false` (D-014) are written
+    out explicitly; both equal verl's defaults.
+- **Why:** With one update per batch on the weights that produced the rollouts, the only
+  difference between the distribution the tokens were sampled from and the one the
+  gradient is taken under is the rollout-vs-trainer mismatch. More epochs or mini-batches
+  would add ordinary PPO off-policy drift on top of it; truncated sampling would add a
+  renormalisation gap (D-008); a KL or entropy term would pull on the policy for reasons
+  other than reward.
+- **Alternatives considered:** several mini-batches or epochs per rollout batch (standard
+  PPO, more sample-efficient, but confounds the study); top_p < 1 for rollouts; a KL term
+  against the initial policy for stability; cosine decay of the learning rate (makes the
+  first 100 steps of a 300-step run differ from a 100-step run; constant does not).
+- **Revisit if:** the 100-step check fails (then exactly one proposed change, with
+  evidence, approved by the user), or a larger model needs different values (a new entry;
+  these are the 0.5B values).
+
+## D-014 — full_determinism stays off for all grid runs; noise is measured with seeds (answers Q7)
+
+- **Date:** 2026-11-25
+- **Phase:** P1
+- **Decision:** (the user's answer to Q7)
+  - `rollout.full_determinism` is OFF for every grid run.
+  - Instead: 3 seeds per condition. The noise floor is the seed-to-seed spread of the
+    fitted A and tau within each condition.
+  - Optional one-off: a 20-step run with `full_determinism` on, only to confirm the code
+    path is correct. Its result goes in OBSERVATIONS.md; it is not a condition. Not run
+    yet.
+  - Possible future condition: batch-invariant kernels (`VLLM_BATCH_INVARIANT=1`, what
+    verl's `full_determinism` switches on in vLLM). Not numbered and not part of the grid;
+    adding it would be a new decision and must not change the meaning of C0 to C4.
+- **Why:** Deterministic kernels change the numerics being studied, so turning them on
+  would be a separate condition and not a neutral setting; they also slow training.
+  O-011 already shows the size of the problem they would solve: the same weights and seed
+  give validation results that differ by a problem or two, and step-1 rewards that differ.
+- **Consequence:** a seed labels an independent repeat; it does not replay a run. Claims
+  about a difference between conditions have to be compared against the within-condition
+  spread over the 3 seeds.
+- **Alternatives considered:** `full_determinism` on for all conditions (reproducible
+  runs, but every condition would then be measured under kernels nobody trains with);
+  one seed per condition (no noise floor).
+- **Revisit if:** the seed-to-seed spread turns out as large as the differences between
+  conditions (then more seeds, or the batch-invariant condition, would be needed).
+
+## D-015 — wandb destination, how the key reaches a run, and .env handling (answers Q8)
+
+- **Date:** 2026-11-25
+- **Phase:** P1
+- **Decision:** (the user's answer to Q8)
+  - **Destination.** Private project `train-inference-mismatch` under the user's personal
+    entity (academic licence). Run name = run_id, group = condition, tags = [scale,
+    condition, seed], e.g. `0.5b`, `C1`, `seed0`.
+  - **Source of truth.** The local `metrics.jsonl` stays the source of truth; figures come
+    only from `results/summary.parquet`. wandb is a viewer.
+  - **Key.** `WANDB_API_KEY` is in `.env` in the repo root on the local machine.
+    `scripts/launch.py` calls `load_dotenv()` at the top. On Colab the same variable comes
+    from the Colab secret `WANDB_API_KEY`, on Modal from the Modal secret `wandb`;
+    `load_dotenv()` does nothing there (no `.env`), and never overrides a variable that
+    is already set.
+  - **.env is off limits.** Never read, print, copy or edit `.env`; never write the key
+    anywhere else. Added to CLAUDE.md: "Never read, print or edit .env; secrets come only
+    from environment variables."
+  - **Failures.** If wandb fails, the run switches to `WANDB_MODE=offline` and is synced
+    later. A wandb failure never stops a run.
+  - **Repo hygiene.** `.gitignore` covers `.env`, `.env.*`, `!.env.example`, `.netrc`,
+    `wandb/`, `results/raw/`, `checkpoints/`, `__pycache__/`, `*.pt`, `*.safetensors`.
+    `.env.example` holds only `WANDB_API_KEY=`.
+  - **Pin.** `python-dotenv==1.2.2` added to `requirements.txt`. It was already in
+    `requirements.lock` at that version (a dependency of vLLM's server stack, and the
+    version in verl 0.9.1's own lock), so nothing installed changes and no earlier run is
+    invalidated.
+- **How it is implemented (Claude's choices, open to correction):**
+  - verl passes project and name to `wandb.init` itself (`trainer.project_name`,
+    `trainer.experiment_name` = run_id). Group and tags go through `WANDB_RUN_GROUP` and
+    `WANDB_TAGS`, set by the launcher. The scale tag is a new `scale` field in the model
+    YAML.
+  - The wandb run id is set to the run_id with `WANDB_RESUME=allow`, so relaunching a run
+    after a disconnect continues the same wandb run instead of creating a second one.
+  - The entity is not written in the repo. wandb uses `WANDB_ENTITY` if it is set and
+    otherwise the default entity of the key's account, which is assumed to be the personal
+    one. Project visibility is a server-side setting; code cannot make a project private.
+  - `src/mismatch_rl/wandb_guard.py` wraps `wandb.init`, `wandb.log` and `wandb.finish`
+    inside the training process: a failed init retries offline, then disabled; a failed
+    log or finish is reported (exception class name only) and swallowed.
+  - With no key at all the launcher starts wandb offline, as before.
+    `scripts/wandb_sync.py <run_id>` uploads a run's offline segments.
+- **Why:** one private place to watch runs, grouped the way the grid is laid out, without
+  the key ever entering the repo, a log or a results file; and without wandb, an outside
+  service, being able to cost a run.
+- **Alternatives considered:** `wandb login` on each machine (writes the key to `.netrc`,
+  another place for it to live); reading `.env` by hand in the launcher (more code that
+  touches the secret than one library call); a connectivity check before the run (an extra
+  network round trip, and it cannot cover failures later in the run; the in-process guard
+  covers both).
+- **Revisit if:** the default entity turns out not to be the personal one (then set
+  `WANDB_ENTITY` next to the key), or runs are moved to another tracker.
+- **Note on the P1 smoke run:** its offline wandb segment was recorded under the old
+  project name `mismatch-rl`. Syncing it as is would create a project of that name; it is
+  better left unsynced.
+
+---
+
+## D-016 — Correction to D-013: the PPO ratio is close to 1 but not exactly 1
+
+- **Date:** 2026-11-25
+- **Phase:** P1
+- **Decision:** One sentence in D-013 is wrong and is corrected here; D-013 is left as
+  written. D-013 says that with one update per batch the PPO ratio is 1, "so no clip bound
+  is ever active in C0 to C3". The P1 smoke run shows otherwise: `actor/pg_clipfrac` was
+  nonzero in most steps (mean 3.8e-4, max 1.4e-3 of response tokens) and `actor/ppo_kl`
+  ranged from -1.9e-4 to +1.3e-4 (OBSERVATIONS O-013). The outer bound `clip_ratio_c` was
+  never active (`pg_clipfrac_lower` was 0 at every step).
+- **Why:** The trainer computes log-probs for the same tokens on the same weights twice,
+  once without gradients to get `old_log_probs` and once in the update, and the two passes
+  do not agree exactly. So there is a third, small numerical gap inside the trainer, next
+  to the rollout-vs-trainer gap this study is about, and the 0.2 clip acts on a few tokens
+  in a few thousand because of it.
+- **What does not change:** the values in D-013 and `configs/base.yaml`. The clip settings
+  are the user's; `actor/pg_clipfrac`, `actor/pg_clipfrac_lower` and `actor/ppo_kl` are
+  already logged at every step, so the size of this effect is on record for every run.
+- **Alternatives considered:** editing D-013 in place (the log is append only).
+- **Revisit if:** the clipped share grows during a run or differs between conditions; then
+  it is a confound and needs its own measurement (see Q11).
+
+---
+
+## D-017 — The 100-step C1 check runs on Modal (one exception), with a $30 cap enforced by modal_budget.py
+
+- **Date:** 2026-11-25
+- **Phase:** P1
+- **Decision:**
+  - **Exception.** The 100-step pre-freeze check `p1_check_c1_qwen05b_gsm8k_s0` (D-013)
+    runs on Modal, on one A100 40GB. Decided by the user ("use modal") after Colab refused
+    both an A100 and an L4 for about 25 minutes (`Service Unavailable`). GPU type chosen by
+    the user. CLAUDE.md's rule is unchanged: Modal is for multi-GPU and FP8 runs, and this
+    run is neither. It is allowed as a named exception, not as a new rule.
+  - **Budget.** Total Modal cap for the project: $30, set by the user. This launch was
+    approved by the user at about $3.30 expected and at most $6.52 (2.5 h timeout x
+    $2.61/h: A100 40GB $2.10, 4 cores $0.19, 40 GiB RAM $0.32; prices from
+    modal.com/pricing read 2026-11-25).
+  - **How the cost rule is enforced (new code).** `scripts/modal_budget.py` approves a
+    launch only if (1) the run is multi-GPU, or FP8 (condition C3), or listed under
+    `exceptions` in `modal/budget.yaml` with its decision id; (2) the GPU has a price in
+    that file; (3) the worst case, hourly rate x timeout, fits in what is left of the cap.
+    Approvals go to the append-only `modal/ledger.jsonl`. `modal/app.py` refuses to define
+    the Modal app without a fresh, unused approval id, and takes GPU type and timeout from
+    the approval. `scripts/modal_launch.py` does both steps. After a run,
+    `modal_budget.py --settle` replaces the worst case with the hours actually used.
+  - **Same run, different host.** Inside the container the run starts exactly as on
+    Colab: `python scripts/launch.py --config <yaml>`, same YAML, same pinned stack
+    (`requirements.txt` + `requirements.lock`). Outputs go to the Modal Volume
+    `mismatch-rl`; `scripts/modal_fetch.py` copies the logs back. The git commit and
+    uncommitted-change hash are read on the launching machine and recorded in
+    `run_meta.json`, together with Modal's task and image ids.
+- **Platform differences from Colab (recorded, not controlled):** base image
+  `nvidia/cuda:13.0.2-devel-ubuntu24.04` with Modal's Python 3.12 (Colab: its own Ubuntu
+  24.04 image, Python 3.12.3 from uv); host driver 610.57.04 / CUDA 13.3 (Colab: 580.82.07
+  / CUDA 13.0); the compiler that builds vLLM's sampling kernels comes from that image
+  (Q5). Each run's `run_meta.json` records GPU, driver, nvcc and gcc.
+- **wandb.** D-015 expects a Modal secret named `wandb`. It does not exist in the Modal
+  workspace, and creating it would mean copying the key out of `.env`, which Claude must
+  not do. This run therefore logs to wandb offline on the Volume; the user can create the
+  secret, and `scripts/wandb_sync.py` uploads the offline run.
+- **Client version.** `requirements.txt` pins modal 1.6.4; the launching machine has 1.4.2
+  installed. `scripts/modal_launch.py` runs the pinned client through `uvx` instead of
+  changing the local installation.
+- **Why:** the check blocks the P2 runs and Colab had no GPU to give. A cap enforced in
+  code, against the worst case and before anything starts, is what CLAUDE.md asks for
+  ("never launch on Modal without scripts/modal_budget.py approving the cost").
+- **Alternatives considered:** keep waiting for Colab (free of extra cost, unknown delay);
+  an L4 on Modal (same GPU as the smoke test, about $2.60, slower); changing CLAUDE.md so
+  single-GPU runs may go to Modal in general (a larger decision than one run needs; see
+  Q12).
+- **Revisit if:** Colab stays unavailable for the grid (then Q12 has to be answered), or
+  the $30 cap is reached.
+
+---
+
 ## Open questions
 
 - **Q1 (2026-11-25, P0) — Where is the git remote?** This directory is not a git
@@ -430,3 +668,36 @@ revisit it, phase ID (P0-P11).
   For real runs the key has to reach the runtime (a Colab secret named `WANDB_API_KEY`
   already works in the notebook), and the entity/project should be confirmed
   (`trainer.project_name` is `mismatch-rl`).
+- **Q6 answered (2026-11-25):** the user set the 0.5B hyperparameters; recorded as D-013.
+  They are frozen once the 100-step C1 seed-0 check passes and the user approves.
+- **Q7 answered (2026-11-25):** `full_determinism` off for all grid runs, 3 seeds per
+  condition, noise floor from the seed-to-seed spread. Recorded as D-014.
+- **Q8 answered (2026-11-25):** private project `train-inference-mismatch` under the
+  user's personal entity; key from `.env` locally and from platform secrets elsewhere.
+  Recorded as D-015.
+- **Q9 (2026-11-25, P1) — What exactly are the fitted A and tau?** D-014 measures the noise
+  floor as the seed-to-seed spread of "the fitted A and tau". Claude's reading, not yet
+  confirmed: a saturating fit of the reward curve, reward(t) = A * (1 - exp(-t / tau))
+  (plus the starting reward), with A the plateau and tau the time constant. Needed before
+  the analysis code is written: the functional form, whether it is fitted to training
+  reward or validation accuracy, and whether the 10 warmup steps are part of the fit.
+- **Q10 (2026-11-25, P1) — Which GPU type do the grid runs use?** P0 found that the same
+  engine gives different numbers on an A100 and an L4, by about as much as the
+  vLLM-vs-HF gap (O-007), so mixing GPU types inside the grid would confound conditions
+  with hardware. Colab does not always have an A100 (O-006, O-012). Options: one GPU type
+  for the whole grid and wait for it; whatever arrives, with GPU type recorded and treated
+  as a nuisance factor; or L4 throughout because it is the one that can be had.
+- **Q11 (2026-11-25, P1) — Is the trainer's own pass-to-pass gap small enough to ignore?**
+  The design goal is that rollout-vs-trainer mismatch is the only off-policy source
+  (D-013). The trainer's no-gradient pass and its update pass disagree slightly on the
+  same weights, enough for the PPO clip to act on about 4 tokens in 10,000 (D-016, O-013).
+  Options: accept it and report `actor/pg_clipfrac` and `actor/ppo_kl` per condition;
+  measure it per token like the main mismatch (a second set of metrics from the update
+  pass); or remove it by making the two passes batch identically. Not blocking the
+  100-step check.
+- **Q12 (2026-11-25, P1) — If Colab keeps refusing GPUs, may single-GPU grid runs go to Modal?**
+  D-017 allows one run as an exception. The 0.5B grid is single-GPU (Colab by CLAUDE.md).
+  If it moves, CLAUDE.md's Modal rule and the $30 cap both need changing, and Q10 (one GPU
+  type for the whole grid) has to be settled first, because Modal can supply an A100 on
+  demand and Colab often cannot.
+

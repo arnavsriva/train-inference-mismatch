@@ -7,10 +7,12 @@ A run is configs/base.yaml + one model file + one condition file + the run file:
     configs/conditions/<c>.yaml    the ONLY fields allowed to differ between conditions
     configs/runs/<run>.yaml        run id, phase, condition, model, seed, steps
 
-Rules enforced here (CLAUDE.md):
+Rules enforced here (CLAUDE.md, DECISIONS.md D-011 and D-013):
   * a run file may contain only the keys in RUN_KEYS;
   * a key set by a condition file may not be set anywhere else;
-  * every condition file must set exactly the same keys.
+  * every condition file must set exactly the same keys;
+  * mismatch is the only off-policy source: one gradient update per rollout batch, and
+    training rollouts sampled from the untruncated distribution.
 
 Standard library plus PyYAML only.
 """
@@ -75,6 +77,24 @@ def condition_keys(config_dir: Path = CONFIG_DIR) -> set[str]:
     return keysets[names[0]]
 
 
+def off_policy_problems(verl: dict) -> list[str]:
+    """Settings that would add an off-policy source besides rollout-vs-trainer mismatch (D-013)."""
+    actor, rollout = "actor_rollout_ref.actor.", "actor_rollout_ref.rollout."
+    problems = []
+    if verl.get(actor + "ppo_epochs") != 1:
+        problems.append(f"{actor}ppo_epochs must be 1, got {verl.get(actor + 'ppo_epochs')!r}")
+    if verl.get(actor + "ppo_mini_batch_size") != verl.get("data.train_batch_size"):
+        problems.append(
+            f"{actor}ppo_mini_batch_size ({verl.get(actor + 'ppo_mini_batch_size')!r}) must equal "
+            f"data.train_batch_size ({verl.get('data.train_batch_size')!r}): one update per rollout batch"
+        )
+    if verl.get(rollout + "do_sample") is not True:
+        problems.append(f"{rollout}do_sample must be true")
+    if verl.get(rollout + "top_p") != 1.0 or verl.get(rollout + "top_k") != -1:
+        problems.append(f"{rollout}top_p must be 1.0 and top_k -1: training rollouts are not truncated")
+    return problems
+
+
 def resolve(run_path: Path, config_dir: Path = CONFIG_DIR) -> dict:
     """Load and validate a run. Returns the pieces, the merged verl overrides and the config hash."""
     run = _load(Path(run_path))
@@ -103,6 +123,8 @@ def resolve(run_path: Path, config_dir: Path = CONFIG_DIR) -> dict:
     verl.update(condition["verl"])
     if reserved := sorted(set(verl) & (set(SEED_KEYS) | set(LAUNCHER_KEYS))):
         raise ConfigError(f"config files may not set launcher-owned fields: {reserved}")
+    if problems := off_policy_problems(verl):
+        raise ConfigError("mismatch must be the only off-policy source (D-013): " + "; ".join(problems))
     verl.update({key: run["seed"] for key in SEED_KEYS})
 
     identity = {
@@ -123,6 +145,13 @@ def resolve(run_path: Path, config_dir: Path = CONFIG_DIR) -> dict:
         "condition_fields": sorted(allowed),
         "verl": verl,
         "config_hash": config_hash,
+        # How the run is filed in wandb (D-015): name = run_id, group = condition,
+        # tags = [scale, condition, seed].
+        "wandb": {
+            "name": run["run_id"],
+            "group": str(condition.get("id")),
+            "tags": [str(model.get("scale", model.get("id"))), str(condition.get("id")), f"seed{run['seed']}"],
+        },
     }
 
 

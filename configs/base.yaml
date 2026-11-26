@@ -1,10 +1,16 @@
-# Settings shared by every run, whatever the condition, model or seed.
+# Settings shared by every run, whatever the condition, model or seed (DECISIONS.md D-013).
 #
-# PROVISIONAL: these values were chosen so the P1 smoke test runs on one Colab GPU. The
-# hyperparameters for the study itself are not decided yet (DECISIONS.md Q6).
+# Design goal: rollout-vs-trainer mismatch must be the ONLY off-policy source. So there is
+# exactly one gradient update per rollout batch, training rollouts are sampled from the
+# untruncated distribution, and nothing but the policy-gradient term is in the loss.
+#
+# STATUS: on trial. These values are frozen for all conditions and seeds once the 100-step
+# C1 seed-0 check (D-013) has passed and the user has approved them. Do not change a value
+# here without a DECISIONS.md entry: a change invalidates every earlier run.
 #
 # `verl:` holds overrides for verl 0.9.1's ppo_trainer config, as dotted keys. Keys that
 # belong to a condition (configs/conditions/*.yaml) must not appear here.
+# The step count is not here: it is `total_steps` in the run YAML (300 for study runs).
 
 task:
   name: gsm8k
@@ -13,18 +19,37 @@ task:
   dataset_revision: 740312add88f781978c0658806c59bc2815b9866
 
 verl:
-  # GRPO
+  # GRPO, policy-gradient term only: no KL anywhere, no entropy bonus.
   algorithm.adv_estimator: grpo
   algorithm.use_kl_in_reward: false
+  algorithm.kl_ctrl.kl_coef: 0.0
   actor_rollout_ref.actor.use_kl_loss: false
+  actor_rollout_ref.actor.kl_loss_coef: 0.0
   actor_rollout_ref.actor.entropy_coeff: 0
-  actor_rollout_ref.actor.ppo_epochs: 1
-  actor_rollout_ref.actor.optim.lr: 1.0e-6
 
-  # Batch: 64 prompts x 8 samples = 512 sequences per step, one gradient update per step.
+  # PPO clip: 0.2 on both sides (no clip-higher), token-mean loss. clip_ratio_c is verl's
+  # default outer bound for negative advantages (dual clip), written out so it is recorded.
+  actor_rollout_ref.actor.clip_ratio: 0.2
+  actor_rollout_ref.actor.clip_ratio_low: 0.2
+  actor_rollout_ref.actor.clip_ratio_high: 0.2
+  actor_rollout_ref.actor.clip_ratio_c: 3.0
+  actor_rollout_ref.actor.loss_agg_mode: token-mean
+
+  # Batch: 64 prompts x 8 rollouts = 512 sequences per step, and ONE gradient update on
+  # them: ppo_mini_batch_size == train_batch_size and ppo_epochs == 1 (runconfig checks it).
   data.train_batch_size: 64
   actor_rollout_ref.rollout.n: 8
   actor_rollout_ref.actor.ppo_mini_batch_size: 64
+  actor_rollout_ref.actor.ppo_epochs: 1
+
+  # Optimiser: AdamW (verl default), lr 1e-6, linear warmup over the first 10 updates then
+  # constant, no weight decay, gradient norm clipped at 1.0.
+  # verl's warmup starts at zero: update k uses lr * (k-1)/10 for k <= 10, full lr from 11.
+  actor_rollout_ref.actor.optim.lr: 1.0e-6
+  actor_rollout_ref.actor.optim.lr_scheduler_type: constant
+  actor_rollout_ref.actor.optim.lr_warmup_steps: 10
+  actor_rollout_ref.actor.optim.weight_decay: 0.0
+  actor_rollout_ref.actor.optim.clip_grad: 1.0
 
   # Lengths. 1024 response tokens so the 512+ position bucket can be populated.
   data.max_prompt_length: 512
@@ -32,13 +57,24 @@ verl:
   data.filter_overlong_prompts: true
   data.truncation: error
 
-  # Sampling. Must stay untruncated: with top_p < 1 or top_k > 0 vLLM's log-probs are
-  # renormalised over a truncated vocabulary and the trainer's are not (DECISIONS.md D-008).
+  # Training rollouts: sampled, temperature 1, no truncation. Must stay untruncated: with
+  # top_p < 1 or top_k > 0 vLLM's log-probs are renormalised over a truncated vocabulary
+  # and the trainer's are not (DECISIONS.md D-008).
+  actor_rollout_ref.rollout.do_sample: true
   actor_rollout_ref.rollout.temperature: 1.0
   actor_rollout_ref.rollout.top_p: 1.0
   actor_rollout_ref.rollout.top_k: -1
   actor_rollout_ref.rollout.calculate_log_probs: true
   actor_rollout_ref.rollout.tensor_model_parallel_size: 1
+  # Deterministic kernels are OFF for every grid run (DECISIONS.md D-014).
+  actor_rollout_ref.rollout.full_determinism: false
+
+  # Validation: greedy, one response per problem.
+  actor_rollout_ref.rollout.val_kwargs.do_sample: false
+  actor_rollout_ref.rollout.val_kwargs.temperature: 0
+  actor_rollout_ref.rollout.val_kwargs.top_p: 1.0
+  actor_rollout_ref.rollout.val_kwargs.top_k: -1
+  actor_rollout_ref.rollout.val_kwargs.n: 1
 
   # Trainer mechanics
   actor_rollout_ref.model.use_remove_padding: true
@@ -52,4 +88,4 @@ verl:
   trainer.resume_mode: auto           # CLAUDE.md: resume from the latest checkpoint
   trainer.max_actor_ckpt_to_keep: 2
   trainer.logger: [console, wandb]
-  trainer.project_name: mismatch-rl
+  trainer.project_name: train-inference-mismatch   # wandb project (DECISIONS.md D-015)

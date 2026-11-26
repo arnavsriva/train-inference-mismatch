@@ -289,3 +289,140 @@ ends belong here too.
   has the same weakness when the browser tab disconnects, which is why resume-from-
   checkpoint was tested (a run killed after its step-2 checkpoint resumed from it and
   completed with a full log).
+
+## O-013 — The trainer disagrees with itself between its two passes, enough to trigger the PPO clip
+
+- **Date:** 2026-11-25
+- **Run id(s):** p1_smoke_c1_qwen05b_gsm8k_s0 (re-read of
+  `results/raw/p1_smoke_c1_qwen05b_gsm8k_s0/metrics.jsonl`; no new run)
+- **What was seen:** with one gradient update per rollout batch the PPO ratio compares the
+  trainer's log-probs in the update pass with its own `old_log_probs` on unchanged
+  weights, so it should be 1 everywhere. It is not:
+  - `actor/pg_clipfrac` (share of response tokens where the 0.2 clip changed the loss):
+    min 0, mean 3.8e-4, max 1.4e-3 over the 20 steps;
+  - `actor/ppo_kl` (mean old minus new log-prob): between -1.9e-4 and +1.3e-4, mean -1.1e-5;
+  - `actor/pg_clipfrac_lower` (outer bound, `clip_ratio_c` 3.0): 0 at every step.
+  For scale, the rollout-vs-trainer gap in the same run had 3.7% of tokens beyond 0.1 in
+  |log ratio|.
+- **Possible explanation:** the two passes batch the sequences differently (the
+  no-gradient pass packs up to 8192 tokens per micro-batch, the update 4096) and run under
+  bf16 autocast, so the same token gets slightly different logits; a few tokens with a
+  near-zero probability move by more than 20%. Not verified: the per-token values of the
+  update pass are not logged, only these aggregates.
+- **Follow-up:** D-016 corrects the claim in D-013 that the clip is never active. Whether
+  this needs its own per-token measurement is Open question Q11. The three metrics are
+  logged at every step of every run, so the 100-step check will show whether the clipped
+  share changes over training.
+
+## O-014 — Colab refused every GPU request for the 100-step check; it ran on Modal instead
+
+- **Date:** 2026-11-25
+- **Run id(s):** none (session allocation), then p1_check_c1_qwen05b_gsm8k_s0
+- **What was seen:** from about 16:50 to 17:15 UTC one A100 request and one L4 request to
+  Colab each waited about 10 minutes and returned `Service Unavailable`; a second round
+  was under way when the user stopped it and moved the run to Modal (D-017). On Modal an
+  A100 40GB was allocated at once. First image build: about 3 minutes (261 packages
+  resolved, the same count as `requirements.lock`). 93 of 93 tests passed inside the
+  container before training started.
+- **Platform as recorded in `run_meta.json`:** NVIDIA A100-SXM4-40GB, driver 620.70.06
+  (Modal's documentation said 610.57.04), Python 3.12.1, gVisor kernel, AWS us-east. The
+  CUDA compiler is the same build as Colab's (`cuda_13.0.r13.0/compiler.36424714_0`), gcc
+  13.3.0, same ninja.
+- **Cost:** 100 steps took about 0.9 hours of container time; at $2.61/h that is about
+  $2.35 (computed, settled in `modal/ledger.jsonl`; Modal's billing page is the authority).
+  Mean step time 26.7 s, against 58 s on the L4. Host RAM in use reached 37.5 GB (26 GB
+  on Colab's L4 VM), close to the 40 GiB requested.
+- **Possible explanation:** Colab GPU capacity, as in O-006 and O-012.
+- **Follow-up:** Q12 (may single-GPU grid runs go to Modal) and Q10 (one GPU type for the
+  grid). If more runs go to Modal, raise the memory request above 40 GiB.
+
+## O-015 — 100-step C1 check of the D-013 hyperparameters: reward rises, training is stable
+
+- **Date:** 2026-11-25
+- **Run id(s):** p1_check_c1_qwen05b_gsm8k_s0 (C1, seed 0, 100 steps, Modal A100 40GB,
+  config hash `372835dd…`, code `97d2a99` plus uncommitted changes, diff sha256
+  `4b626ba2…`, wandb offline). Launcher verdict: "OK: 100 steps, every required metric
+  logged at every step."
+- **Where:** `results/summary.parquet`; plots
+  `results/check/p1_check_c1_qwen05b_gsm8k_s0_training_curve.png` and
+  `results/check/p1_check_c1_qwen05b_gsm8k_s0_mismatch_curve.png`; raw logs in
+  `results/raw/p1_check_c1_qwen05b_gsm8k_s0/`.
+- **What was seen (means over the step ranges):**
+
+  | steps | training reward | entropy | grad norm | response length |
+  |---|---|---|---|---|
+  | 1-10 (warmup) | 0.013 | 0.57 | 0.17 | 323 |
+  | 11-25 | 0.123 | 0.69 | 0.48 | 283 |
+  | 26-50 | 0.465 | 0.40 | 0.72 | 235 |
+  | 51-75 | 0.588 | 0.17 | 0.82 | 212 |
+  | 76-100 | 0.645 | 0.14 | 0.90 | 196 |
+
+  - Validation accuracy (greedy, 1,319 problems): 0.000 before training, 0.365 at step
+    25, 0.482 at 50, 0.506 at 75, 0.527 at 100.
+  - Reward stays near 0.01 for the 10 warmup steps, then climbs; the 10-step mean passes
+    0.5 at step 45. It is still rising at step 100, slowly (0.588 to 0.645 over the last
+    50 steps; validation +2 points per 25 steps).
+  - Stability: no non-finite values; the largest one-step drop in reward is 0.16 (steps 73
+    and 79), within the step-to-step scatter of a 64-prompt batch; no reversal of the
+    trend. The learning rate was 1e-6 from step 10 on, as configured.
+  - Gradient norm rises throughout and exceeded the 1.0 clip at 4 steps (66, 79, 83, 94),
+    never above 1.08.
+  - Entropy falls from about 0.6 to 0.13 by step 60 and then stays flat. Responses get
+    shorter (323 to 196 tokens); under 1% hit the 1024-token limit.
+- **Possible explanation:** ordinary GRPO behaviour on an easy task: the policy becomes
+  more decided and more concise as it learns the answer format and the arithmetic.
+- **Reading against D-013's test:** reward rises and training is stable, so no change is
+  proposed. Two things to keep in view in the 300-step runs, neither a reason to change a
+  value now: the gradient norm is trending into the clip, so the clip will probably act
+  regularly after step 100; and entropy is already low with no entropy bonus.
+- **Follow-up:** the user's approval to freeze `configs/base.yaml` as it is.
+
+## O-016 — During training the average mismatch falls with entropy while its tail grows
+
+- **Date:** 2026-11-25
+- **Run id(s):** p1_check_c1_qwen05b_gsm8k_s0
+  (`results/check/p1_check_c1_qwen05b_gsm8k_s0_mismatch_curve.png`)
+- **What was seen:**
+  - Mean |log ratio|: 0.0134 in steps 1-10, 0.0160 in steps 11-25 (its peak, 0.0171), then
+    down to 0.0095 to 0.0099 from step 51 on. Its correlation with the actor's entropy
+    across the 100 steps is r = 0.97 (0.91 in the 20-step smoke run, O-010).
+  - The tail moves the other way. The 99th percentile of |log ratio| rises steadily from
+    0.131 to 0.189. The k3 KL estimate ends higher than it started (5.6e-4 in steps 1-10,
+    7.7e-4 in steps 76-100). The largest importance ratio in a step grows from about 1.8
+    to about 3.5 on average, above 3 in 25 of 100 steps, with a maximum of 7.7 at step 78.
+    The 99th-percentile importance ratio stays at 1.12 throughout.
+  - Share of tokens beyond 0.1: 3.2% at the start, 4.3% at the entropy peak, about 3.0%
+    at the end.
+  - Our float64 k3 and verl's own `rollout_corr/k3_kl` agree within 5e-6 relative at every
+    step.
+  - Step 1 on the A100 gave mean |log ratio| 0.01349; the two L4 launches gave 0.01343 and
+    0.01347 (O-011). The rollout-vs-trainer gap looks the same on both GPUs at the start.
+- **Possible explanation:** as the policy sharpens, most tokens have one near-certain
+  choice, where the two engines agree closely, so the average gap shrinks. The tokens that
+  remain uncertain, and the rare low-probability tokens that still get sampled, carry
+  larger relative errors, so the tail gets heavier. Not tested.
+- **Follow-up:** a single summary such as the mean gap would say mismatch halves during
+  training while KL and the extreme ratios say it grows. The analysis should report both.
+  C4's truncation threshold (2.0 in `c1.yaml`'s shared field) would have acted on the
+  largest ratio in most steps after step 25.
+
+## O-017 — On the A100 the trainer's two passes agree exactly; on the L4 they did not
+
+- **Date:** 2026-11-25
+- **Run id(s):** p1_check_c1_qwen05b_gsm8k_s0 (Modal A100 40GB) against
+  p1_smoke_c1_qwen05b_gsm8k_s0 (Colab L4)
+- **What was seen:** `actor/ppo_kl` and `actor/pg_clipfrac` were exactly 0 at all 100
+  steps of the A100 run: the log-probs in the update pass equalled `old_log_probs` on
+  every one of about 120,000 response tokens per step. In the L4 smoke run `ppo_kl` was
+  nonzero and the clip acted in 12 of 20 steps (O-013). The micro-batch token limits were
+  the same in both runs (4096 for the update, 8192 for the no-gradient pass).
+- **Possible explanation:** on the A100 the result for one sequence does not depend on
+  which other sequences share its micro-batch, and on the L4 it does (different GPU
+  kernels chosen for the same operation). The two runs also differ in platform (Modal vs
+  Colab, driver 620 vs 580) and in shared settings that should not touch a forward pass,
+  so the GPU type is the likely cause but not an established one.
+- **Follow-up:** this answers part of Q11 (on an A100 there is no trainer-internal gap to
+  worry about) and adds weight to Q10: the GPU type changes more than speed, so the grid
+  should use one type. A 20-step C1 run on a Modal L4, or on a Colab A100, would separate
+  GPU type from platform.
+

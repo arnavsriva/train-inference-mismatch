@@ -35,9 +35,12 @@ class MismatchTaskRunner(_undecorated(verl_main.TaskRunnerV1)):
         # Runs inside the Ray actor process, which is where verl looks the trainer class up.
         from verl.trainer.ppo.v1 import trainer_base
 
+        from mismatch_rl import wandb_guard
         from mismatch_rl.trainer import MismatchTrainerSync
 
         trainer_base.TRAINER_REGISTRY["sync"] = MismatchTrainerSync
+        if "wandb" in config.trainer.logger:
+            wandb_guard.install()  # a wandb failure must never stop a run (D-015)
         return super().run(config)
 
 
