@@ -54,7 +54,7 @@ def main() -> int:
     print(
         f"APPROVED {record['approval_id']}: {record['run_id']} on {record['n_gpus']} x {record['gpu']}, "
         f"${record['hourly_usd']:.2f}/h, timeout {record['max_hours']} h, worst case ${record['worst_case_usd']:.2f} "
-        f"(cap ${record['total_cap_usd']:.2f}, committed before ${record['committed_before_usd']:.2f})"
+        f"({record['budget_line']} line: cap ${record['cap_usd']:.2f}, committed before ${record['committed_before_usd']:.2f})"
     )
     env = dict(os.environ, MISMATCH_MODAL_APPROVAL=record["approval_id"])
     command = [*modal_command(), "run", "--detach", "modal/app.py"]

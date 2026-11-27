@@ -614,6 +614,193 @@ revisit it, phase ID (P0-P11).
 
 ---
 
+## D-018 — The shared hyperparameters in configs/base.yaml are frozen
+
+- **Date:** 2026-11-26
+- **Phase:** P1
+- **Decision:** (the user's) `configs/base.yaml` is frozen as of the 100-step C1 check: the
+  values of D-013, unchanged, for all conditions and seeds. The file's status comment now
+  reads "frozen 2026-11-26, see DECISIONS.md". From here no hyperparameter changes without
+  the user's explicit approval and a new DECISIONS.md entry.
+- **Why:** the check D-013 asked for passed (OBSERVATIONS O-015, run
+  `p1_check_c1_qwen05b_gsm8k_s0`): training reward rose from 0.013 (steps 1-10) to 0.645
+  (steps 76-100), greedy validation accuracy from 0.000 to 0.527, with no non-finite
+  values and no collapse, so no change was proposed. Conditions are only comparable if
+  everything outside the condition fields is identical, and a value changed after the
+  first grid run would invalidate that run.
+- **How it is held in place:** `tests/test_runconfig.py` pins the D-013 values and checks
+  the status line, so an edit of the file fails a test. The config hash of the check run
+  (`372835dd…`) is pinned in a test too: adding the launcher features of D-019 and D-021
+  did not move it. CLAUDE.md now carries the rule.
+- **Alternatives considered:** a longer check before freezing (300 steps would show the
+  plateau, but that is P2's run and it must already use the final values); freezing only
+  the optimiser settings and leaving logging keys free (one frozen file is easier to
+  check than a list of which keys count).
+- **Revisit if:** the P2 300-step run shows instability the 100-step check could not (the
+  gradient norm reached the 1.0 clip in 4 of the last 35 steps, O-015), or a larger model
+  needs different shared values. Either way: the user's approval and a new entry first.
+
+---
+
+## D-019 — GPU type: the grid runs on A100; C3 gets a matched C1 baseline on H100 (answers Q10)
+
+- **Date:** 2026-11-26
+- **Phase:** P1
+- **Decision:** (the user's answer to Q10)
+  - **Grid.** All 0.5B grid runs (C0, C1, C2, C4, all seeds) run on an A100 80GB. An A100
+    40GB only if the 80GB is unavailable, and the GPU type is recorded in every row.
+  - **L4.** Only for smoke tests and evaluation, never for grid runs.
+  - **Launcher.** `scripts/launch.py` refuses to start a grid run if the GPU is not an
+    A100, with a clear error, unless the run config sets `allow_gpu` explicitly.
+  - **C3 baseline.** C3 needs Hopper, so there is a matched baseline: C1 at 0.5B on Modal
+    H100:1, seeds 0-2, run ids `q05b__c1h100__s{0,1,2}`. C3 is compared ONLY against this
+    baseline. The same runs serve as a cross-hardware check (C1 on A100 vs C1 on H100),
+    reported in the paper.
+- **Why:** the GPU type changes the numbers, not just the speed. P0 found the same engine
+  giving different log-probs on an A100 and an L4, by about as much as the vLLM-vs-HF gap
+  (O-007); in P1 the trainer's two passes agreed exactly on the A100 and not on the L4
+  (O-013, O-017). Mixing GPU types inside a comparison would confound condition with
+  hardware. C3 cannot run on an A100, so it gets its own same-hardware reference instead
+  of being compared across hardware.
+- **How it is implemented (Claude's choices, open to correction):**
+  - *What counts as a grid run.* Every run except one with `purpose: smoke`. A run file
+    that leaves `purpose` out is therefore held to the rule. No evaluation-only run type
+    exists yet; when one is added its purpose joins the any-GPU list.
+  - *The check.* `runconfig.gpu_problem()`: the GPU's name as `nvidia-smi` reports it must
+    contain `A100`, or, if the run file has `allow_gpu: <type>`, that type (C3 and the
+    baseline will set `allow_gpu: H100`). It runs in `launch.py` before the run directory
+    is created. 40GB and 80GB are both accepted; on a 40GB the launcher prints that the
+    80GB is preferred. `--dry-run` prints the rule.
+  - *`allow_gpu` is not in the config hash.* So `q05b__c1h100__s0` has the same config
+    hash as the A100 C1 seed-0 run, which is what "matched" means and can be checked.
+  - *Recorded in every row.* `results/summary.parquet` already had a `gpu` column from
+    `run_meta.json`. It now lists every GPU a run used across relaunches, not only the
+    first, so a relaunch on other hardware cannot go unseen. Existing rows are unchanged.
+  - *Modal.* The three baseline run ids are listed under `exceptions` in
+    `modal/budget.yaml`, tied to H100; `modal_budget.py` refuses them, and C3, on any
+    other GPU type. CLAUDE.md's Modal rule now names the baseline.
+  - *Not done yet.* The three run YAMLs are not written: a run file needs a `phase`, and
+    which phase holds C3 and its baseline has not been stated (Q15). In wandb they will
+    sit in group `C1` with the A100 runs; the run id and the recorded GPU tell them apart.
+- **Alternatives considered** (from Q10): whatever GPU Colab hands out, with GPU type as a
+  nuisance factor (cheaper to schedule, but hardware noise is the size of the effect);
+  L4 throughout because it is the one that can always be had (slowest, and the trainer
+  disagrees with itself there, O-013); comparing C3 on H100 with C1 on A100 (confounds
+  FP8 with Hopper).
+- **Revisit if:** A100s cannot be had in practice even with the fallback of D-020; or the
+  A100 40GB and 80GB turn out to give different numbers (Q14), which would make "A100" two
+  hardware types.
+
+---
+
+## D-020 — Single-GPU runs may fall back to Modal, under conditions, with a separate $150 cap (answers Q12)
+
+- **Date:** 2026-11-26
+- **Phase:** P1
+- **Decision:** (the user's answer to Q12)
+  - CLAUDE.md is updated: single-GPU runs may go to Modal only if (a) Colab has failed to
+    assign an A100 for 24 hours or the Colab quota is exhausted, AND (b) the user approves
+    each batch.
+  - Fallback runs use Modal A100-80GB (not H100) to keep the hardware identical.
+  - Total fallback cap: $150, tracked as a separate line in the ledger and enforced by
+    `scripts/modal_budget.py`.
+  - Every fallback run and its reason is logged in OBSERVATIONS.md.
+- **Why:** Colab refused GPUs repeatedly in P0 and P1 (O-006, O-012, O-014), and the grid
+  is 12 single-GPU runs that all need the same GPU type (D-019). Without a fallback the
+  grid depends on Colab's supply; with an unconditional one, the "Colab first" rule and
+  the spending limit would mean nothing.
+- **How it is enforced (Claude's choices, open to correction):**
+  - `modal/budget.yaml` has a `fallback` block: `cap_usd: 150`, `gpu: A100-80GB`, and a
+    list of `batches`, empty today. One batch is one approval by the user: an id, the day
+    it was approved, the reason (`colab_no_a100_24h` or `colab_quota_exhausted`), the id of
+    the OBSERVATIONS.md entry that records it, and the run ids. Claude adds a batch only
+    after the user approves it in the conversation.
+  - `modal_budget.py` approves a single-GPU, non-FP8, non-exception run only if it is in
+    such a batch, the batch has all four fields, the observation id exists as a heading in
+    OBSERVATIONS.md, the GPU asked for is A100-80GB, and the worst case fits in what is
+    left of the $150. Anything else is refused with the reason.
+  - The script cannot verify the 24 hours itself. That claim lives in the observation
+    entry, which has to exist before a launch is approved, and in the user's approval.
+  - **Ledger.** The user's message names `modal_ledger.csv`. The ledger that exists and is
+    committed is `modal/ledger.jsonl` (D-017), append only, with three kinds of record per
+    launch. It is kept, and every new approval carries `budget_line: main` or `fallback`;
+    records from before this decision count as main. `modal_budget.py --status` shows the
+    two lines separately: main $30.00 cap, $2.35 committed; fallback $150.00 cap, $0.00
+    committed. If a CSV is wanted, it can be produced from the JSONL.
+  - The $30 cap of D-017 is unchanged and is now the main line: multi-GPU, FP8 and the
+    listed exceptions.
+- **Alternatives considered:** one combined cap (a slow week on Colab could then use up
+  the money meant for C3); letting any single-GPU run go to Modal (CLAUDE.md's rule would
+  mean nothing); fallback on whatever GPU Modal has free (breaks D-019).
+- **Revisit if:** the fallback line is used up before the grid is complete, or Colab's
+  supply makes the fallback the normal path, in which case running the whole grid on
+  Modal A100-80GB would be the cleaner design.
+
+---
+
+## D-021 — Pre-registered analysis: the learning-curve fit, its uncertainty and the comparisons (answers Q9)
+
+- **Date:** 2026-11-26
+- **Phase:** P1
+- **Decision:** (the user's answer to Q9, recorded as given; fixed before any grid run exists)
+  - **Primary metric:** greedy validation accuracy, evaluated every 25 steps.
+  - **Model:** R(t) = A - (A - R0) * exp(-t / tau), t in training steps, R0 fixed to the
+    measured step-0 accuracy; fit A in [0, 1], tau > 0 with scipy `curve_fit`, one fit per
+    seed.
+  - **Report:** A (plateau) and t90 = tau * ln(10) (steps to 90% of the gain).
+  - **Saturation flag:** if fitted A exceeds the max observed validation accuracy by more
+    than 0.05, mark the run "unsaturated" and report A as a lower bound.
+  - **Uncertainty:** hierarchical bootstrap (resample seeds, then validation problems),
+    10,000 resamples, 95% CIs.
+  - **Primary comparisons, with Holm correction:** C1 vs C0, C1 vs C2, C1 vs C4 (all
+    A100), and C3 vs C1-H100.
+  - **Secondary (report, no tests):** the same fit on training reward; a power-law fit
+    compared by AIC.
+  - **Timing:** the fit is implemented now in `src/mismatch_rl/fit.py` with tests on
+    synthetic curves, and is not run on real data until the grid is complete.
+- **Why:** the study's two questions map onto the two fitted numbers: does mismatch lower
+  the plateau (A), and does it slow learning (t90). Fixing the model, the flag, the
+  resampling scheme and the list of comparisons before the data exists removes the
+  freedom to choose them after seeing which way the results point. Q9's earlier reading
+  (D-014 spoke of "the fitted A and tau") is replaced by this.
+- **How it is implemented:**
+  - `fit.fit_curve(steps, values)`: R0 is the value at step 0; the fit uses the points
+    after step 0 (the curve passes through step 0 by construction), bounds A in [0, 1]
+    and tau >= 1e-6. Returns A, tau, t90, the unsaturated flag, RSS and AIC.
+  - `fit.bootstrap_condition(...)`: takes, per seed, a 0/1 array (validation steps x
+    validation problems). Each resample draws seeds with replacement, then problems with
+    replacement within each drawn seed, refits, and averages A and t90 over its seeds.
+    10,000 resamples of 3 seeds x 1319 problems take about 15 seconds.
+  - `fit.interval`, `fit.compare`, `fit.holm`, `fit.fit_power_law`, `fit.aic_difference`.
+  - `tests/test_fit.py` (16 tests, synthetic curves only): exact and noisy recovery of A
+    and tau, R0 taken from step 0, the unsaturated flag on both sides of the 0.05 margin,
+    the bounds, flat and falling curves, AIC choosing the model that generated the data,
+    bootstrap coverage and reproducibility, seeds being resampled, a real difference
+    found and an absent one not, Holm on a worked example.
+  - The module reads no files, so it cannot be pointed at real data without new code.
+- **A consequence for the runs (new launcher behaviour):** resampling validation problems
+  needs each problem's outcome at each validation, and until now only the accuracy was
+  saved. `scripts/launch.py` now sets verl's `trainer.validation_data_dir` to
+  `<run_dir>/validation/`, where verl writes one JSONL per validation step with every
+  problem's prompt, answer and score, and it fails a run in which a validation left no
+  such file. This is a launcher path, not a value in `configs/base.yaml`; it changes no
+  computation and no config hash. It has not been exercised on a GPU yet: the 20-step
+  smoke test before the P2 run will do that.
+- **Details the answer does not fix** (implemented in the simplest form, listed as Q13,
+  to be confirmed before the grid is complete): the power-law form; how a comparison's
+  p-value is computed; whether Holm covers the four comparisons per quantity or all eight
+  across A and t90; the condition-level estimate being the mean of its per-seed fits.
+- **Alternatives considered:** fitting R0 as a third parameter (step 0 is measured, and
+  three parameters on 12 points fit worse); reporting tau itself (t90 reads directly as
+  steps); a pooled fit per condition (hides seed-to-seed spread, which is the noise floor
+  of D-014); bootstrap over seeds only (ignores that 1319 problems are a sample).
+- **Revisit if:** most runs are flagged unsaturated at 300 steps (then A is a lower bound
+  everywhere and the plateau question is not answered by this design), or the exponential
+  is clearly the worse model by AIC across conditions. A change after grid data exists
+  must be reported as a deviation from this entry, not made silently.
+
+---
+
 ## Open questions
 
 - **Q1 (2026-11-25, P0) — Where is the git remote?** This directory is not a git
@@ -700,4 +887,56 @@ revisit it, phase ID (P0-P11).
   If it moves, CLAUDE.md's Modal rule and the $30 cap both need changing, and Q10 (one GPU
   type for the whole grid) has to be settled first, because Modal can supply an A100 on
   demand and Colab often cannot.
-
+- **Hyperparameter freeze (2026-11-26):** the user approved freezing `configs/base.yaml`
+  after the 100-step check. Recorded as D-018. This closes the condition left open in
+  "Q6 answered".
+- **Q10 answered (2026-11-26):** grid runs on A100 (80GB; 40GB only if the 80GB is
+  unavailable), L4 for smoke tests and evaluation only, the launcher refuses anything
+  else unless the run sets `allow_gpu`, and C3 is compared only with a matched C1
+  baseline on H100 (`q05b__c1h100__s{0,1,2}`). Recorded as D-019.
+- **Q12 answered (2026-11-26):** yes, as a fallback: after 24 hours without a Colab A100
+  or with the Colab quota exhausted, with the user's approval per batch, on Modal
+  A100-80GB, under a separate $150 cap. Recorded as D-020.
+- **Q9 answered (2026-11-26):** R(t) = A - (A - R0) * exp(-t / tau) fitted per seed to
+  greedy validation accuracy, R0 fixed to step 0; report A and t90 = tau * ln(10);
+  hierarchical bootstrap; Holm-corrected comparisons. Pre-registered as D-021. Claude's
+  earlier reading in Q9 (a fit of the reward curve) is superseded.
+- **Q11 (still open), note of 2026-11-26:** D-019 puts the grid on A100s, where the
+  trainer's two passes agreed exactly in the one run so far (O-017). The question remains
+  for the H100 runs, and for whether the A100 result holds on Colab's platform.
+- **Q13 (2026-11-26, P1) — Four details of the pre-registered analysis (D-021) are not
+  fixed.** They should be settled before the grid is complete, since they are choices
+  that could otherwise be made after seeing the data. What `src/mismatch_rl/fit.py` does
+  today, each open to change:
+  (a) *Power-law form.* R(t) = A - (A - R0) * (1 + t)^(-b), b > 0: starts at R0, two free
+  parameters like the exponential, AIC = n ln(RSS/n) + 2k with k = 2. The alternative
+  (1 + t/tau)^(-b) has a third parameter.
+  (b) *Comparison statistic.* The difference between two conditions' mean A (and mean
+  t90), each condition bootstrapped independently; 95% percentile interval of the
+  difference; two-sided p-value = twice the smaller share of the bootstrap differences on
+  either side of zero. Alternatives: resample the same validation problems for both
+  conditions (paired on problems), or a permutation test over seeds.
+  (c) *Holm family.* Not decided in code: `fit.holm` corrects whatever list it is given.
+  Either the four comparisons separately for A and for t90, or all eight together.
+  (d) *Condition-level estimate.* The mean over seeds of the per-seed fitted A and t90.
+- **Q14 (2026-11-26, P1) — Is an A100 40GB the same hardware as an A100 80GB for this
+  study, and which one will the Colab grid actually get?** D-019 asks for the 80GB and
+  allows the 40GB when the 80GB is unavailable. The only Colab A100 seen so far is an
+  A100-SXM4-40GB (`results/env_report.json`, O-007), and Colab does not let a notebook
+  choose the memory size, so the Colab grid may be 40GB throughout while D-020's fallback
+  runs are 80GB "to keep hardware identical". The two are the same GPU generation and
+  should run the same kernels, but that has not been measured here. Options: accept both
+  as "A100" and report the type per run (what the launcher does now); require one size
+  and treat the other as a refusal; or settle it with a short same-seed C1 run on each.
+  This also decides what "A100 80GB" means for P2's first run if Colab hands out a 40GB.
+- **Q15 (2026-11-26, P1) — Run ids and phase of the grid runs.** D-019 names the baseline
+  runs `q05b__c1h100__s{0,1,2}`. Assumed, not confirmed: grid runs follow the same
+  pattern (`q05b__c1__s0` for C1 seed 0, and so on) with `purpose: grid`. A run YAML also
+  needs a `phase`; which phase holds C3 and its H100 baseline has not been stated, so
+  those three YAMLs are not written yet.
+- **Q16 (2026-11-26, P1) — The main Modal line cannot pay for the H100 runs.** The main
+  line has $27.65 left of $30 (D-017). An H100 container costs about $4.46 an hour at the
+  prices on file. C3 and its baseline are six 300-step runs; the A100 took 26.7 s a step
+  (O-015), so each is roughly 1.5 to 2.5 hours and $7 to $11, about $40 to $65 in all, and
+  each approval reserves its worst case until settled. The cap needs raising, or a
+  separate line for the H100 work, before those runs are launched. Not blocking P2.

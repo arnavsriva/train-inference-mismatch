@@ -24,7 +24,20 @@ C4 C1 + truncated importance sampling
 - Record git commit, config hash, platform, GPU type, library versions in each run.
 - Pin vllm, verl, torch, transformers versions. No upgrades without a
   DECISIONS.md entry; an upgrade invalidates earlier runs.
-- Colab = single GPU. Modal = multi-GPU, or FP8. Nothing else goes to Modal.
+- configs/base.yaml is frozen (DECISIONS.md D-018). No hyperparameter changes
+  without my explicit approval and a new DECISIONS.md entry.
+- GPU type: 0.5B grid runs on A100 only (80GB; 40GB only if 80GB is unavailable),
+  GPU type recorded in every row. L4 only for smoke tests and evaluation, never
+  for grid runs. scripts/launch.py refuses a grid run on any other GPU unless the
+  run YAML sets allow_gpu.
+- Colab = single GPU. Modal = multi-GPU, or FP8 (C3), or C3's matched baseline
+  (C1 on H100:1, run ids q05b__c1h100__s{0,1,2}; C3 is compared only against it).
+  Nothing else goes to Modal, with one fallback: single-GPU runs may go to Modal
+  only if (a) Colab has failed to assign an A100 for 24 hours or the Colab quota
+  is exhausted, AND (b) I approve each batch. Fallback runs use Modal A100-80GB
+  (not H100), count against a separate $150 cap enforced by
+  scripts/modal_budget.py, and each one is logged with its reason in
+  OBSERVATIONS.md.
 - Never launch on Modal without scripts/modal_budget.py approving the cost.
 - Never edit results by hand. Figures come only from results/summary.parquet.
 - Smoke test (20 steps) before any full run.

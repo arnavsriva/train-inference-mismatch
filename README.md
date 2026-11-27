@@ -22,11 +22,12 @@ configs/base.yaml     settings shared by every run
 configs/conditions/   the only fields allowed to differ between conditions
 configs/models/       model identity and size-dependent settings
 configs/runs/         one YAML per run: id, phase, condition, model, seed, steps
-src/mismatch_rl/      library code (metrics, trainer hook, run logging, config resolution)
+src/mismatch_rl/      library code (metrics, trainer hook, run logging, config resolution,
+                      learning-curve fit)
 scripts/              env_check.py, launch.py, wandb_sync.py, build_summary.py, plot_mismatch.py,
                       plot_training.py, modal_budget.py, modal_launch.py, modal_fetch.py
 notebooks/            colab_runner.ipynb
-modal/                Modal app, budget rules and spending ledger (multi-GPU and FP8 only)
+modal/                Modal app, budget rules and spending ledger
 results/              env_report.json, summary.parquet; results/raw/ is not in git
 tests/
 DECISIONS.md          every decision, append only
@@ -71,18 +72,28 @@ prepares the dataset and model at their pinned revisions, and starts training. R
 same command again resumes from the latest checkpoint. Add `--dry-run` to see the resolved
 settings without starting anything.
 
+`configs/base.yaml` is frozen (DECISIONS.md D-018): its values hold for every condition and
+seed, and none changes without a new decision entry.
+
+GPU type (D-019): grid runs use an A100, the 80GB model where there is one. The launcher
+refuses to start a run on any other GPU unless the run is a smoke test (`purpose: smoke`,
+which may use an L4) or its YAML names the GPU type with `allow_gpu` (C3 and its matched C1
+baseline set `allow_gpu: H100`). The GPU each run used is a column of the summary.
+
 Outputs go to `$RESULTS_DIR/raw/<run_id>/` (default `results/raw/`, not in git):
 
 ```
 run_meta.json                    what ran, where, on which code
 metrics.jsonl                    one line per step: everything verl logs plus mismatch/*
 histograms/step_NNNNNN.parquet   per-token log-ratio histogram, every hist_freq steps
+validation/<step>.jsonl          every validation problem at that step: prompt, answer, score
 train.log                        full console output
 checkpoints/                     every 25 steps
 ```
 
 A step that does not log every required metric stops the run, and the launcher exits
-non-zero if any step is missing: missing metrics mean a failed run.
+non-zero if any step is missing, or if a validation left no per-problem file: missing
+metrics mean a failed run.
 
 ## wandb and secrets
 
@@ -122,6 +133,16 @@ python scripts/plot_training.py --run-id <run_id>     # summary -> results/check
 
 Figures are made from `results/summary.parquet` only, and only `build_summary.py` writes it.
 
+## Analysis (pre-registered)
+
+The analysis is fixed before the grid is run (DECISIONS.md D-021). Each seed's greedy
+validation accuracy is fitted with `R(t) = A - (A - R0) * exp(-t / tau)`, with `R0` fixed
+to the measured step-0 accuracy. Reported: the plateau `A` and `t90 = tau * ln(10)`, with
+95% intervals from a hierarchical bootstrap over seeds and validation problems, and
+Holm-corrected comparisons of C1 with C0, C2 and C4, and of C3 with C1 on the same H100.
+The code is `src/mismatch_rl/fit.py`, tested on synthetic curves. It is not run on real
+data until the grid is complete.
+
 ## Running on Colab
 
 Open `notebooks/colab_runner.ipynb`, pick an A100 runtime, set `REPO_URL` and `CONFIGS` in
@@ -130,7 +151,8 @@ clones or updates the repo, installs the pinned stack into a virtualenv, runs th
 environment check, then runs each config in order.
 
 Colab is single-GPU only. Multi-GPU and FP8 runs go to Modal, and only after
-`scripts/modal_budget.py` approves the cost.
+`scripts/modal_budget.py` approves the cost. A grid run needs an A100 runtime; on an L4
+the launcher stops with an error.
 
 ## Running on Modal
 
@@ -140,8 +162,13 @@ python scripts/modal_fetch.py <run_id>          # copy the logs back into result
 ```
 
 The launcher refuses unless `scripts/modal_budget.py` approves: the run must belong on
-Modal (multi-GPU, FP8, or a listed exception) and its worst-case cost must fit in the cap
-in `modal/budget.yaml`. Details are in `modal/README.md` and DECISIONS.md D-017.
+Modal and its worst-case cost must fit in the cap of its budget line in `modal/budget.yaml`.
+There are two lines. The main line ($30) is for multi-GPU runs, FP8 (C3) and the listed
+exceptions, which include C3's matched C1 baseline on an H100. The fallback line ($150) is
+for single-GPU runs moved from Colab: only after Colab has failed to assign an A100 for 24
+hours or its quota is exhausted, only in a batch the user approved, only on an A100 80GB,
+and only once the reason is logged in OBSERVATIONS.md. Details are in `modal/README.md`
+and DECISIONS.md D-017, D-019 and D-020.
 
 ## Rules
 

@@ -1,7 +1,11 @@
-# Modal spending rules, enforced by scripts/modal_budget.py (CLAUDE.md, DECISIONS.md D-017).
-# Changing a cap or adding an exception needs a DECISIONS.md entry.
+# Modal spending rules, enforced by scripts/modal_budget.py (CLAUDE.md, DECISIONS.md D-017,
+# D-019, D-020). Changing a cap or adding an exception needs a DECISIONS.md entry.
+#
+# There are two budget lines, each with its own cap. Every ledger record names its line.
+#   main      runs that belong on Modal: multi-GPU, FP8 (C3), and the listed exceptions
+#   fallback  single-GPU runs moved from Colab because Colab could not supply an A100
 
-# Total the project may commit on Modal: the sum over modal/ledger.jsonl of each launch's
+# Main line: the total it may commit, summed over modal/ledger.jsonl as each launch's
 # actual cost once settled, or its worst case (hourly rate x timeout) until then.
 total_cap_usd: 30.0
 
@@ -22,7 +26,31 @@ resources:
   cpu_cores: 4
   memory_gib: 40
 
-# CLAUDE.md: Modal is for multi-GPU runs and FP8 (condition C3) only. A run that is neither
-# is refused unless it is listed here with the decision that allowed it.
+# CLAUDE.md: Modal is for multi-GPU runs and FP8 (condition C3, H100 only). A run that is
+# neither is refused unless it is listed here with the decision that allowed it. An entry is
+# either a decision id, or a decision id plus the one GPU type the run may use.
 exceptions:
   p1_check_c1_qwen05b_gsm8k_s0: D-017
+  # C3's matched baseline: C1 on one H100, compared only with C3 (D-019).
+  q05b__c1h100__s0: {decision: D-019, gpu: H100}
+  q05b__c1h100__s1: {decision: D-019, gpu: H100}
+  q05b__c1h100__s2: {decision: D-019, gpu: H100}
+
+# Fallback line (D-020). A single-GPU run may move from Colab to Modal only if
+#   (a) Colab has failed to assign an A100 for 24 hours, or the Colab quota is exhausted, AND
+#   (b) the user has approved the batch it is in.
+# Each batch below is one such approval. Claude never adds a batch without the user's
+# approval in the conversation. modal_budget.py refuses a fallback launch unless the run is
+# in a batch, the batch names its reason and an OBSERVATIONS.md entry that records it, the
+# GPU is the one below (the same hardware as the Colab grid, not an H100), and the worst
+# case fits in what is left of this line's cap.
+fallback:
+  cap_usd: 150.0
+  gpu: A100-80GB
+  decision: D-020
+  batches: []
+  # - id: F1
+  #   approved_on: "2026-12-01"       # the day the user approved this batch
+  #   reason: colab_no_a100_24h       # or: colab_quota_exhausted
+  #   observation: O-018              # the OBSERVATIONS.md entry with the run ids and the reason
+  #   runs: [q05b__c1__s0, q05b__c1__s1]

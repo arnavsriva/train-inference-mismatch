@@ -5,10 +5,12 @@
 
 What it does:
   1. resolves base + model + condition + run into verl overrides (src/mismatch_rl/runconfig.py);
-  2. writes run_meta.json: git commit, config hash, platform, GPU, library versions;
-  3. prepares the dataset and the model snapshot at their pinned revisions;
-  4. runs `python -m mismatch_rl.train` (verl's GRPO trainer plus the mismatch hook);
-  5. checks that every step logged every required metric. If not, the run has failed.
+  2. refuses a grid run on anything but an A100, unless the run YAML sets allow_gpu (D-019);
+  3. writes run_meta.json: git commit, config hash, platform, GPU, library versions;
+  4. prepares the dataset and the model snapshot at their pinned revisions;
+  5. runs `python -m mismatch_rl.train` (verl's GRPO trainer plus the mismatch hook);
+  6. checks that every step logged every required metric and every validation saved its
+     per-problem results. If not, the run has failed.
 
 Outputs go to $RESULTS_DIR/raw/<run_id>/ (default: results/raw/<run_id>/). Re-running the
 same command resumes from the latest checkpoint.
@@ -118,9 +120,10 @@ def child_env(run_dir: Path, run_id: str, hist_freq: int, wandb: dict) -> dict:
     return env
 
 
-def check_complete(run_dir: Path, total_steps: int) -> list[str]:
-    """Problems with the run's metrics; empty if every step logged every required metric."""
-    from mismatch_rl.runlog import METRICS_FILE, missing_required, read_metrics
+def check_complete(run_dir: Path, total_steps: int, val_steps: list[int]) -> list[str]:
+    """Problems with the run's logs; empty if every step logged every required metric and
+    every validation step saved its per-problem results."""
+    from mismatch_rl.runlog import METRICS_FILE, VALIDATION_DIR, missing_required, missing_validation_dumps, read_metrics
 
     path = run_dir / METRICS_FILE
     if not path.exists():
@@ -132,6 +135,8 @@ def check_complete(run_dir: Path, total_steps: int) -> list[str]:
         present = {k: v for k, v in record.items() if v is not None}
         if missing := missing_required(present, is_val_step=False):
             problems.append(f"step {step} is missing {missing}")
+    for step in missing_validation_dumps(run_dir, val_steps):
+        problems.append(f"validation at step {step} left no per-problem file in {run_dir / VALIDATION_DIR}")
     return problems
 
 
@@ -153,10 +158,14 @@ def main() -> int:
     print(f"run dir    {run_dir}")
     print(f"wandb      {wandb_mode()}: project {resolved['verl']['trainer.project_name']}, name {run_id}, "
           f"group {resolved['wandb']['group']}, tags {resolved['wandb']['tags']}")  # fmt: skip
+    print(f"gpu rule   {runconfig.required_gpu(run) or 'any GPU (smoke test)'}")
     if args.dry_run:
         for line in runconfig.hydra_overrides(resolved["verl"]):
             print("  " + line)
         return 0
+
+    # Imported here, not at the top: runlog needs torch, and a dry run must work without it.
+    from mismatch_rl.runlog import VALIDATION_DIR, validation_steps
 
     versions, mismatches = library_versions()
     if mismatches:
@@ -166,6 +175,12 @@ def main() -> int:
     if len(gpus) != 1:
         print(f"ERROR: expected exactly one GPU for a local/Colab run, found {len(gpus)}")
         return 1
+    if problem := runconfig.gpu_problem(run, gpus[0]["name"]):
+        print(f"ERROR: {problem}")
+        return 1
+    print(f"gpu        {gpus[0]['name']}, {gpus[0]['memory_total']}")
+    if runconfig.required_gpu(run) == runconfig.GRID_GPU and "80GB" not in gpus[0]["name"]:
+        print("           note: grid runs prefer the A100 80GB; the 40GB is for when the 80GB is unavailable (D-019)")
 
     run_dir.mkdir(parents=True, exist_ok=True)
     launch_record = {
@@ -234,6 +249,9 @@ def main() -> int:
             "trainer.experiment_name": run_id,
             "trainer.default_local_dir": str(run_dir / "checkpoints"),
             "trainer.total_training_steps": run["total_steps"],
+            # verl writes every validation problem's prompt, answer and score here, one file
+            # per validation step. The bootstrap resamples validation problems (D-021).
+            "trainer.validation_data_dir": str(run_dir / VALIDATION_DIR),
         }
     ) + [f"hydra.run.dir={run_dir / 'hydra'}"]
     command = [sys.executable, "-m", "mismatch_rl.train", *overrides]
@@ -261,14 +279,18 @@ def main() -> int:
     if pending := unsynced_wandb_dirs(run_dir):
         print(f"wandb      {len(pending)} offline segment(s) not uploaded yet; upload with:")
         print(f"           python scripts/wandb_sync.py {run_id}")
-    problems = check_complete(run_dir, run["total_steps"])
+    val_steps = validation_steps(
+        run["total_steps"], resolved["verl"]["trainer.test_freq"], bool(resolved["verl"].get("trainer.val_before_train", True))
+    )
+    problems = check_complete(run_dir, run["total_steps"], val_steps)
     if code != 0:
         print(f"FAILED: training exited with code {code}")
     for problem in problems[:20]:
         print(f"FAILED: {problem}")
     if code != 0 or problems:
         return code or 1
-    print(f"OK: {run['total_steps']} steps, every required metric logged at every step. {run_dir}")
+    print(f"OK: {run['total_steps']} steps, every required metric logged at every step, "
+          f"{len(val_steps)} validations saved per problem. {run_dir}")  # fmt: skip
     return 0
 
 

@@ -7,6 +7,7 @@ import math
 
 import pytest
 
+from mismatch_rl import runlog
 from mismatch_rl.metrics import metric_keys
 from mismatch_rl.runlog import (
     REQUIRED_EVERY_STEP,
@@ -99,3 +100,21 @@ def test_histogram_is_saved_as_parquet(tmp_path):
     frame = pd.read_parquet(path)
     assert list(frame.columns) == ["run_id", "step", "bucket", "bin_lo", "bin_hi", "count"]
     assert frame.loc[0, "step"] == 100 and frame.loc[0, "count"] == 3
+
+
+def test_validation_steps_follow_verl():
+    """Every test_freq steps, the last step, and step 0 before training."""
+    assert runlog.validation_steps(300, 25) == list(range(0, 301, 25))
+    assert runlog.validation_steps(20, 25) == [0, 20]  # the smoke test validates at its last step
+    assert runlog.validation_steps(110, 50, before_train=False) == [50, 100, 110]
+    assert runlog.validation_steps(100, 0) == []
+
+
+def test_missing_validation_dumps_are_found(tmp_path):
+    """The bootstrap needs every validation's per-problem file (DECISIONS.md D-021)."""
+    folder = tmp_path / runlog.VALIDATION_DIR
+    assert runlog.missing_validation_dumps(tmp_path, [0, 25]) == [0, 25]
+    folder.mkdir()
+    (folder / "0.jsonl").write_text('{"input": "q", "output": "a", "score": 1.0, "step": 0}\n')
+    (folder / "25.jsonl").write_text("")  # an empty file is as good as none
+    assert runlog.missing_validation_dumps(tmp_path, [0, 25]) == [25]

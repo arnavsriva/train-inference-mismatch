@@ -12,7 +12,8 @@ Rules enforced here (CLAUDE.md, DECISIONS.md D-011 and D-013):
   * a key set by a condition file may not be set anywhere else;
   * every condition file must set exactly the same keys;
   * mismatch is the only off-policy source: one gradient update per rollout batch, and
-    training rollouts sampled from the untruncated distribution.
+    training rollouts sampled from the untruncated distribution;
+  * a run that is not a smoke test starts only on the GPU type it is meant for (D-019).
 
 Standard library plus PyYAML only.
 """
@@ -28,9 +29,17 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONFIG_DIR = REPO_ROOT / "configs"
 
-RUN_KEYS = {"run_id", "phase", "purpose", "condition", "model", "seed", "total_steps", "hist_freq"}
+RUN_KEYS = {"run_id", "phase", "purpose", "condition", "model", "seed", "total_steps", "hist_freq", "allow_gpu"}
 REQUIRED_RUN_KEYS = {"run_id", "phase", "condition", "model", "seed", "total_steps"}
 DEFAULT_HIST_FREQ = 100
+
+# GPU type (DECISIONS.md D-019). Grid runs use an A100; an L4 is for smoke tests only. Every
+# run counts as a grid run unless its purpose is listed here, so a run file that leaves
+# `purpose` out is held to the rule. A run file can name another GPU type with `allow_gpu`
+# (e.g. `allow_gpu: H100` for C3 and its matched C1 baseline). Not part of the config hash:
+# the same configuration on other hardware keeps its hash.
+GRID_GPU = "A100"
+ANY_GPU_PURPOSES = {"smoke"}
 
 # verl keys that the run seed drives. No config file may set them.
 SEED_KEYS = (
@@ -47,6 +56,7 @@ LAUNCHER_KEYS = (
     "trainer.experiment_name",
     "trainer.default_local_dir",
     "trainer.total_training_steps",
+    "trainer.validation_data_dir",
 )
 
 
@@ -95,6 +105,27 @@ def off_policy_problems(verl: dict) -> list[str]:
     return problems
 
 
+def required_gpu(run: dict) -> str | None:
+    """The text the GPU's name must contain for this run to start, or None if any GPU will do."""
+    if run.get("allow_gpu"):
+        return str(run["allow_gpu"])
+    return None if run.get("purpose") in ANY_GPU_PURPOSES else GRID_GPU
+
+
+def gpu_problem(run: dict, gpu_name: str) -> str | None:
+    """Why this run must not start on this GPU, or None if it may (D-019)."""
+    need = required_gpu(run)
+    if need is None or need.lower() in gpu_name.lower():
+        return None
+    if run.get("allow_gpu"):
+        return f"{run['run_id']} sets allow_gpu: {need}, but this machine has {gpu_name!r}"
+    return (
+        f"{run['run_id']} is a grid run (purpose {run.get('purpose')!r}) and grid runs use an {GRID_GPU} only "
+        f"(DECISIONS.md D-019); this machine has {gpu_name!r}. Get an {GRID_GPU}, or, if the run is meant for "
+        "other hardware, set allow_gpu in its run YAML (e.g. allow_gpu: H100)."
+    )
+
+
 def resolve(run_path: Path, config_dir: Path = CONFIG_DIR) -> dict:
     """Load and validate a run. Returns the pieces, the merged verl overrides and the config hash."""
     run = _load(Path(run_path))
@@ -104,6 +135,8 @@ def resolve(run_path: Path, config_dir: Path = CONFIG_DIR) -> dict:
     if missing:
         raise ConfigError(f"{run_path}: missing keys: {sorted(missing)}")
     run.setdefault("hist_freq", DEFAULT_HIST_FREQ)
+    if "allow_gpu" in run and not (isinstance(run["allow_gpu"], str) and run["allow_gpu"].strip()):
+        raise ConfigError(f"{run_path}: allow_gpu must be a GPU type such as H100, got {run['allow_gpu']!r}")
     if Path(run_path).stem != run["run_id"]:
         raise ConfigError(f"{run_path}: file name must match run_id {run['run_id']!r}")
 

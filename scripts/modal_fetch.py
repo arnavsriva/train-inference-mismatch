@@ -3,7 +3,7 @@
 
     python scripts/modal_fetch.py <run_id> [--only metrics.jsonl]
 
-Fetches run_meta.json, metrics.jsonl, train.log, histograms/, hydra/ and wandb/. Safe to
+Fetches run_meta.json, metrics.jsonl, train.log, histograms/, validation/, hydra/ and wandb/. Safe to
 run while the run is still going: Modal commits the Volume every few seconds.
 """
 
@@ -21,7 +21,7 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 from modal_launch import modal_command  # noqa: E402
 
 VOLUME = "mismatch-rl"
-PARTS = ("run_meta.json", "metrics.jsonl", "train.log", "histograms", "hydra", "wandb")
+PARTS = ("run_meta.json", "metrics.jsonl", "train.log", "histograms", "validation", "hydra", "wandb")
 
 
 def main() -> int:

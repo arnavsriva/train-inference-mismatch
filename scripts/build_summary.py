@@ -46,7 +46,9 @@ def load_run(run_dir: Path) -> pd.DataFrame | None:
         "config_hash": meta.get("config_hash"),
         "git_commit": first["git"]["commit"],
         "git_dirty": any(launch["git"]["dirty"] for launch in meta["launches"]),
-        "gpu": first["gpu"][0]["name"] if first.get("gpu") else None,
+        # Every GPU the run used, in launch order: one name unless a relaunch landed on
+        # other hardware. GPU type is on every row (DECISIONS.md D-019).
+        "gpu": " + ".join(dict.fromkeys(g["name"] for launch in meta["launches"] for g in launch.get("gpu") or [])) or None,
     }
     rows = []
     for record in read_metrics(metrics_path):

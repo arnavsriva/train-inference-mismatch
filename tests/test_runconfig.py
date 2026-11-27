@@ -95,6 +95,57 @@ def test_hash_changes_with_seed_and_not_with_run_id(configs):
     assert rc.resolve(run, configs)["config_hash"] != h0
 
 
+def test_base_yaml_is_marked_frozen():
+    """D-018: the shared values are frozen; the file says so and points at the decision log."""
+    text = (rc.CONFIG_DIR / "base.yaml").read_text()
+    assert "STATUS: frozen 2026-11-26, see DECISIONS.md" in text and "on trial" not in text
+
+
+@pytest.mark.parametrize(
+    ("purpose", "allow_gpu", "gpu", "ok"),
+    [
+        ("grid", None, "NVIDIA A100-SXM4-80GB", True),
+        ("grid", None, "NVIDIA A100-SXM4-40GB", True),
+        ("grid", None, "NVIDIA L4", False),
+        ("grid", None, "NVIDIA H100 80GB HBM3", False),
+        (None, None, "NVIDIA L4", False),  # no purpose given: held to the grid rule
+        ("hparam_check", None, "NVIDIA L4", False),
+        ("smoke", None, "NVIDIA L4", True),  # an L4 is for smoke tests
+        ("grid", "H100", "NVIDIA H100 80GB HBM3", True),  # C3 and its matched C1 baseline
+        ("grid", "H100", "NVIDIA A100-SXM4-80GB", False),  # allow_gpu names the one type allowed
+        ("grid", "L4", "NVIDIA L4", True),
+    ],
+)
+def test_grid_runs_start_only_on_their_gpu_type(purpose, allow_gpu, gpu, ok):
+    """D-019: grid runs on an A100 only, unless the run file sets allow_gpu."""
+    run = {"run_id": "r", "purpose": purpose, "allow_gpu": allow_gpu}
+    run = {k: v for k, v in run.items() if v is not None}
+    problem = rc.gpu_problem(run, gpu)
+    assert (problem is None) == ok
+    if not ok:
+        assert gpu in problem and ("A100" in problem or "allow_gpu" in problem)
+
+
+def test_allow_gpu_is_a_run_key_outside_the_config_hash(configs):
+    """The same configuration on other hardware keeps its hash: q05b__c1h100__s0 must match its A100 twin."""
+    run = configs / "runs" / SMOKE.name
+    h0 = rc.resolve(run, configs)["config_hash"]
+    edit(run, lambda d: d.update(allow_gpu="H100", purpose="grid"))
+    r = rc.resolve(run, configs)
+    assert r["config_hash"] == h0 and rc.required_gpu(r["run"]) == "H100"
+    edit(run, lambda d: d.update(allow_gpu=""))
+    with pytest.raises(rc.ConfigError, match="allow_gpu must be a GPU type"):
+        rc.resolve(run, configs)
+
+
+def test_existing_runs_keep_their_gpu_rule():
+    assert rc.required_gpu(rc.resolve(SMOKE)["run"]) is None
+    check = rc.resolve(rc.CONFIG_DIR / "runs" / "p1_check_c1_qwen05b_gsm8k_s0.yaml")
+    assert rc.required_gpu(check["run"]) == "A100"
+    # The check ran before validation dumps and allow_gpu existed; its hash must not have moved.
+    assert check["config_hash"] == "372835dd5af91b7e7bd2f58e384ebbf2f61b9a5dd01b9253f65b1f28f693ee2e"
+
+
 def test_run_file_rejects_unknown_keys(configs):
     run = configs / "runs" / SMOKE.name
     edit(run, lambda d: d.update(verl={"actor_rollout_ref.rollout.dtype": "float16"}))
@@ -112,6 +163,9 @@ def test_base_and_model_cannot_set_condition_fields(configs):
 def test_config_files_cannot_set_seed_or_launcher_fields(configs):
     run = configs / "runs" / SMOKE.name
     edit(configs / "base.yaml", lambda d: d["verl"].update({"data.seed": 7}))
+    with pytest.raises(rc.ConfigError, match="launcher-owned"):
+        rc.resolve(run, configs)
+    edit(configs / "base.yaml", lambda d: (d["verl"].pop("data.seed"), d["verl"].update({"trainer.validation_data_dir": "/x"})))
     with pytest.raises(rc.ConfigError, match="launcher-owned"):
         rc.resolve(run, configs)
 

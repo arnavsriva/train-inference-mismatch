@@ -4,9 +4,10 @@
 # exactly one gradient update per rollout batch, training rollouts are sampled from the
 # untruncated distribution, and nothing but the policy-gradient term is in the loss.
 #
-# STATUS: on trial. These values are frozen for all conditions and seeds once the 100-step
-# C1 seed-0 check (D-013) has passed and the user has approved them. Do not change a value
-# here without a DECISIONS.md entry: a change invalidates every earlier run.
+# STATUS: frozen 2026-11-26, see DECISIONS.md (D-018). The 100-step C1 seed-0 check passed
+# (OBSERVATIONS.md O-015) and the user approved the values for all conditions and seeds.
+# No value here changes without the user's explicit approval and a new DECISIONS.md entry:
+# a change invalidates every earlier run.
 #
 # `verl:` holds overrides for verl 0.9.1's ppo_trainer config, as dotted keys. Keys that
 # belong to a condition (configs/conditions/*.yaml) must not appear here.

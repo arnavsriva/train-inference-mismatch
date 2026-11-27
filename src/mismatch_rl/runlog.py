@@ -5,6 +5,7 @@ Layout of a run directory ($RESULTS_DIR/raw/<run_id>/):
     run_meta.json                     written by scripts/launch.py before training starts
     metrics.jsonl                     one line per training step (and one for step 0 validation)
     histograms/step_000100.parquet    per-token log-ratio histogram, every `hist_freq` steps
+    validation/<step>.jsonl           verl's dump of every validation problem: prompt, answer, score
     checkpoints/                      verl's checkpoints
 
 A step that lacks a required metric raises MissingMetricsError: missing metrics mean a
@@ -23,6 +24,9 @@ from mismatch_rl.metrics import POSITION_BUCKETS, STAT_NAMES
 
 METRICS_FILE = "metrics.jsonl"
 HIST_DIR = "histograms"
+# Per-problem validation outcomes. The pre-registered bootstrap resamples validation
+# problems (DECISIONS.md D-021), so the accuracy alone is not enough.
+VALIDATION_DIR = "validation"
 
 # Required at every training step. Names on the right are verl 0.9.1's.
 REQUIRED_EVERY_STEP: tuple[str, ...] = (
@@ -66,6 +70,20 @@ def missing_required(metrics: dict, is_val_step: bool) -> list[str]:
     if is_val_step and not any(key.startswith(VAL_PREFIX) for key in metrics):
         missing.append(f"{VAL_PREFIX}* (validation accuracy)")
     return missing
+
+
+def validation_steps(total_steps: int, test_freq: int, before_train: bool = True) -> list[int]:
+    """The steps at which verl validates: every `test_freq` steps, the last step, and step 0."""
+    if test_freq <= 0:
+        return []
+    steps = {s for s in range(test_freq, total_steps + 1, test_freq)} | {total_steps}
+    return sorted(steps | ({0} if before_train else set()))
+
+
+def missing_validation_dumps(run_dir: str | os.PathLike, steps: list[int]) -> list[int]:
+    """Validation steps whose per-problem file is absent or empty."""
+    folder = Path(run_dir) / VALIDATION_DIR
+    return [s for s in steps if not ((path := folder / f"{s}.jsonl").exists() and path.stat().st_size > 0)]
 
 
 class RunLogger:
