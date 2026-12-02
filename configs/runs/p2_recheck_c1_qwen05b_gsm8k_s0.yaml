@@ -1,0 +1,10 @@
+# Re-check of the shared settings after the reward change (user's answer to Q17): C1,
+# seed 0, 100 steps on an A100. If reward still rises and training is stable, the freeze is
+# re-confirmed in a new DECISIONS.md entry; if not, stop and report.
+run_id: p2_recheck_c1_qwen05b_gsm8k_s0
+phase: P2
+purpose: hparam_check
+condition: c1
+model: qwen2.5-0.5b
+seed: 0
+total_steps: 100

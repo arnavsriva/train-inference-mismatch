@@ -153,6 +153,11 @@ def test_fallback_needs_a_batch_the_user_approved(observations):
         mb.evaluate(SMOKE, "A100-80GB", 3.0, budget=with_batch(approved_on=None), ledger=[])
     with pytest.raises(mb.BudgetRefused, match="reason must be one of"):
         mb.evaluate(SMOKE, "A100-80GB", 3.0, budget=with_batch(reason="colab_is_slow"), ledger=[])
+    # A waived 24-hour rule is allowed only with the decision entry that records the waiver.
+    with pytest.raises(mb.BudgetRefused, match="needs the decision entry"):
+        mb.evaluate(SMOKE, "A100-80GB", 3.0, budget=with_batch(reason="user_waived_24h_rule"), ledger=[])
+    r = mb.evaluate(SMOKE, "A100-80GB", 3.0, budget=with_batch(reason="user_waived_24h_rule", decision="D-999"), ledger=[])
+    assert "user_waived_24h_rule" in r["allowed_because"] and "D-999" in r["allowed_because"]
 
 
 def test_fallback_needs_its_reason_logged_in_observations(observations):

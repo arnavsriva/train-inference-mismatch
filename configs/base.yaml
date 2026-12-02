@@ -4,8 +4,10 @@
 # exactly one gradient update per rollout batch, training rollouts are sampled from the
 # untruncated distribution, and nothing but the policy-gradient term is in the loss.
 #
-# STATUS: frozen 2026-11-26, see DECISIONS.md (D-018). The 100-step C1 seed-0 check passed
-# (OBSERVATIONS.md O-015) and the user approved the values for all conditions and seeds.
+# STATUS: frozen 2026-11-26, see DECISIONS.md (D-018). Changed 2026-11-27 with the user's
+# approval (D-022 to D-025): math-verify reward, a fixed 500-problem validation subset, and
+# checkpoint retention by the trainer hook. Frozen again 2026-12-01 (D-030), after the
+# 300-step P2 run showed val_acc_flex rising (O-023).
 # No value here changes without the user's explicit approval and a new DECISIONS.md entry:
 # a change invalidates every earlier run.
 #
@@ -18,8 +20,17 @@ task:
   dataset: openai/gsm8k
   dataset_config: main
   dataset_revision: 740312add88f781978c0658806c59bc2815b9866
+  # Validation runs on these 500 test problems only (D-025). The file's contents are part
+  # of the config hash.
+  val_ids: configs/gsm8k_val_ids.json
 
 verl:
+  # Reward (D-022): math-verify on the first line after the last "####", 1 or 0. The same
+  # function reports val_acc_strict (the same score) and val_acc_flex (the last answer
+  # anywhere, no format needed) for every validation problem.
+  reward.custom_reward_function.path: pkg://mismatch_rl.reward
+  reward.custom_reward_function.name: compute_score
+
   # GRPO, policy-gradient term only: no KL anywhere, no entropy bonus.
   algorithm.adv_estimator: grpo
   algorithm.use_kl_in_reward: false
@@ -87,6 +98,8 @@ verl:
   trainer.test_freq: 25               # CLAUDE.md: validation accuracy every 25 steps
   trainer.val_before_train: true
   trainer.resume_mode: auto           # CLAUDE.md: resume from the latest checkpoint
-  trainer.max_actor_ckpt_to_keep: 2
+  # verl's rotation is off: the trainer hook keeps the last 2 plus every 100th step, and
+  # also after a resume, which verl's in-memory rotation does not (D-024).
+  trainer.max_actor_ckpt_to_keep: null
   trainer.logger: [console, wandb]
   trainer.project_name: train-inference-mismatch   # wandb project (DECISIONS.md D-015)

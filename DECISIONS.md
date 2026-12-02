@@ -801,6 +801,315 @@ revisit it, phase ID (P0-P11).
 
 ---
 
+## D-022 — The training reward is math-verify on the answer after the last "####" (changes D-018, answers Q17)
+
+- **Date:** 2026-11-27
+- **Phase:** P2
+- **Decision:** (the user's answer to Q17)
+  - **Training reward:** math-verify on the text after the last `####`; 1 if it equals
+    the ground truth, 0 otherwise. This replaces verl's built-in GSM8K scorer (an exact
+    string match on `#### <number>`), which D-011 chose and D-018 froze. It is a change to
+    the frozen setup, approved by the user, and recorded here as such.
+  - **Validation** logs two metrics every 25 steps on the same greedy generations:
+    `val_acc_strict` (the training reward's extractor) and `val_acc_flex` (math-verify on
+    the last answer anywhere in the response, no format requirement).
+  - **Tests:** 20 hand-written cases covering both extractors, including `#### 18.00`,
+    `#### $18`, `#### 1,000`, a missing `####`, and several `####` (the last one counts).
+  - **Re-check:** because the reward changed, the 100-step C1 check (seed 0, A100) is run
+    again before P2. If reward still rises and training is stable, the freeze is
+    re-confirmed in a new entry; if not, work stops and the result is reported.
+  - **Observation to log:** step-0 accuracy under both metrics, and the share of step-0
+    responses that contain `####`.
+- **Why:** verl's string match scores correct answers as wrong when they are written as
+  `18.00`, `$18` or `1,000`. math-verify compares values. Keeping the `####` requirement
+  keeps the training signal close to the one the 100-step check measured.
+- **How it is implemented (Claude's choices, open to correction):**
+  - `src/mismatch_rl/reward.py`. *Strict*: the first non-empty line after the last
+    `####` (so `#### 18` followed by more text is read as 18, not as the last number
+    further down; `####` with nothing after it scores 0). *Flex*: the whole response;
+    math-verify takes a `\boxed{}` answer if there is one, else the last number or
+    expression. The model's answer is parsed with math-verify's expression and LaTeX
+    extractors, the ground truth with the expression extractor; `math_verify.verify`
+    decides equality.
+  - verl calls the reward from a thread pool, and math-verify's time limits use
+    `signal.alarm`, which only works in a main thread. Grading therefore runs in a pool of
+    two spawned worker processes, where math-verify's own 5-second limits work, with a
+    30-second limit per response on top. A response that is not graded in time scores 0 on
+    both metrics and is counted in `reward_timeout`. 512 responses of about 4,800
+    characters take 0.4 s through the pool on a laptop.
+  - `compute_score` returns `score` (= strict, the training reward), `acc` (= strict, so
+    verl's headline `val-core` metric is the strict accuracy), `acc_strict`, `acc_flex`,
+    `has_hashes` and `reward_timeout`. verl writes every field into the per-problem
+    validation files, so the bootstrap can use either metric. The trainer hook renames
+    verl's per-field means to `val_acc_strict`, `val_acc_flex` and `val_has_hashes`; a
+    validation step without both accuracies fails the run.
+  - Wired in through `reward.custom_reward_function` in `configs/base.yaml`
+    (`pkg://mismatch_rl.reward`, `compute_score`). `math-verify==0.9.0` was already in
+    `requirements.txt` and the lock, so no package changes.
+- **Consequences:** the config hash of every run changes. The P1 run YAMLs now resolve to
+  a configuration they did not run with; `launch.py` refuses to relaunch them because
+  their recorded hash no longer matches. Their results stay valid for what they were.
+  D-018's freeze is suspended until the re-check passes.
+- **Alternatives considered:** math-verify on the last answer anywhere as the training
+  reward (no format learning at all; a larger change from what the check measured); keep
+  verl's scorer (marks some correct answers wrong).
+- **Revisit if:** `reward_timeout` is ever nonzero for more than a handful of responses
+  in a run, or strict and flex disagree in a way that shows an extraction mistake (for
+  example the model regularly putting its answer on a later line than the one read).
+
+---
+
+## D-023 — Update to the pre-registration (D-021): the primary metric is val_acc_flex
+
+- **Date:** 2026-11-27
+- **Phase:** P2
+- **Decision:** (the user's) the primary metric for the A and t90 fit of D-021 is
+  `val_acc_flex`: greedy validation accuracy under math-verify on the last answer
+  anywhere in the response. `val_acc_strict` is secondary and is reported alongside,
+  fitted the same way. Everything else in D-021 stands: model, R0 fixed to the measured
+  step-0 value, the saturation flag, the hierarchical bootstrap over seeds and validation
+  problems, the comparisons and the Holm correction.
+- **Why:** with a strict-format reward, early gains are dominated by format learning
+  (the model learning to write `####`), which would contaminate t90: t90 would measure how
+  fast a format is picked up, not how fast reasoning improves. The flex metric does not
+  depend on the format, so its curve reflects whether answers are right.
+- **Status:** an amendment made before any grid run exists, not a deviation from the
+  pre-registration.
+- **What changes in code:** nothing in `src/mismatch_rl/fit.py`, which takes any 0/1
+  matrix. The analysis will build those matrices from `acc_flex` (primary) and
+  `acc_strict` (secondary) in each run's `validation/<step>.jsonl`.
+- **Alternatives considered:** strict as primary (matches the training reward exactly,
+  but mixes format learning into t90); fitting only flex (strict is needed to see how much
+  of the reward curve is format).
+- **Revisit if:** the flex extractor turns out to misread answers often enough to bias
+  the curve (to be checked on the step-0 and step-100 validation files of the re-check).
+
+---
+
+## D-024 — Checkpoints: every 25 steps, keep the last 2 plus every 100th; on Drive on Colab
+
+- **Date:** 2026-11-27
+- **Phase:** P2
+- **Decision:** (P2 spec item 4) checkpoint every 25 steps (unchanged), keep the last 2
+  and every 100th step. On Colab the run directory, and with it the checkpoints, is on
+  Google Drive (`RESULTS_DIR`); on Modal it is the Volume. `scripts/launch.py` resumes
+  from the latest checkpoint automatically (verl's `resume_mode: auto`, unchanged).
+- **How it is implemented (Claude's choices):**
+  - verl's rotation (`trainer.max_actor_ckpt_to_keep`) is turned off (`null`). It keeps
+    its list of checkpoints in memory, so after a resume it no longer knows about the
+    checkpoints written before it, and it cannot keep every 100th. The P1 check on Modal
+    shows the first point: after its rotation, `global_step_25` and `global_step_50`
+    still exist, holding only `data.pt` (it deletes the `actor/` folder, not the step
+    folder).
+  - `src/mismatch_rl/checkpoints.py` reads the folder after every save and deletes
+    whole `global_step_N` folders that are neither among the last 2 complete ones (up to
+    the step in `latest_checkpointed_iteration.txt`) nor a multiple of 100. A folder newer
+    than that step (a save cut short) is left alone, and nothing is deleted while no
+    complete checkpoint is recorded. Called from the trainer hook's `_save_checkpoint`.
+  - A 300-step run ends with steps 100, 200, 275 and 300.
+- **Size:** one checkpoint of the 0.5B model is 6.5 GB (FSDP weights in fp32, 2.5 GB;
+  AdamW state, 3.95 GB; read from the P1 check's checkpoint on the Modal Volume). A
+  finished 300-step run keeps four, about 26 GB. A grid of 12 single-GPU runs would keep
+  about 310 GB on Drive.
+- **Alternatives considered:** keeping verl's rotation and copying every 100th aside (a
+  6.5 GB copy on Drive, and stale checkpoints after a resume remain); keeping every 100th
+  as weights only, 2.5 GB instead of 6.5 GB (not what the spec asks; possible if Drive
+  space runs short).
+- **Revisit if:** Drive space runs short, or writing 6.5 GB to Drive every 25 steps costs
+  a large share of the run time (measured in P2).
+
+---
+
+## D-025 — Validation on a fixed 500-problem subset of the GSM8K test split
+
+- **Date:** 2026-11-27
+- **Phase:** P2
+- **Decision:** (P2 spec item 3) validation every 25 steps, greedy, on a fixed subset of
+  500 of the 1,319 GSM8K test problems. The ids are in `configs/gsm8k_val_ids.json`.
+- **How it is implemented (Claude's choices):**
+  - Drawn once by `scripts/make_val_ids.py`: `sorted(numpy.random.default_rng(0)
+    .choice(1319, size=500, replace=False))`, numpy 2.3.5. The ids are test-split row
+    indices at the pinned dataset revision. `--check` verifies the committed file.
+  - `configs/base.yaml` names the file (`task.val_ids`). The config hash includes a
+    SHA-256 of its contents, so a different subset is a different configuration.
+  - `src/mismatch_rl/data.py` writes `test_val500_<digest>.parquet` from the prepared
+    test split. It checks that the ids file was drawn from the same revision and row
+    count, and that all 500 problems are found.
+- **Why (from the spec):** a fixed subset makes every validation in every run use the
+  same problems, and costs less than the full test split.
+- **Cost to precision:** at accuracy 0.5 one validation's standard error is about 0.022
+  on 500 problems, against 0.014 on 1,319. The bootstrap of D-021 resamples from these
+  500 problems.
+- **Alternatives considered:** the full test split (tighter intervals, slower
+  validation); a subset stratified by problem difficulty (no difficulty labels in GSM8K).
+- **Revisit if:** the intervals on A or t90 come out too wide to separate the conditions.
+
+---
+
+## D-026 — Every training setting of the 0.5B runs and where it comes from
+
+- **Date:** 2026-11-27
+- **Phase:** P2
+- **Decision:** (P2 spec item 1) the record below. It lists every setting of a C1 run of
+  Qwen2.5-0.5B-Instruct on GSM8K and its source: the user's decisions, CLAUDE.md, choices
+  Claude made and recorded earlier, or verl 0.9.1's defaults (read from the pinned
+  wheel's `_generated_ppo_trainer.yaml`). Nothing here changes a value.
+- **File name:** the spec names `configs/models/qwen05b.yaml`. The model file already
+  exists as `configs/models/qwen2.5-0.5b.yaml`, and it is kept under that name: renaming
+  it changes no setting, would break the references in the P1 and P2 run files, and the
+  `model` column of the summary already says `qwen2.5-0.5b`.
+
+  | Setting | Value | Source |
+  |---|---|---|
+  | Model | `Qwen/Qwen2.5-0.5B-Instruct`, revision `7ae5576` | project scope; revision measured in P0 (D-004) |
+  | Rollout and actor on one GPU | verl hybrid engine (colocated), 1 node x 1 GPU | verl default `hybrid_engine: true`; CLAUDE.md (Colab = single GPU) |
+  | GPU | A100, 80GB preferred, 40GB if no 80GB | user, D-019 |
+  | Algorithm | GRPO, advantages normalised by the group's std | user, D-013; normalisation is verl's default |
+  | Prompts x rollouts per step | 64 x 8 | user, D-013 |
+  | Updates per step | 1 (mini-batch 64 = batch 64, 1 epoch) | user, D-013; enforced by `runconfig.py` |
+  | Learning rate | 1e-6, linear warmup from 0 over 10 updates, then constant | user, D-013 |
+  | Optimiser | AdamW, betas (0.9, 0.999), eps 1e-8 | verl defaults; eps is torch's (verl does not set it) |
+  | Weight decay | 0 | user, D-013 (verl's default is 0.01) |
+  | Gradient clipping | global norm 1.0 | user, D-013 |
+  | PPO clip | 0.2 both sides; dual-clip bound 3.0 | user, D-013; 3.0 is verl's default |
+  | Loss aggregation | token-mean | user, D-013 |
+  | KL penalty / reference model | none: no KL loss, no KL in reward; no reference model is built | user, D-013 |
+  | Entropy bonus | 0 | user, D-013 |
+  | Prompt / response length | 512 / 1024 tokens; overlong prompts dropped, never cut | user, D-013; dropping is Claude's (D-011) |
+  | Training sampling | temperature 1.0, top-p 1.0, top-k off | user, D-013; why: D-008 |
+  | Validation | greedy, 1 sample, every 25 steps, before step 1 too | user, D-013; CLAUDE.md |
+  | Validation set | 500 fixed test problems | P2 spec, D-025 |
+  | Reward | math-verify after the last `####`, 1 or 0 | user, D-022 |
+  | Steps | 300 (100 for the re-check) | user, D-013 |
+  | Rollout engine and precision | vLLM, bf16 | condition C1 (D-011) |
+  | Trainer precision | FSDP, fp32 master weights, bf16 compute, fp32 reduce | condition C1 (D-005) |
+  | Deterministic kernels | off | user, D-014 |
+  | Seeds | run seed drives data, rollout, data-loader and FSDP seeds | Claude, D-011 |
+  | vLLM memory share | 40% of GPU memory | Claude, model file (sized for the 24 GB L4 in P1); kept on the A100 so the check and grid run identically |
+  | Micro-batch tokens | 4,096 in the update, 8,192 in the no-gradient pass | Claude, model file (O-008) |
+  | Sequence packing | dynamic batch size, padding removed | Claude, D-011 |
+  | Gradient checkpointing | off | Claude, model file |
+  | vLLM scheduling | up to 256 sequences, 8,192 batched tokens, prefix caching, chunked prefill | verl defaults |
+  | Data order | training set shuffled; validation not shuffled | verl defaults |
+  | Checkpoints | every 25 steps; last 2 + every 100th | CLAUDE.md; P2 spec, D-024 |
+  | Resume | automatic, from the latest checkpoint | CLAUDE.md |
+  | Correction | none (C1) | condition C1 |
+
+- **Why:** the spec asks for every hyperparameter and its source in one place.
+- **Alternatives considered:** larger micro-batches on the A100 (faster, but the batch
+  shape changes the trainer's numerics, O-017; the measured mismatch depends on them).
+- **Revisit if:** any row changes; that needs its own entry first (D-018).
+
+---
+
+## D-027 — The P2 A100 runs go to Modal now: the user waives D-020's 24-hour condition for this batch
+
+- **Date:** 2026-11-27
+- **Phase:** P2
+- **Decision:** (the user's: "go ahead and do it on modal") the 100-step re-check and
+  the 300-step P2 run run on Modal, one A100-80GB, as fallback batch F1, charged to the
+  $150 fallback line. Colab had refused an A100 twice in about 20 minutes (O-019), so
+  condition (a) of D-020 (24 hours without an A100, or the quota exhausted) was not met.
+  The user waived it for this batch; the waiver is recorded as such, not as a 24-hour
+  failure. CLAUDE.md's rule is unchanged for later batches.
+- **Expected cost** (prices in `modal/budget.yaml`, A100-80GB with 4 cores and 40 GiB:
+  $3.01/h): re-check about 1 h, about $3 (worst case 2.5 h, $7.52); P2 run about 2.8 h
+  over two launches because of the deliberate kill and resume, about $8.50 (worst case
+  1.5 h + 4 h, $16.54). About $11.50 expected, $24.06 reserved at most.
+- **How it is enforced:** `modal_budget.py` accepts a third fallback reason,
+  `user_waived_24h_rule`, only together with the decision entry that records the waiver.
+  The batch lists exactly the two run ids above.
+- **Consequences:** checkpoints are on the Modal Volume, not Drive (D-024 allows either).
+  The kill and resume test becomes: stop the Modal app mid-run, launch again with a new
+  approval, resume from the Volume. The 20-step smoke test runs on a Colab L4 (smoke
+  tests may use any GPU, D-019).
+- **Alternatives considered:** keep retrying Colab for up to 24 hours (free in money, an
+  unknown delay); the main line's exceptions list (would use $24 of the $27.65 left there,
+  which the H100 runs need, Q16).
+- **Revisit if:** the grid needs the same waiver; then the fallback rule itself should be
+  changed.
+
+
+## D-028 — The P2 300-step run goes ahead as a diagnostic; the freeze is not re-confirmed yet (answers Q19)
+
+- **Date:** 2026-12-01
+- **Phase:** P2
+- **Decision:** (the user's: "Run P2 as diagnostic", option (c) of Q19) the 300-step P2
+  run `p2_c1_qwen05b_gsm8k_s0` runs on the unchanged `configs/base.yaml` (D-022 to D-026),
+  including the kill and resume of spec item 5. The freeze of D-018 as changed by D-022 to
+  D-025 is **not** re-confirmed by the 100-step re-check (O-022). It is decided from
+  val_acc_flex at step 300, in a new entry once the run is done.
+- **Why:** the re-check was stable and matched the P1 check, but its primary metric,
+  val_acc_flex, rose only 0.470 to 0.504 (McNemar p = 0.17). A 300-step curve shows
+  whether flex keeps rising slowly or is flat, which decides whether the pre-registered
+  fit (D-021, D-023) can measure anything on this setup. P2 needs this run anyway, so
+  the diagnostic costs nothing extra.
+- **Cost:** two launches on Modal A100-80GB under fallback batch F1 (D-027). At the
+  re-check's 22.8 s per step: launch 1 to about step 57, then killed, about 0.5 h
+  (timeout 1.0 h, worst case $3.01); launch 2 resumes from the step-50 checkpoint and
+  finishes, about 1.8 h (timeout 2.5 h, worst case $7.52). About $7 expected, $10.53
+  reserved, within D-027's $24.06.
+- **Alternatives considered:** (a) re-confirm the freeze now and look at flex later;
+  (b) change the setup before P2 (harder task, larger model, more steps or a higher
+  learning rate), which would need new entries before any evidence that 300 steps are
+  not enough.
+- **Revisit if:** val_acc_flex at step 300 is still within noise of step 0. Then
+  option (b) comes back as a question before any grid run.
+
+
+## D-029 — Measured cost of one 300-step 0.5B run (P2 spec item 6)
+
+- **Date:** 2026-12-01
+- **Phase:** P2
+- **Decision:** budget a 300-step Qwen2.5-0.5B GSM8K run at **3.0 A100-80GB hours** and
+  set each Modal launch's timeout to **3.5 h**. That is **$9.03** expected and $10.54
+  worst case per run at Modal's $3.01/h. On Colab the same hours count against compute
+  units.
+- **Measured** (O-022, O-023):
+  - Seconds per training step (verl `timing_s/step`), median: 22.6 s (re-check, A100
+    80GB PCIe, steps 1-100); 32.8 s (P2 run, A100-SXM4-80GB, steps 1-299). Steps 51-100
+    of the two runs: 20 s against 36 s on the same config.
+  - A validation over the 500 problems takes 12 to 16 s; 13 per 300-step run.
+  - Per launch: the test suite, Ray start and model load take 5 to 7 minutes before
+    step 1.
+  - P2 run, training steps only: 2.78 h for 299 steps. All three launches: 3.35 A100-hours
+    and $10.07, including the 7 + 13 re-executed steps of the two resumes and 3 starts.
+  - One clean run: 2.0 h on the fast host, 2.9 h on the slow one.
+- **Why:** the run-length estimate must cover the slow host, or a launch times out as
+  launch 2 did (2.5 h for 238 steps). The 3.5 h timeout leaves about 20% headroom over
+  the slow case.
+- **Grid implication:** a grid of 5 conditions x 3 seeds x 300 steps at 3 A100-hours each
+  is about 45 A100-hours (C3 and its baseline run on H100, D-019). On Modal that would
+  be about $135, near the whole $150 fallback line, which is why the grid stays on Colab
+  (D-020).
+- **Alternatives considered:** budgeting from the re-check alone (2.0 h, $6), which the
+  P2 run showed is too low.
+- **Revisit if:** the slow-host speed is explained and avoidable, or the run length
+  changes (Q22).
+
+
+## D-030 — configs/base.yaml is frozen again, as changed by D-022 to D-025 (answers Q21)
+
+- **Date:** 2026-12-01
+- **Phase:** P2
+- **Decision:** (the user's: "Re-confirm") the shared values in `configs/base.yaml` are
+  frozen again, with the changes of D-022 to D-025: the math-verify reward after the last
+  "####", the fixed 500-problem validation subset, and checkpoint retention by the
+  trainer hook. D-018's rule applies unchanged: no value changes without the user's
+  explicit approval and a new entry, and a change invalidates every earlier run.
+- **Why:** D-028 made the freeze depend on val_acc_flex over the 300-step P2 run. Flex
+  rose from 0.460 to 0.594 by step 275 (+0.128 on the same 500 problems, McNemar
+  p = 9.5e-8, O-023). Training was stable throughout: no non-finite values, grad norm
+  above the clip at 5 of 300 steps, the learning rate as configured. The 100-step
+  re-check (O-022) had seen only the format-learning phase.
+- **Alternatives considered:** leave it unfrozen until the run-length question (Q22) is
+  settled. Not needed: the step count is `total_steps` in each run YAML, not in
+  base.yaml, so Q22 does not touch the frozen values.
+- **Revisit if:** Q22 is answered with a change to anything in base.yaml (a learning rate
+  or task), which would need its own approval and entry.
+
+---
+
 ## Open questions
 
 - **Q1 (2026-11-25, P0) — Where is the git remote?** This directory is not a git
@@ -940,3 +1249,68 @@ revisit it, phase ID (P0-P11).
   (O-015), so each is roughly 1.5 to 2.5 hours and $7 to $11, about $40 to $65 in all, and
   each approval reserves its worst case until settled. The cap needs raising, or a
   separate line for the H100 work, before those runs are launched. Not blocking P2.
+- **Q17 (2026-11-27, P2) — Does the P2 spec's math-verify reward replace the frozen GSM8K
+  reward?** The P2 spec asks for "math-verify on the final answer; 1 for correct, 0
+  otherwise". The frozen setup (D-018) and the 100-step check it rests on (O-015) use
+  verl's built-in GSM8K scorer, which needs the literal pattern `#### <number>` and
+  compares strings (so `#### 18.00` or `#### $18` score 0). Under it the untrained model
+  scored 0.000 at step 0, so much of the check's rise was the model learning to write
+  `####`. Changing the scorer changes the training signal, which D-018 says needs the
+  user's explicit approval and a new entry. Options: math-verify on the text after the
+  last `####` (format still required, only the comparison changes); math-verify on the
+  last answer anywhere in the response (format not required; step-0 accuracy would be far
+  above 0); keep the frozen scorer. `math-verify==0.9.0` is already pinned, so no package
+  changes in any case.
+- **Q18 (2026-11-27, P2) — Is the P2 300-step run one of the grid runs?** P2 kills the run
+  mid-way and resumes it (spec item 5). If the run is also the grid's C1 seed 0
+  (`q05b__c1__s0`), the forced interruption becomes part of a run the analysis uses; if
+  it is not, the grid needs one more 300-step run later.
+- **Q17 answered (2026-11-27):** math-verify on the text after the last `####` for the
+  training reward; validation logs `val_acc_strict` and `val_acc_flex`; the 100-step
+  check is re-run before P2. Recorded as D-022; the primary metric of the fit becomes
+  `val_acc_flex` (D-023).
+- **Q18 answered (2026-11-27):** the P2 300-step run stays outside the grid
+  (`p2_c1_qwen05b_gsm8k_s0`).
+- **Q19 (2026-11-27, P2) — Does the re-check pass "stable and rising", given that
+  val_acc_flex barely moves?** The user asked for the freeze to be re-confirmed only if
+  the 100-step re-check is "still stable and rising" (Q17 answer). It is stable, and it
+  matches the P1 check (O-015). Training reward rises 0.04 to 0.63 and val_acc_strict
+  0.004 to 0.502. But the primary metric (D-023), val_acc_flex, goes 0.470 to 0.504:
+  +0.034, McNemar p = 0.17 on the same 500 problems (O-022), so not distinguishable from
+  no gain at 100 steps. Options: (a) count it as passing and re-confirm the freeze, then
+  look at flex over the 300-step P2 run; (b) do not re-confirm, and treat a flat flex
+  metric as a problem for the pre-registered fit to solve before P2 (for example a
+  harder task, a larger model, more steps or a higher learning rate, each needing a new
+  entry); (c) run P2's 300 steps first as a diagnostic, without re-confirming, and
+  decide the freeze from flex at step 300.
+- **Q19 answered (2026-12-01):** run the 300-step P2 run first as a diagnostic, without
+  re-confirming the freeze; decide it from val_acc_flex at step 300. Recorded as D-028.
+- **Q20 (2026-12-01, P2) — How to complete step 300 of p2_c1_qwen05b_gsm8k_s0?** The run
+  finished on Modal, but its last Volume commit was lost (O-023). On the Volume:
+  checkpoints through step 300, metrics through step 299, validation dumps through step
+  275. Step 300's row and its validation exist only in the console log, and copying them
+  in would be editing results by hand. Options: (a) move `global_step_300` aside on the
+  Volume, set `latest_checkpointed_iteration.txt` back to 275 and relaunch, so steps
+  276-300 run again and are logged by the code (about 0.45 h, about $1.40; worst case
+  1.0 h, $3.01; a third resume test); (b) accept the run as it is: 299 steps, last
+  validation at 275, so it fails the "every metric at every step" rule by one step.
+- **Q21 (2026-12-01, P2) — Re-confirm the freeze of configs/base.yaml (D-028)?** D-028
+  left the freeze to val_acc_flex at step 300. Flex rose 0.460 to 0.594 by step 275
+  (+0.128, McNemar p = 9.5e-8), and to 0.568 at step 300 (console only). Training was
+  stable throughout. If confirmed, a new entry re-freezes base.yaml as changed by D-022
+  to D-025.
+- **Q22 (2026-12-01, P2) — 300 steps do not reach the flex plateau.** The diagnostic fit
+  of D-021's model to this one run puts flex's plateau at 0.68 with t90 = 676 steps: at
+  step 300 the curve has covered about 64% of its gain and is flagged unsaturated. Then A
+  is mostly extrapolated, and t90 lies beyond the data for every condition. Options:
+  longer runs (for example 600 to 700 steps: about 6 to 7 A100-hours each, about twice
+  the grid's cost); keep 300 steps and pre-register that A is extrapolated (wider
+  intervals); or a different learning rate or task, both of which change frozen
+  hyperparameters. One seed only, so the plateau estimate itself is uncertain.
+- **Q20 answered (2026-12-01):** re-run steps 276-300. `global_step_300` was copied to
+  `results/raw/p2_c1_qwen05b_gsm8k_s0/set_aside_lost_commit/` on the Volume (same files
+  and sizes), removed from `checkpoints/`, and `latest_checkpointed_iteration.txt` set
+  back to 275. Launch 4 resumes from there (O-024).
+- **Q21 answered (2026-12-01):** re-confirmed. Recorded as D-030.
+- **Q22 deferred (2026-12-01):** the user will decide the grid's run length later,
+  before any grid run starts. P2 closes with 300 steps.

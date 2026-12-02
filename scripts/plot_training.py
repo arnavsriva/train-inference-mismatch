@@ -43,11 +43,23 @@ def main() -> int:
     if missing := [c for c in (REWARD, ENTROPY, GRAD, LENGTH, GAP) if c not in run.columns or run[c].isna().any()]:
         print(f"run {args.run_id!r} lacks values for: {missing}")
         return 1
-    val_columns = [c for c in rows.columns if c.startswith("val-core/") and rows[c].notna().any()]
-    if len(val_columns) != 1:
-        print(f"expected one val-core column with values, found {val_columns}")
-        return 1
-    val = rows[rows[val_columns[0]].notna()]  # step 0 (before training) plus every validation step
+    # Runs from P2 on log both math-verify accuracies (DECISIONS.md D-022, D-023); P1 runs
+    # have verl's single val-core accuracy.
+    if all(c in rows.columns and rows[c].notna().any() for c in ("val_acc_flex", "val_acc_strict")):
+        val = rows[rows["val_acc_flex"].notna()]  # step 0 (before training) plus every validation step
+        val_series = [
+            Series(val["step"].tolist(), val["val_acc_flex"].tolist(), "flex (primary)", BLUE),
+            Series(val["step"].tolist(), val["val_acc_strict"].tolist(), "strict (####)", ORANGE),
+        ]
+        val_note = "greedy, 500 test problems"  # short enough to clear the legend
+    else:
+        val_columns = [c for c in rows.columns if c.startswith("val-core/") and rows[c].notna().any()]
+        if len(val_columns) != 1:
+            print(f"expected one val-core column with values, found {val_columns}")
+            return 1
+        val = rows[rows[val_columns[0]].notna()]
+        val_series = [Series(val["step"].tolist(), val[val_columns[0]].tolist())]
+        val_note = "greedy decoding, GSM8K test set"
 
     steps = run["step"].tolist()
     smooth = run[REWARD].rolling(SMOOTH, min_periods=SMOOTH).mean()
@@ -56,7 +68,7 @@ def main() -> int:
         reward.append(Series(run["step"][smooth.notna()].tolist(), smooth.dropna().tolist(), f"{SMOOTH}-step mean", ORANGE, markers=False))
     panels = [
         Panel("Training reward", "fraction correct", reward),
-        Panel("Validation accuracy", "greedy decoding, GSM8K test set", [Series(val["step"].tolist(), val[val_columns[0]].tolist())]),
+        Panel("Validation accuracy", val_note, val_series),
         Panel("Policy entropy", "nats per token", [Series(steps, run[ENTROPY].tolist(), markers=False)]),
         Panel(
             "Gradient norm", "before clipping; the line at 1.0 is the clip threshold",

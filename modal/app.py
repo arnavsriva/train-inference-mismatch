@@ -35,6 +35,7 @@ LOCAL = modal.is_local()
 REPO = Path(__file__).resolve().parents[1]  # meaningful on the launching machine only
 VOLUME_NAME = "mismatch-rl"
 WANDB_SECRET = "wandb"
+USES_WANDB_SECRET = "MISMATCH_USES_WANDB_SECRET"  # image env var: "1" if the launcher attached the secret
 CUDA_IMAGE = "nvidia/cuda:13.0.2-devel-ubuntu24.04"
 
 # Defaults are placeholders for the copy of this module imported inside the container,
@@ -57,6 +58,11 @@ if LOCAL:
         secrets = [secret]
     except modal.exception.NotFoundError:
         print(f"note: no Modal secret named {WANDB_SECRET!r}; wandb will log offline")
+elif os.environ.get(USES_WANDB_SECRET) == "1":
+    # The container must declare the same objects the launcher sent, or Modal refuses to start
+    # it ("Function has 2 dependencies but container got 3 object ids", OBSERVATIONS.md O-021).
+    # It cannot look the secret up itself, so the launcher records its choice in the image.
+    secrets = [modal.Secret.from_name(WANDB_SECRET)]
 
 image = (
     modal.Image.from_registry(CUDA_IMAGE, add_python="3.12")
@@ -69,6 +75,7 @@ image = (
         "cd /repo && uv pip install --python $(command -v python) --compile-bytecode "
         "-r requirements.txt -c requirements.lock"
     )
+    .env({USES_WANDB_SECRET: "1" if secrets else "0"})
     # Code is added last and not baked in, so changing it does not rebuild the image.
     # Listed one by one: the repo root holds .env and results/raw, which must never be sent.
     .add_local_dir(REPO / "src", "/repo/src", ignore=["**/__pycache__/**"])

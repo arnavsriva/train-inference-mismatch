@@ -18,11 +18,15 @@ import torch
 import transfer_queue as tq
 from verl.trainer.ppo.v1.trainer_sync import PPOTrainerSync
 
+from mismatch_rl.checkpoints import prune_checkpoints
 from mismatch_rl.metrics import compute_mismatch_metrics, log_ratio_histogram, token_log_ratios
+from mismatch_rl.reward import named_validation_metrics
 from mismatch_rl.runlog import RunLogger
 
 PREFIX = "mismatch"
 _FIELDS = ["rollout_log_probs", "old_log_probs", "response_mask"]
+# Checkpoint retention (DECISIONS.md D-024): the last 2, plus every 100th step.
+KEEP_LAST, KEEP_EVERY = 2, 100
 
 
 class MismatchTrainerSync(PPOTrainerSync):
@@ -74,10 +78,20 @@ class MismatchTrainerSync(PPOTrainerSync):
 
     def _validate(self):
         val_metrics = super()._validate()
+        if val_metrics:
+            val_metrics.update(named_validation_metrics(val_metrics))
         if self.global_steps == 0 and val_metrics:
             # verl logs the pre-training validation on its own, outside the step loop.
             self._run_log.log_validation_only(0, val_metrics)
         return val_metrics
+
+    def _save_checkpoint(self):
+        super()._save_checkpoint()
+        # verl's own rotation keeps its list in memory, so it forgets checkpoints written
+        # before a resume; this one reads the folder (D-024).
+        removed = prune_checkpoints(self.config.trainer.default_local_dir, KEEP_LAST, KEEP_EVERY)
+        if removed:
+            print(f"[mismatch] step {self.global_steps}: removed checkpoints of steps {removed}", flush=True)
 
     def _compute_metrics(self, batch, metrics, timing_raw, global_steps, epoch):
         result = super()._compute_metrics(batch, metrics, timing_raw, global_steps=global_steps, epoch=epoch)

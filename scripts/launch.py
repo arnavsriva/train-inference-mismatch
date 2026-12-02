@@ -232,12 +232,14 @@ def main() -> int:
 
     from huggingface_hub import snapshot_download
 
-    from mismatch_rl.data import prepare_gsm8k
+    from mismatch_rl.data import prepare_gsm8k, prepare_val_subset
 
     if task.get("name") != "gsm8k":
         print(f"ERROR: unknown task {task.get('name')!r}")
         return 1
     files = prepare_gsm8k(data_dir, task["dataset"], task["dataset_config"], task["dataset_revision"])
+    val_file = prepare_val_subset(files, REPO_ROOT / task["val_ids"]) if task.get("val_ids") else files["test"]
+    print(f"val set    {val_file}")
     model_path = snapshot_download(model["hf_repo"], revision=model["hf_revision"])
 
     overrides = runconfig.hydra_overrides(
@@ -245,7 +247,7 @@ def main() -> int:
             **resolved["verl"],
             "actor_rollout_ref.model.path": model_path,
             "data.train_files": str(files["train"]),
-            "data.val_files": str(files["test"]),
+            "data.val_files": str(val_file),
             "trainer.experiment_name": run_id,
             "trainer.default_local_dir": str(run_dir / "checkpoints"),
             "trainer.total_training_steps": run["total_steps"],

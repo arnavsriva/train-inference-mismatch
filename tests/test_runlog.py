@@ -65,9 +65,13 @@ def test_missing_or_nonfinite_metric_fails_the_step(tmp_path):
 
 def test_validation_steps_need_a_validation_metric(tmp_path):
     log = RunLogger(tmp_path, "run_a")
-    with pytest.raises(MissingMetricsError, match="val-core"):
+    with pytest.raises(MissingMetricsError, match="val_acc_strict"):
         log.log_step(25, full_step(), is_val_step=True)
-    with_val = full_step() | {"val-core/openai/gsm8k/acc/mean@1": 0.4}
+    with pytest.raises(MissingMetricsError, match="val_acc_flex"):  # both extractors are required (D-023)
+        log.log_step(25, full_step() | {"val_acc_strict": 0.4}, is_val_step=True)
+    with pytest.raises(MissingMetricsError, match="non-finite"):
+        log.log_step(25, full_step() | {"val_acc_strict": 0.4, "val_acc_flex": math.nan}, is_val_step=True)
+    with_val = full_step() | {"val_acc_strict": 0.4, "val_acc_flex": 0.5}
     log.log_step(25, with_val, is_val_step=True)
 
 

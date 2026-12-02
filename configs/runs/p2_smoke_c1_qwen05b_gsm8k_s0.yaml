@@ -1,0 +1,10 @@
+# P2 smoke test: 20 steps of C1 with the math-verify reward, the 500-problem validation
+# subset and the new checkpoint retention (DECISIONS.md D-022 to D-025), before the re-check.
+run_id: p2_smoke_c1_qwen05b_gsm8k_s0
+phase: P2
+purpose: smoke
+condition: c1
+model: qwen2.5-0.5b
+seed: 0
+total_steps: 20
+hist_freq: 10

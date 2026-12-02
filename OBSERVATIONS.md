@@ -426,3 +426,243 @@ ends belong here too.
   should use one type. A 20-step C1 run on a Modal L4, or on a Colab A100, would separate
   GPU type from platform.
 
+
+## O-018 — verl's checkpoint rotation leaves empty step folders; one 0.5B checkpoint is 6.5 GB
+
+- **Date:** 2026-11-27
+- **Run id(s):** p1_check_c1_qwen05b_gsm8k_s0 (checkpoints on the Modal Volume `mismatch-rl`,
+  `results/raw/p1_check_c1_qwen05b_gsm8k_s0/checkpoints/`)
+- **What was seen:** the run had `trainer.max_actor_ckpt_to_keep: 2`. After 100 steps the
+  folder holds `global_step_25`, `_50`, `_75` and `_100`. The last two are complete; 25 and
+  50 hold only `data.pt` (7 KB, the data-loader state): verl deleted their `actor/` folders
+  but not the step folders. A complete checkpoint is 6.47 GB: FSDP weights in fp32
+  (`model_world_size_1_rank_0.pt`, 2.52 GB), AdamW state (`optim_..._rank_0.pt`, 3.95 GB),
+  plus a small `huggingface/` folder with config and tokenizer only (no weights).
+- **Possible explanation:** verl 0.9.1's checkpoint manager deletes the paths it saved
+  (`<step>/actor`), and keeps that list in memory, so a relaunched run would also forget
+  every checkpoint written before it.
+- **Follow-up:** retention moved to the trainer hook, which reads the folder (D-024). A
+  finished 300-step run keeps 4 checkpoints, about 26 GB on Drive.
+
+## O-019 — Colab refused an A100 twice in P2; the A100 runs moved to Modal by the user's decision
+
+- **Date:** 2026-11-27
+- **Run id(s):** p2_recheck_c1_qwen05b_gsm8k_s0, p2_c1_qwen05b_gsm8k_s0 (fallback batch F1)
+- **What was seen:** `colab new --gpu A100` was refused twice with `Service Unavailable`:
+  14:56:37 to 14:59:49 UTC and 15:11:57 to 15:15:09 UTC. An L4 was assigned at once
+  (15:00:11 to 15:01:45 UTC) and runs the P2 smoke test. Colab balance before P2: 783.32
+  compute units. Third time Colab has had no A100 when one was needed (O-006, O-012,
+  O-014).
+- **What was decided:** about 20 minutes after the first refusal the user said "go ahead
+  and do it on modal". The 24-hour condition of D-020 was not met; the user waived it for
+  this batch (D-027).
+- **Also seen:** mounting Google Drive from the Colab CLI needs the user to open Google's
+  consent page themselves; the CLI's "opened in your default browser" did not reach the
+  user's browser, and a mount attempted while another command ran on the same kernel lost
+  its connection. Mounted on the third try after the user approved (Drive: 253 GB, 228 GB
+  free). Not used for the A100 runs, which keep their checkpoints on the Modal Volume.
+- **Follow-up:** if Colab keeps refusing A100s, the grid needs a standing answer, not
+  per-batch waivers (Q12/D-020 revisit condition).
+
+## O-020 — P2 smoke test: at step 0 only 2% of answers use "####"; 20 steps of the strict reward teach the format
+
+- **Date:** 2026-11-27
+- **Run id(s):** p2_smoke_c1_qwen05b_gsm8k_s0 (Colab L4, 20 steps, wandb offline)
+- **What was seen:** `OK: 20 steps, every required metric logged at every step, 2 validations
+  saved per problem`. Logs: `results/raw/p2_smoke_c1_qwen05b_gsm8k_s0/` (metrics.jsonl,
+  validation/0.jsonl and 20.jsonl, train.log, console.log).
+  - Step 0, greedy, the 500-problem subset: val_acc_strict 0.006, val_acc_flex 0.478, and
+    2.0% of responses (val_has_hashes 0.020) contain "####".
+  - Step 20: val_acc_strict 0.370, val_acc_flex 0.430, val_has_hashes 0.986.
+  - Training reward (strict): mean of steps 1-5 0.042, steps 16-20 0.208.
+  - Mismatch is small and steady: abs log-ratio mean 0.0137 at step 1, 0.0161 at step 20;
+    k3 KL at most 0.00079; max importance ratio at most 2.53.
+  - reward_timeout 0.0 at both validations. Checkpoint `global_step_20` written (6.1 GB,
+    18.1 s to save); nothing to prune at one checkpoint.
+  - L4 timing: median 59.6 s per step (mean 60.8 s; step 20 took 74.3 s with the checkpoint
+    and validation).
+  - After the OK line, Ray shut down with `DataLoader worker ... killed by signal: Killed`
+    and a `BrokenPipeError`. The VM had 50 GB of RAM free, so it was not memory; the
+    metrics and checkpoint were complete before it.
+- **Possible explanation:** the base model almost never writes "####" without being taught,
+  so the strict reward first teaches the format. Flex fell by 0.048 (0.478 to 0.430) over
+  the same 20 steps: about 2 standard errors on 500 problems (SE about 0.022), so it may be
+  noise, or the format being learned at a small cost to reasoning early on. This is the
+  contamination D-023 expected for a strict-metric t90.
+- **Follow-up:** watch val_acc_flex in the 100-step re-check
+  (p2_recheck_c1_qwen05b_gsm8k_s0, Modal A100-80GB). If flex is still below its step-0
+  value at step 100, stop and report before P2. The L4 shutdown error is harmless, but
+  check that it does not appear before the OK line on A100.
+
+## O-021 — The first Modal launch of the re-check failed at container start: the wandb secret was declared only on the launcher
+
+- **Date:** 2026-11-27
+- **Run id(s):** p2_recheck_c1_qwen05b_gsm8k_s0 (approval f9b5f340e855, fallback batch F1)
+- **What was seen:** the container never reached the run. Modal: `ExecutionError: Function
+  has 2 dependencies but container got 3 object ids` (code deps: image and Volume; object
+  ids: a secret, the image and the Volume), then `Function ... failed during startup`. The
+  app ran 14:32 to 14:34 EST (19:32 to 19:34 UTC) and was stopped by hand. Settled at
+  0.04 h, $0.12 on the fallback line.
+- **Possible explanation:** the Modal secret `wandb` now exists (it did not at P1).
+  `modal/app.py` looks it up only on the launching machine (`if LOCAL:`), so the launcher
+  attached 3 objects while the container's copy of the module declared 2. P1's launch
+  worked only because there was no secret then.
+- **Follow-up:** fixed in `modal/app.py`: the launcher writes `MISMATCH_USES_WANDB_SECRET`
+  into the image's environment and the container declares the secret when it is "1".
+  Relaunched under a new approval. wandb should now log online for Modal runs.
+
+## O-022 — The 100-step re-check is stable and the strict metric rises, but val_acc_flex gains only 3.4 points (not significant)
+
+- **Date:** 2026-11-27
+- **Run id(s):** p2_recheck_c1_qwen05b_gsm8k_s0 (C1, seed 0, 100 steps, Modal A100-80GB,
+  approval efbe21e4158a, fallback batch F1; config hash `c301eb97…`). Launcher verdict:
+  "OK: 100 steps, every required metric logged at every step, 5 validations saved per
+  problem." Raw logs: `results/raw/p2_recheck_c1_qwen05b_gsm8k_s0/`.
+- **What was seen:**
+  - Validation, greedy, the 500-problem subset (D-025):
+
+    | step | val_acc_strict | val_acc_flex | has "####" |
+    |---|---|---|---|
+    | 0 | 0.004 | 0.470 | 0.018 |
+    | 25 | 0.462 | 0.482 | 0.986 |
+    | 50 | 0.458 | 0.468 | 0.966 |
+    | 75 | 0.506 | 0.508 | 1.000 |
+    | 100 | 0.502 | 0.504 | 0.992 |
+
+  - Paired over the same 500 problems, step 0 against step 100: flex +0.034 (paired SE
+    0.023); 76 problems went wrong to right and 59 right to wrong; exact McNemar p = 0.17.
+    Strict +0.498 (250 wrong to right, 1 right to wrong).
+  - Training (10-step means, steps 1-10 to 91-100): reward 0.043 to 0.630; entropy 0.55,
+    up to 0.73, then down to 0.15; response length 322 to 184 tokens; grad norm 0.33 to
+    0.90, above the 1.0 clip at steps 88 and 90. The largest one-step reward drop is 0.16.
+    No non-finite values. The learning rate is 1e-6 from step 10 on.
+  - These match the P1 check under the old scorer (O-015) almost exactly: reward 0.645,
+    entropy 0.14, grad norm 0.90 and length 196 in its last 25 steps.
+  - Mismatch: mean |log ratio| 0.013 to 0.010; p99 |log ratio| 0.130 to 0.185; k3 KL
+    5.5e-4 (steps 1-10) to 6.7e-4 (steps 76-100). The largest importance ratio is 13.1 at
+    step 33 (P1's maximum was 7.7); it is above 3 in 10 of 100 steps. reward_timeout is 0
+    at every validation.
+  - Checkpoint retention: step 75 removed step 25 and step 100 removed step 50, leaving
+    75 and 100 as D-024 specifies.
+  - Timing: median 22.6 s per step (mean 22.8 s); training steps sum to 0.63 h. Wall
+    clock from approval to stop is 0.73 h, settled at $2.19.
+  - After the OK checks, Ray shut down with the same `DataLoader worker ... killed` and
+    `BrokenPipeError` as on the L4 (O-020). It comes after the last step and checkpoint,
+    and launch.py exited 0.
+  - The Modal app stayed "ephemeral (detached)" with 1 task after `train` returned, and
+    was stopped by hand.
+- **Possible explanation:** with "####" required, almost all of the measured gain in
+  100 steps is format learning. Answers judged without the format rule move little.
+  The 0.5B model already gets about 47% of these problems right when the format is
+  ignored, and 100 steps at lr 1e-6 may be too few to raise that. Shorter responses and
+  low entropy fit a policy that has settled on a format, not one that reasons better yet.
+- **Consequence for the study:** if val_acc_flex stays nearly flat over 300 steps, the
+  plateau A of the primary metric sits close to R0. Then t90 is poorly determined, and
+  differences between conditions would be small next to the noise.
+- **Follow-up:** whether this counts as "stable and rising" for re-confirming the freeze
+  is the user's decision (Q19). The P2 300-step run waits for that answer.
+
+## O-023 — P2 300-step run: val_acc_flex rises 0.46 to 0.59 and is still rising; resume works; the last Volume commit was lost
+
+- **Date:** 2026-12-01
+- **Run id(s):** p2_c1_qwen05b_gsm8k_s0 (C1, seed 0, Modal A100-80GB, config hash `e7ba76cf…`,
+  three launches: approvals fa642a8d27e3, 5071d5dc581c, 64d36c1ce038). Raw logs:
+  `results/raw/p2_c1_qwen05b_gsm8k_s0/`. Plots: `results/check/p2_c1_qwen05b_gsm8k_s0_training_curve.png`
+  and `..._mismatch_curve.png`.
+- **Validation** (greedy, the 500-problem subset):
+
+  | step | 0 | 25 | 50 | 75 | 100 | 125 | 150 | 175 | 200 | 225 | 250 | 275 |
+  |---|---|---|---|---|---|---|---|---|---|---|---|---|
+  | val_acc_flex | 0.460 | 0.462 | 0.476 | 0.496 | 0.554 | 0.552 | 0.546 | 0.552 | 0.572 | 0.578 | 0.590 | 0.594 |
+  | val_acc_strict | 0.006 | 0.438 | 0.472 | 0.500 | 0.552 | 0.554 | 0.546 | 0.552 | 0.572 | 0.578 | 0.590 | 0.596 |
+
+  - Paired on the same 500 problems, step 0 against step 275, flex gains +0.128 (SE 0.023):
+    104 problems wrong to right, 40 right to wrong, McNemar p = 9.5e-8. Against step 100:
+    +0.094, p = 6.4e-5.
+  - Step 300 validation, from the console only (not on the Volume; see below): flex
+    0.568, strict 0.566.
+  - From step 75 on, strict and flex differ by at most 0.004: almost every answer has
+    "####" (has_hashes 0.984 to 1.000 after step 0).
+  - Diagnostic fit of the pre-registered model (D-021) to steps 0-275 (not the analysis;
+    one seed): flex A 0.684, tau 294 steps, t90 676 steps, flagged **unsaturated**; strict
+    A 0.561, tau 20, t90 46, not flagged. AIC favours the exponential over the power law
+    for flex by 19.
+- **Training** (50-step means, steps 1-50 to 251-299): reward 0.28, 0.58, 0.65, 0.67, 0.70,
+  0.72; entropy 0.55 to 0.08; grad norm 0.51 to 0.80, above the 1.0 clip at 5 steps;
+  response length 312 to 219 tokens; no non-finite values; lr 1e-6 throughout after
+  warmup. Mismatch: mean |log ratio| 0.0138 to 0.0076; p99 |log ratio| 0.142 to 0.183;
+  k3 KL 6e-4 to 8e-4; largest importance ratio 7.8 (step 196).
+- **Kill and resume (spec item 5):**
+  - Launch 1 was stopped by `modal app stop` right after step 57 was logged. Launch 2
+    resumed from the step-50 checkpoint. Its pre-training validation at step 50 gave
+    flex 0.486 and strict 0.482, against launch 1's 0.476 and 0.472: the trained weights
+    were restored (untrained strict is 0.006).
+  - Steps 51-57 ran twice on the same prompts: mean response length 287.6 and 287.5 at
+    step 51. Reward, entropy, grad norm and mismatch agree within the step-to-step
+    scatter (step 51: reward 0.482 vs 0.498; entropy 0.283 vs 0.288; |log ratio| 0.0106
+    vs 0.0106). The learning rate is 1e-6 on both sides. No jump in any curve.
+  - Launch 2 hit its 2.5 h container timeout after step 288 (`FunctionTimeoutError`).
+    Launch 3 resumed from step 275 (validation 0.588 / 0.590 against 0.594 / 0.596
+    before) and finished. So the run was also resumed after an unplanned interruption.
+  - Retention: the Volume holds 100, 200, 275 and 300, plus 250 (next item).
+- **Last Volume commit lost:** launch 3 printed `OK: 300 steps, every required metric
+  logged at every step, 13 validations saved per problem`. I then stopped the Modal app
+  by hand, before `modal/app.py` reached its final `volume.commit()` (the app was still
+  shutting Ray down; no "[modal] launch.py exited" line). Modal's background commit had
+  saved the step-300 checkpoint and `latest_checkpointed_iteration.txt` = 300. It had
+  not saved the step-300 row of metrics.jsonl (it ends at step 299), validation/300.jsonl,
+  or the deletion of global_step_250. My error: I stopped the app after the OK line
+  instead of waiting for the function to return.
+- **Speed differs by host:** the re-check ran on an A100 80GB PCIe at about 20 s per
+  step over steps 51-100. This run ran on A100-SXM4-80GB hosts at 36 s per step over
+  the same steps (token throughput 5.1k vs 7.9k per second; generation 13.6 s vs 6.6 s,
+  actor update 15.5 s vs 8.6 s). Same image, same config. The cause is not known
+  (CPU, host load or I/O); the GPU type alone does not explain it.
+- **Possible explanation:** the strict reward teaches the format in about 50 steps.
+  After that, reasoning improves slowly and steadily: flex gains about 4 points per 100
+  steps from step 100 on. The 100-step re-check saw only the start of that.
+- **Follow-up:** Q20 (complete step 300), Q21 (re-confirm the freeze, per D-028) and Q22
+  (300 steps do not reach the flex plateau) in DECISIONS.md. Stop Modal apps only after
+  `[modal] launch.py exited` is printed, never on the OK line.
+
+## O-024 — P2 run completed to step 300; correction to O-023: launch 3's final commit was not lost
+
+- **Date:** 2026-12-01
+- **Run id(s):** p2_c1_qwen05b_gsm8k_s0, launch 4 (approval a1998568e1bc), after the
+  rollback of Q20.
+- **What was seen:**
+  - Launch 4 resumed from step 275. Its pre-training validation gave flex 0.584 and strict
+    0.586, against 0.594 / 0.596 (launch 2) and 0.588 / 0.590 (launch 3) for the same
+    checkpoint. It ran steps 276-300 at a median of 19.6 s per step, then printed
+    `OK: 300 steps, every required metric logged at every step, 13 validations saved per
+    problem`, `[modal] launch.py exited with code 0`. The app was stopped only after that.
+  - Final state on the Volume: checkpoints 100, 200, 275 and 300 (D-024), validation dumps
+    for all 13 steps from 0 to 300, 300 unique training steps. 0.23 h, $0.69.
+  - Step 300 (launch 4): flex 0.574, strict 0.574. Paired against step 0 on the same 500
+    problems: flex +0.114 (SE 0.022); 94 wrong to right, 37 right to wrong; McNemar
+    p = 6.7e-7.
+  - Steps 276-300 ran in launches 2 (to 288), 3 and 4 on the same prompts. Launches 3
+    and 4 agree within the step-to-step scatter, for example step 280: reward 0.742 vs
+    0.754, length 226.2 vs 222.3; step 299: reward 0.574 vs 0.580, length 220.4 vs 220.5.
+  - Diagnostic fit (D-021's model, this one run, steps 0-300): flex A 0.631, tau 201,
+    t90 463, **not** flagged unsaturated; 67% of the gain covered by step 300. On steps
+    0-275 the same fit gave A 0.684, tau 294, t90 676, flagged (O-023). One validation
+    point (0.594 at 275, 0.574 at 300) moves the plateau by 0.05 and t90 by 210 steps.
+- **Correction to O-023:** `metrics.jsonl` now holds **two** step-300 training rows: launch
+  3's (reward 0.6523, flex 0.568, as its console printed) and launch 4's. So launch 3's
+  step 300 did reach the Volume. The listing I made right after stopping the app, which
+  showed metrics only through step 299 and `global_step_250` still present, was an older
+  view of the Volume, not its final state. I did not re-check before concluding that the
+  commit was lost. The rollback of Q20 was therefore not needed, but it did no harm:
+  launch 4 re-ran 25 steps from a complete checkpoint, and `read_metrics` keeps the last
+  record per step. The step-300 checkpoint that was moved aside is still on the Volume at
+  `results/raw/p2_c1_qwen05b_gsm8k_s0/set_aside_lost_commit/global_step_300` (6.5 GB).
+- **Totals for the P2 run** (adds to D-029): four launches, 3.58 A100-80GB hours, $10.76.
+  The P2 batch (re-check and P2 run) cost $13.07 on the fallback line ($136.93 left).
+- **Possible explanation:** Modal Volume (V1) listings can lag the last commit by some
+  time after a container stops.
+- **Follow-up:**
+  - Before concluding anything from a Volume listing after a stop, wait and list again.
+  - Stop Modal apps only after `[modal] launch.py exited`.
+  - The set-aside checkpoint can be deleted; that is the user's call. The diagnostic fit
+    moves a lot with one point, so Q22 needs more than one seed.

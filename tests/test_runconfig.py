@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 
@@ -59,6 +60,9 @@ def test_shared_settings_match_d013():
         a + "use_kl_loss": False, a + "kl_loss_coef": 0.0, "algorithm.kl_ctrl.kl_coef": 0.0,
         "algorithm.use_kl_in_reward": False, a + "entropy_coeff": 0,
         r + "full_determinism": False,  # D-014
+        "reward.custom_reward_function.path": "pkg://mismatch_rl.reward",  # D-022
+        "reward.custom_reward_function.name": "compute_score",
+        "trainer.max_actor_ckpt_to_keep": None,  # retention by the trainer hook (D-024)
         "trainer.test_freq": 25, "trainer.save_freq": 25,
         "trainer.project_name": "train-inference-mismatch",  # D-015
     }  # fmt: skip
@@ -99,6 +103,29 @@ def test_base_yaml_is_marked_frozen():
     """D-018: the shared values are frozen; the file says so and points at the decision log."""
     text = (rc.CONFIG_DIR / "base.yaml").read_text()
     assert "STATUS: frozen 2026-11-26, see DECISIONS.md" in text and "on trial" not in text
+    assert "D-022 to D-025" in text  # the approved change of 2026-11-27 is named in the status
+
+
+def test_validation_subset_is_part_of_the_run_identity(configs):
+    """D-025: the 500 validation ids are in the config hash, by content."""
+    run = configs / "runs" / SMOKE.name
+    r = rc.resolve(run, configs)
+    assert r["task"]["val_ids"] == "configs/gsm8k_val_ids.json" and len(r["task"]["val_ids_sha256"]) == 64
+    ids = configs.parent / "configs" / "gsm8k_val_ids.json"
+    data = json.loads(ids.read_text())
+    data["ids"] = data["ids"][:-1] + [1318]
+    ids.write_text(json.dumps(data))
+    assert rc.resolve(run, configs)["config_hash"] != r["config_hash"]
+    ids.unlink()
+    with pytest.raises(rc.ConfigError, match="val_ids"):
+        rc.resolve(run, configs)
+
+
+def test_validation_ids_file_is_what_the_script_writes():
+    data = json.loads((rc.CONFIG_DIR / "gsm8k_val_ids.json").read_text())
+    assert data["n"] == len(data["ids"]) == len(set(data["ids"])) == 500
+    assert data["ids"] == sorted(data["ids"]) and 0 <= data["ids"][0] and data["ids"][-1] < data["split_rows"] == 1319
+    assert data["revision"] == yaml.safe_load((rc.CONFIG_DIR / "base.yaml").read_text())["task"]["dataset_revision"]
 
 
 @pytest.mark.parametrize(
@@ -142,8 +169,22 @@ def test_existing_runs_keep_their_gpu_rule():
     assert rc.required_gpu(rc.resolve(SMOKE)["run"]) is None
     check = rc.resolve(rc.CONFIG_DIR / "runs" / "p1_check_c1_qwen05b_gsm8k_s0.yaml")
     assert rc.required_gpu(check["run"]) == "A100"
-    # The check ran before validation dumps and allow_gpu existed; its hash must not have moved.
-    assert check["config_hash"] == "372835dd5af91b7e7bd2f58e384ebbf2f61b9a5dd01b9253f65b1f28f693ee2e"
+    # The P1 check ran with verl's GSM8K scorer and all 1319 test problems (hash 372835dd...).
+    # The approved change of D-022 to D-025 changes what its YAML resolves to, so a relaunch
+    # of it is refused by launch.py's hash check instead of silently running something else.
+    assert check["config_hash"] != "372835dd5af91b7e7bd2f58e384ebbf2f61b9a5dd01b9253f65b1f28f693ee2e"
+
+
+def test_p2_runs():
+    runs = {p.stem: rc.resolve(p) for p in (rc.CONFIG_DIR / "runs").glob("p2_*.yaml")}
+    assert set(runs) == {"p2_smoke_c1_qwen05b_gsm8k_s0", "p2_recheck_c1_qwen05b_gsm8k_s0", "p2_c1_qwen05b_gsm8k_s0"}
+    assert {k: (r["run"]["total_steps"], rc.required_gpu(r["run"])) for k, r in runs.items()} == {
+        "p2_smoke_c1_qwen05b_gsm8k_s0": (20, None),
+        "p2_recheck_c1_qwen05b_gsm8k_s0": (100, "A100"),
+        "p2_c1_qwen05b_gsm8k_s0": (300, "A100"),
+    }
+    assert len({r["config_hash"] for r in runs.values()}) == 3  # same settings, different step counts
+    assert all(r["condition"]["id"] == "C1" and r["run"]["seed"] == 0 for r in runs.values())
 
 
 def test_run_file_rejects_unknown_keys(configs):

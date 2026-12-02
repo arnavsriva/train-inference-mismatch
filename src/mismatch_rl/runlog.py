@@ -37,8 +37,12 @@ REQUIRED_EVERY_STEP: tuple[str, ...] = (
     *(f"mismatch/{name}" for name in STAT_NAMES),  # gap, k3 KL, max/p99 ratio, frac > 0.1
     *(f"mismatch/{bucket}/n_tokens" for bucket, _, _ in POSITION_BUCKETS),
 )
-# Required at validation steps: at least one metric under this prefix (validation accuracy).
-VAL_PREFIX = "val-core/"
+# Required at validation steps: greedy validation accuracy under both extractors of the
+# math-verify reward (DECISIONS.md D-022, D-023). scripts/launch.py's completeness check
+# and the step log both enforce it.
+VAL_ACC_STRICT = "val_acc_strict"  # math-verify on the line after the last "####" (= training reward)
+VAL_ACC_FLEX = "val_acc_flex"  # math-verify on the last answer anywhere (primary metric of the fit)
+REQUIRED_AT_VALIDATION: tuple[str, ...] = (VAL_ACC_STRICT, VAL_ACC_FLEX)
 
 
 class MissingMetricsError(RuntimeError):
@@ -67,8 +71,12 @@ def missing_required(metrics: dict, is_val_step: bool) -> list[str]:
         elif _jsonable(metrics[key]) is None:
             # The headline statistics must be real numbers; only empty position buckets may be nan.
             missing.append(f"{key} (non-finite)")
-    if is_val_step and not any(key.startswith(VAL_PREFIX) for key in metrics):
-        missing.append(f"{VAL_PREFIX}* (validation accuracy)")
+    if is_val_step:
+        for key in REQUIRED_AT_VALIDATION:
+            if key not in metrics:
+                missing.append(f"{key} (validation accuracy)")
+            elif _jsonable(metrics[key]) is None:
+                missing.append(f"{key} (non-finite)")
     return missing
 
 

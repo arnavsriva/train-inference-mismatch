@@ -1,0 +1,10 @@
+# P2 reliability run: 300 steps of C1, seed 0, on an A100. Killed mid-way and resumed on
+# purpose (P2 spec item 5). Not a grid run (user's answer to Q18): the grid's C1 seed 0 is a
+# separate run.
+run_id: p2_c1_qwen05b_gsm8k_s0
+phase: P2
+purpose: reliability
+condition: c1
+model: qwen2.5-0.5b
+seed: 0
+total_steps: 300

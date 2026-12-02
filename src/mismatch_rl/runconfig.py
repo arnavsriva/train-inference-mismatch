@@ -160,8 +160,16 @@ def resolve(run_path: Path, config_dir: Path = CONFIG_DIR) -> dict:
         raise ConfigError("mismatch must be the only off-policy source (D-013): " + "; ".join(problems))
     verl.update({key: run["seed"] for key in SEED_KEYS})
 
+    task = dict(base.get("task") or {})
+    if task.get("val_ids"):
+        ids_path = config_dir.parent / task["val_ids"]
+        if not ids_path.exists():
+            raise ConfigError(f"base.yaml task.val_ids: {ids_path} does not exist")
+        # The subset itself, not its file name, defines the run (D-025).
+        task["val_ids_sha256"] = hashlib.sha256(ids_path.read_bytes()).hexdigest()
+
     identity = {
-        "task": base.get("task"),
+        "task": task,
         "model": {k: model.get(k) for k in ("id", "hf_repo", "hf_revision")},
         "condition": condition.get("id"),
         "verl": verl,
@@ -172,7 +180,7 @@ def resolve(run_path: Path, config_dir: Path = CONFIG_DIR) -> dict:
     config_hash = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     return {
         "run": run,
-        "task": base.get("task", {}),
+        "task": task,
         "model": model,
         "condition": condition,
         "condition_fields": sorted(allowed),

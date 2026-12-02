@@ -48,7 +48,15 @@ fallback:
   cap_usd: 150.0
   gpu: A100-80GB
   decision: D-020
-  batches: []
+  batches:
+    # The user waived the 24-hour condition for this batch ("go ahead and do it on modal"),
+    # after Colab refused an A100 twice in 20 minutes. Not condition (a) of D-020.
+    - id: F1
+      approved_on: "2026-11-27"
+      reason: user_waived_24h_rule
+      decision: D-027
+      observation: O-019
+      runs: [p2_recheck_c1_qwen05b_gsm8k_s0, p2_c1_qwen05b_gsm8k_s0]
   # - id: F1
   #   approved_on: "2026-12-01"       # the day the user approved this batch
   #   reason: colab_no_a100_24h       # or: colab_quota_exhausted

@@ -45,7 +45,9 @@ LEDGER_FILE = REPO_ROOT / "modal" / "ledger.jsonl"
 OBSERVATIONS_FILE = REPO_ROOT / "OBSERVATIONS.md"
 APPROVAL_VALID_MINUTES = 60
 MAIN, FALLBACK = "main", "fallback"
-FALLBACK_REASONS = ("colab_no_a100_24h", "colab_quota_exhausted")  # D-020, condition (a)
+# D-020, condition (a). The third is not condition (a): it records that the user waived it
+# for that batch, in their own words, with a decision entry (first used in D-027).
+FALLBACK_REASONS = ("colab_no_a100_24h", "colab_quota_exhausted", "user_waived_24h_rule")
 FP8_GPU = "H100"  # C3 needs Hopper (CLAUDE.md)
 
 
@@ -122,6 +124,8 @@ def fallback_reason(run_id: str, gpu: str, budget: dict) -> str | None:
         raise BudgetRefused(f"fallback batch {name} has no approved_on: the user approves each batch (D-020)")
     if batch.get("reason") not in FALLBACK_REASONS:
         raise BudgetRefused(f"fallback batch {name}: reason must be one of {list(FALLBACK_REASONS)}, got {batch.get('reason')!r}")
+    if batch["reason"] == "user_waived_24h_rule" and not batch.get("decision"):
+        raise BudgetRefused(f"fallback batch {name}: a waived 24-hour rule needs the decision entry that records it")
     observation = batch.get("observation")
     if not observation or not observation_logged(observation):
         raise BudgetRefused(
@@ -134,7 +138,7 @@ def fallback_reason(run_id: str, gpu: str, budget: dict) -> str | None:
         )
     return (
         f"fallback batch {name}, approved by the user on {batch['approved_on']}: {batch['reason']} "
-        f"(OBSERVATIONS.md {observation}, DECISIONS.md {fallback.get('decision', 'D-020')})"
+        f"(OBSERVATIONS.md {observation}, DECISIONS.md {batch.get('decision') or fallback.get('decision', 'D-020')})"
     )
 
 
