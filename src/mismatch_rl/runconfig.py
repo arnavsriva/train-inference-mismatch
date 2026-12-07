@@ -10,7 +10,10 @@ A run is configs/base.yaml + one model file + one condition file + the run file:
 Rules enforced here (CLAUDE.md, DECISIONS.md D-011 and D-013):
   * a run file may contain only the keys in RUN_KEYS;
   * a key set by a condition file may not be set anywhere else;
-  * every condition file must set exactly the same keys;
+  * every condition file must set exactly the same keys, and may hold nothing else but its
+    id, a description and a GPU requirement;
+  * a condition that names a GPU requirement (C3: Hopper) starts on no other GPU, whatever
+    the run file says;
   * mismatch is the only off-policy source: one gradient update per rollout batch, and
     training rollouts sampled from the untruncated distribution;
   * a run that is not a smoke test starts only on the GPU type it is meant for (D-019).
@@ -40,6 +43,19 @@ DEFAULT_HIST_FREQ = 100
 # the same configuration on other hardware keeps its hash.
 GRID_GPU = "A100"
 ANY_GPU_PURPOSES = {"smoke"}
+
+# What a condition file may hold besides the `verl:` fields. `requires_gpu` is a launch
+# guard (a list of GPU names, one of which the machine's GPU name must contain); it is
+# not a config field and is not part of the config hash.
+CONDITION_KEYS = {"id", "description", "requires_gpu", "verl"}
+# The fields of a condition, by role (DECISIONS.md D-011, D-031).
+ROLLOUT_NAME = "actor_rollout_ref.rollout.name"
+ROLLOUT_DTYPE = "actor_rollout_ref.rollout.dtype"
+ROLLOUT_QUANTIZATION = "actor_rollout_ref.rollout.quantization"
+TRAINER_PRECISION = "+actor_rollout_ref.actor.fsdp_config.mixed_precision"
+ROLLOUT_ENGINES = ("vllm", "hf")
+# Names verl accepts for each precision, mapped to one spelling.
+DTYPE_NAMES = {"bf16": "bf16", "bfloat16": "bf16", "fp16": "fp16", "float16": "fp16", "fp32": "fp32", "float32": "fp32"}
 
 # verl keys that the run seed drives. No config file may set them.
 SEED_KEYS = (
@@ -87,6 +103,30 @@ def condition_keys(config_dir: Path = CONFIG_DIR) -> set[str]:
     return keysets[names[0]]
 
 
+def condition_problems(condition: dict) -> list[str]:
+    """What is wrong with one condition file, beyond the set of fields it sets."""
+    problems = [f"key not allowed in a condition file: {k!r}" for k in sorted(set(condition) - CONDITION_KEYS)]
+    verl = condition.get("verl") or {}
+    engine = verl.get(ROLLOUT_NAME)
+    if engine not in ROLLOUT_ENGINES:
+        problems.append(f"{ROLLOUT_NAME} must be one of {ROLLOUT_ENGINES}, got {engine!r}")
+    for key, value in ((ROLLOUT_DTYPE, verl.get(ROLLOUT_DTYPE)), ("param_dtype", (verl.get(TRAINER_PRECISION) or {}).get("param_dtype"))):
+        if value not in DTYPE_NAMES:
+            problems.append(f"{key} must be one of {sorted(DTYPE_NAMES)}, got {value!r}")
+    if engine == "hf" and not problems:
+        # C0 samples with the actor itself: there is no separate rollout precision to choose,
+        # so the file must not claim one (D-032).
+        trainer = DTYPE_NAMES[verl[TRAINER_PRECISION]["param_dtype"]]
+        if DTYPE_NAMES[verl[ROLLOUT_DTYPE]] != trainer:
+            problems.append(f"with {ROLLOUT_NAME}: hf, {ROLLOUT_DTYPE} must equal the trainer's param_dtype ({trainer})")
+        if verl.get(ROLLOUT_QUANTIZATION) is not None:
+            problems.append(f"with {ROLLOUT_NAME}: hf, {ROLLOUT_QUANTIZATION} must be null")
+    gpus = condition.get("requires_gpu")
+    if gpus is not None and not (isinstance(gpus, list) and gpus and all(isinstance(g, str) and g.strip() for g in gpus)):
+        problems.append(f"requires_gpu must be a non-empty list of GPU names, got {gpus!r}")
+    return problems
+
+
 def off_policy_problems(verl: dict) -> list[str]:
     """Settings that would add an off-policy source besides rollout-vs-trainer mismatch (D-013)."""
     actor, rollout = "actor_rollout_ref.actor.", "actor_rollout_ref.rollout."
@@ -112,8 +152,17 @@ def required_gpu(run: dict) -> str | None:
     return None if run.get("purpose") in ANY_GPU_PURPOSES else GRID_GPU
 
 
-def gpu_problem(run: dict, gpu_name: str) -> str | None:
-    """Why this run must not start on this GPU, or None if it may (D-019)."""
+def gpu_problem(run: dict, gpu_name: str, condition: dict | None = None) -> str | None:
+    """Why this run must not start on this GPU, or None if it may (D-019, D-034)."""
+    # The condition's own requirement comes first and nothing in a run file lifts it:
+    # C3's FP8 rollouts are defined on Hopper GPUs only.
+    wanted = (condition or {}).get("requires_gpu")
+    if wanted and not any(g.lower() in gpu_name.lower() for g in wanted):
+        return (
+            f"condition {condition.get('id')} ({condition.get('description')}) runs only on a GPU whose name "
+            f"contains one of {wanted} (Hopper generation); this machine has {gpu_name!r}. "
+            "This applies to smoke tests too, and no run YAML setting overrides it (DECISIONS.md D-034)."
+        )
     need = required_gpu(run)
     if need is None or need.lower() in gpu_name.lower():
         return None
@@ -134,17 +183,26 @@ def resolve(run_path: Path, config_dir: Path = CONFIG_DIR) -> dict:
         raise ConfigError(f"{run_path}: keys not allowed in a run file: {sorted(unknown)}")
     if missing:
         raise ConfigError(f"{run_path}: missing keys: {sorted(missing)}")
-    run.setdefault("hist_freq", DEFAULT_HIST_FREQ)
     if "allow_gpu" in run and not (isinstance(run["allow_gpu"], str) and run["allow_gpu"].strip()):
         raise ConfigError(f"{run_path}: allow_gpu must be a GPU type such as H100, got {run['allow_gpu']!r}")
     if Path(run_path).stem != run["run_id"]:
         raise ConfigError(f"{run_path}: file name must match run_id {run['run_id']!r}")
+    return resolve_run(run, config_dir)
+
+
+def resolve_run(run: dict, config_dir: Path = CONFIG_DIR) -> dict:
+    """Resolve a run given as a dict (the contents of a run file). scripts/diff_conditions.py
+    uses this to resolve the same run under two conditions."""
+    run = dict(run)
+    run.setdefault("hist_freq", DEFAULT_HIST_FREQ)
 
     base = _load(config_dir / "base.yaml")
     model = _load(config_dir / "models" / f"{run['model']}.yaml")
     condition = _load(config_dir / "conditions" / f"{run['condition']}.yaml")
 
     allowed = condition_keys(config_dir)
+    if problems := condition_problems(condition):
+        raise ConfigError(f"conditions/{run['condition']}.yaml: " + "; ".join(problems))
     verl: dict = {}
     for name, part in (("base.yaml", base), (f"models/{run['model']}.yaml", model)):
         part_verl = part.get("verl", {})

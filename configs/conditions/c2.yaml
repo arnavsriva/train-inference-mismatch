@@ -1,0 +1,35 @@
+# C2: vLLM FP16 + FSDP FP16.
+#
+# Both engines run IEEE half precision (11 significand bits, against bf16's 8). The trainer
+# keeps fp32 master weights, as in C1, and casts parameters to fp16 for the forward and
+# backward pass. With fp16 verl's FSDP engine turns on loss scaling by itself
+# (ShardedGradScaler, growth interval 400): the loss is multiplied by a scale before the
+# backward pass, and gradients are divided by it again before clipping and the optimiser
+# step, so the update is unchanged except that small gradients do not underflow. A step
+# whose gradients are not finite is skipped (DECISIONS.md D-033).
+#
+# The keys under `verl:` are the complete set of fields a condition may set (DECISIONS.md
+# D-011, D-031). Two runs that differ in condition may differ in these fields and in nothing
+# else; scripts/launch.py refuses a run whose base, model or run file sets any of them, and
+# scripts/diff_conditions.py checks every pair of conditions.
+id: C2
+description: vLLM FP16 + FSDP FP16
+
+verl:
+  # Rollout engine, its precision, and its weight quantisation (none)
+  actor_rollout_ref.rollout.name: vllm
+  actor_rollout_ref.rollout.dtype: float16
+  actor_rollout_ref.rollout.quantization: null
+
+  # Trainer precision: fp32 master weights; fp16 parameters and autocast in the forward and
+  # backward pass (the "+" is explained in c1.yaml).
+  actor_rollout_ref.actor.fsdp_config.model_dtype: fp32
+  +actor_rollout_ref.actor.fsdp_config.mixed_precision:
+    param_dtype: fp16
+    reduce_dtype: fp32
+    buffer_dtype: fp32
+
+  # Correction for the mismatch: none.
+  algorithm.rollout_correction.rollout_is: null
+  algorithm.rollout_correction.rollout_is_threshold: 2.0
+  algorithm.rollout_correction.bypass_mode: false

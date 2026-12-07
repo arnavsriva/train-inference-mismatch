@@ -666,3 +666,159 @@ ends belong here too.
   - Stop Modal apps only after `[modal] launch.py exited`.
   - The set-aside checkpoint can be deleted; that is the user's call. The diagnostic fit
     moves a lot with one point, so Q22 needs more than one seed.
+
+## O-025 — Colab refused an A100 twice and an L4 once before assigning an L4; the P3 smoke tests ran on that L4, which then sat idle for 11.8 hours
+
+- **Date:** 2026-12-02
+- **Run id(s):** p3_smoke_{c0,c1,c2,c4}_qwen05b_gsm8k_s0 (Colab session `p3l4`)
+- **What was seen:**
+  - Requests (UTC, 2026-12-02): A100 00:38:44-00:41:56 refused ("Service Unavailable");
+    L4 00:42:02-00:45:14 refused; A100 00:45:25-00:48:38 refused; L4 00:48:38-00:49:48
+    assigned. The four smoke tests therefore ran on an NVIDIA L4 (23 GB), which CLAUDE.md
+    allows for smoke tests. All four ran on the same VM, one after another.
+  - `run_meta.json` of each run records the L4, commit 0088ba0 (dirty: the P3 files were
+    not committed yet), and the pinned versions (verl 0.9.1, vllm 0.24.0, torch 2.11.0,
+    transformers 5.9.0). The dirty-tree hash (`diff_sha256`) covers tracked files only, so
+    it is the same before and after the C0 fix of O-026, which touched untracked files.
+  - wandb logged offline in all four runs: the Colab secret is not reachable from a
+    session started with the Colab CLI. `scripts/wandb_sync.py <run_id>` uploads them, but
+    the offline segments were on the VM and were downloaded with the results
+    (`results/raw/<run_id>/wandb/`).
+  - Compute units: 972.98 before, 939.25 after, so 33.73 for the session (2.33 per hour).
+    The last run ended at 03:27:09; the session was stopped at 15:19:59. About 27 of the
+    33.7 units paid for an idle VM: the watcher's report on the queue reached me only at
+    15:13.
+  - Checkpoints (6.5 GB per run) were left on the VM and are gone with it. Everything else
+    was downloaded: `results/raw/p3_smoke_*/` and `results/raw/p3_smoke_queue.log`.
+- **Possible explanation:** Colab GPU availability, as in O-014 and O-019. The idle time
+  is mine: the queue had no step that stopped the VM when its last run ended.
+- **Follow-up:** a queue on Colab should end by packing the results; the session should
+  be stopped by whoever reads the queue's last line, not left for a later check-in. A100
+  smoke tests of C0 and C2 have not been done.
+
+## O-026 — The first C0 launch failed in 2 minutes: verl wraps the worker in a WorkerDict actor, so the sampler's method was not reachable
+
+- **Date:** 2026-12-02
+- **Run id(s):** p3_smoke_c0_qwen05b_gsm8k_s0, launch 1 (00:55:46-00:57:46 UTC, exit 1)
+- **What was seen:** verl accepted `rollout.name: hf`, started `HFSamplingServer` and sent
+  it the 500 step-0 validation requests. The first batch failed with
+  `AttributeError: 'ActorHandle' object has no attribute 'hf_sample'`, then the trainer
+  stopped with `ValueError: Received an empty list as keys.` No step was logged. Console:
+  `results/raw/p3_smoke_c0_qwen05b_gsm8k_s0/console.log`, lines 1008-1280 (both launches
+  are in the one file).
+- **Explanation (confirmed in verl 0.9.1's source):** the trainer does not start the
+  worker class as a Ray actor. `create_colocated_worker_cls` wraps it in a `WorkerDict`
+  actor that exposes only verl's registered methods.
+- **Fix:** the server now awaits a `sample` callable; `hf_rollout.WorkerSampler` calls
+  `__ray_call__` on the trainer's actor with `sample_in_worker`, which finds the
+  `HFSamplingActorWorker` inside the `WorkerDict` and calls `hf_sample` there. verl's own
+  vLLM replica reaches its workers the same way. Launch 2 (01:22:38) ran to the end
+  (O-027). The local sampler tests did not catch this: they use a fake worker, and the
+  verl wiring runs only on a machine with verl and a GPU.
+- **Follow-up:** none for the fix. The wiring has no test that runs without a GPU.
+
+## O-027 — P3 smoke tests: all four conditions complete 20 steps; mismatch is C2 < C0 = C1, not the expected C0 < C2 < C1
+
+- **Date:** 2026-12-02
+- **Run id(s):** p3_smoke_c0_qwen05b_gsm8k_s0 (launch 2), p3_smoke_c1_qwen05b_gsm8k_s0,
+  p3_smoke_c2_qwen05b_gsm8k_s0, p3_smoke_c4_qwen05b_gsm8k_s0. Qwen2.5-0.5B, GSM8K, seed
+  0, one NVIDIA L4 (O-025).
+- **What was seen:**
+  - Each run ended with `OK: 20 steps, every required metric logged at every step, 2
+    validations saved per problem`, exit 0. No non-finite log-ratio in any run
+    (`mismatch/n_nonfinite` 0 at all 80 steps); gradient norm finite at every step.
+  - **Mismatch, rollout vs trainer, mean over the 20 steps** (about 120,000 to 170,000
+    response tokens per step; `results/raw/<run_id>/metrics.jsonl`, plots in
+    `results/smoke/<run_id>_mismatch_curve.png`):
+
+    | measure | C0 (HF, bf16) | C2 (vLLM, fp16) | C1 (vLLM, bf16) | C4 (C1 + TIS) |
+    |---|---|---|---|---|
+    | mean \|log ratio\| | 0.01503 | 0.001931 | 0.01504 | 0.01477 |
+    | k3 KL | 6.41e-4 | 1.09e-5 | 6.41e-4 | 6.30e-4 |
+    | p99 \|log ratio\| | 0.1413 | 0.0188 | 0.1412 | 0.1404 |
+    | frac \|log ratio\| > 0.1 | 0.0369 | 7.6e-6 | 0.0367 | 0.0363 |
+    | p99 importance ratio | 1.123 | 1.015 | 1.123 | 1.122 |
+    | max importance ratio (largest of 20 steps) | 3.04 | 1.19 | 2.67 | 3.67 |
+    | mean \|log ratio\|, positions 0-128 | 0.01486 | 0.001885 | 0.01479 | 0.01460 |
+    | positions 128-512 | 0.01443 | 0.001870 | 0.01445 | 0.01416 |
+    | positions 512+ | 0.02347 | 0.003001 | 0.02331 | 0.02304 |
+    | step 1 only: mean \|log ratio\| | 0.01416 | 0.001652 | 0.01358 | 0.01362 |
+    | step 1 only: k3 KL | 5.92e-4 | 8.55e-6 | 5.71e-4 | 5.66e-4 |
+    | range over steps, mean \|log ratio\| | 0.0128-0.0180 | 0.0016-0.0024 | 0.0125-0.0183 | 0.0130-0.0171 |
+
+  - **The expected order C0 < C2 < C1 does not hold.** C2 < C1 holds, by a factor of 7.8
+    in mean |log ratio| and 59 in k3. C0 < C2 fails: C0 is 7.8 times **above** C2 and
+    equal to C1 to three digits in every measure of the table, at every position bucket.
+    The step-20 histograms agree: 70.7% of C0's tokens and 71.2% of C1's have
+    |log ratio| < 0.01; C2 has 94.7%.
+  - **C0:** the sampler printed `autocast torch.bfloat16, module
+    FullyShardedDataParallel, end tokens [151643, 151645], pad 151643, device cuda:0`.
+    Step-0 greedy validation: flex 0.458 (C1 0.464, C2 0.466, C4 0.470), so it generates
+    what vLLM generates. Mean response length 298.7 tokens (C1 305.3). Speed: 202 s per
+    step, of which 163 s is sampling (C1: 61 s per step, 21 s sampling), 76 minutes for
+    the run against 24. Peak GPU memory 19.7 GB of the L4's 23 (C1: 14.2 GB). At this
+    speed a 300-step C0 run on an L4 would take about 17 hours; A100 speed is not measured.
+  - **C2:** stable for 20 steps in fp16. `actor/pg_clipfrac` is exactly 0 at all 20 steps
+    (C1 mean 1.6e-4). verl does not log whether its gradient scaler skipped a step; a
+    finite gradient norm at every step is the only evidence that none was skipped.
+  - **C4:** verl's truncated weights are applied: mean weight 0.99995, largest weight
+    reaches the cap of 2.0 (untruncated maximum 3.67), 1.7e-6 of tokens truncated,
+    effective sample size 0.9987 of the batch.
+  - **Learning in 20 steps (one seed, not a comparison):** mean training reward at step 20
+    was 0.227 (C0), 0.277 (C1), 0.260 (C4) and 0.467 (C2); validation at step 20, flex /
+    strict: C0 0.356 / 0.280, C1 0.388 / 0.326, C4 0.386 / 0.326, C2 0.476 / 0.438. The
+    drop in flex from 0.46 at step 0 in C0, C1 and C4 is the format-learning dip of O-020.
+  - At shutdown every run printed `DataLoader worker ... is killed by signal: Killed`
+    twice, after the last step and its validation were saved. All four, C1 included.
+- **Possible explanation:** the mismatch is set by the precision, not by the engine.
+  bf16 keeps 8 significant bits and fp16 keeps 11; the ratio of C1 to C2 is 7.8, close to
+  2^3. C0 computes in bf16 like C1, by a different route from the trainer's scoring pass
+  (cached one-token steps on a padded batch against one packed pass), and two different
+  bf16 routes disagree by the same amount whether the second one is vLLM or the trainer's
+  own model. O-028 tests this directly. C2's faster reward is one seed over 20 steps; it
+  could be the lower mismatch, fp16's more exact gradients, or sampling noise.
+- **Follow-up:** the P3 spec says to stop and report if the order does not hold. Stopped:
+  D-036 and Q26. C2 learning faster than C1 is worth a look once there are seeds.
+
+## O-028 — Diagnostic: the C0 sampler is exact in fp32; in bf16 any two forward passes disagree by about 0.009 per token, the size of C1's mismatch
+
+- **Date:** 2026-12-02
+- **Run id(s):** none: a diagnostic script, not a training run. Same L4 VM as O-027.
+  Script, console and output: `results/raw/p3_diag_c0_precision/` (`diag_c0.py`,
+  `console.log`, `diag_c0.json`).
+- **What was done:** Qwen2.5-0.5B-Instruct (pinned revision) loaded with fp32 weights
+  through plain transformers (no verl, no FSDP, sdpa attention). For each precision
+  (autocast bf16, autocast fp16, fp32), 48 chat-formatted arithmetic prompts were sampled
+  with `mismatch_rl.hf_sampler.sample_batch` at temperature 1, up to 300 new tokens
+  (about 13,750 tokens per precision). The same tokens were then scored again by plain
+  forward passes without a cache: one sequence at a time ("single"), in right-padded
+  batches of 16 ("batch"), and one sequence at a time in fp32.
+- **What was seen** (mean |difference in log-prob| per token; k3 in brackets):
+
+  | compared | bf16 | fp16 | fp32 |
+  |---|---|---|---|
+  | sampler vs forward, single | 0.00982 (4.0e-4) | 0.00116 (5.5e-6) | 1.9e-6 (1.2e-11) |
+  | sampler vs forward, batch | 0.00910 (3.6e-4) | 0.00115 (5.5e-6) | 1.7e-6 |
+  | forward single vs forward batch | 0.00909 (3.6e-4) | 0.00114 (5.6e-6) | 1.9e-6 |
+  | sampler vs fp32 forward | 0.00879 | 0.00110 | 1.9e-6 |
+  | forward single vs fp32 forward | 0.00837 | 0.00114 | 0 |
+
+  Fraction of tokens with |difference| > 0.1: 2.1% to 2.3% between any two bf16 passes,
+  0 in fp16 and fp32.
+- **What it shows:**
+  - The sampler has no logic error on a GPU: in fp32 it agrees with a plain forward pass
+    to 2e-6.
+  - In bf16, two plain forward passes that differ only in how the sequences are batched
+    disagree by 0.0091, as much as the sampler disagrees with either. Each bf16 pass is
+    about 0.0084 from the fp32 answer. So in bf16 there is no "the trainer's log-prob" to
+    match more closely than this: C0's mismatch is the bf16 rounding floor, and so,
+    within what these runs can resolve, is C1's.
+  - fp16 is 8 times closer on every row (2^3, three more significant bits), which is
+    C2's level in O-027.
+- **Limits:** plain transformers with sdpa attention, not verl's FSDP module with its
+  flash-attention path; 48 synthetic prompts, one seed; the absolute numbers (0.009) are
+  for these prompts and are lower than the training runs' 0.015, whose responses and
+  batches differ. It was run after the ordering check had already failed, to tell a
+  sampler bug from a precision effect; it changes no code.
+- **Follow-up:** Q26 (what C0 should be). In fp32, sampler and trainer would agree to
+  about 2e-6, about 8,000 times below C1.

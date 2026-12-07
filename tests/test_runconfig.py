@@ -245,3 +245,110 @@ def test_file_name_must_match_run_id(configs):
 )
 def test_hydra_value(value, expected):
     assert rc.hydra_value(value) == expected
+
+
+# --- P3: the five conditions (DECISIONS.md D-031 to D-035) ---
+
+CONDITIONS = ("c0", "c1", "c2", "c3", "c4")
+R, T = "actor_rollout_ref.rollout.", "+actor_rollout_ref.actor.fsdp_config.mixed_precision"
+IS = "algorithm.rollout_correction."
+
+
+def condition(name: str, config_dir: Path = rc.CONFIG_DIR) -> dict:
+    run = {"run_id": "x", "phase": "P3", "purpose": "smoke", "condition": name, "model": "qwen2.5-0.5b", "seed": 0, "total_steps": 20}
+    return rc.resolve_run(run, config_dir)
+
+
+def test_the_five_conditions_mean_what_claude_md_says():
+    """CLAUDE.md: conditions never change their meaning. Each row is one condition's definition."""
+    assert sorted(p.stem for p in (rc.CONFIG_DIR / "conditions").glob("*.yaml")) == list(CONDITIONS)
+    got = {}
+    for name in CONDITIONS:
+        r = condition(name)
+        v = r["verl"]
+        assert r["condition"]["id"] == name.upper()
+        got[name] = (v[R + "name"], v[R + "dtype"], v[R + "quantization"], v[T]["param_dtype"], v[IS + "rollout_is"])
+        # Shared by all five: fp32 master weights, the cap, and verl really recomputing log-probs.
+        assert v["actor_rollout_ref.actor.fsdp_config.model_dtype"] == "fp32"
+        assert v[T]["reduce_dtype"] == v[T]["buffer_dtype"] == "fp32"
+        assert v[IS + "rollout_is_threshold"] == 2.0 and v[IS + "bypass_mode"] is False
+    assert got == {
+        "c0": ("hf", "bfloat16", None, "bf16", None),  # HF sampling, the actor's own precision
+        "c1": ("vllm", "bfloat16", None, "bf16", None),  # vLLM BF16 + FSDP BF16
+        "c2": ("vllm", "float16", None, "fp16", None),  # vLLM FP16 + FSDP FP16
+        "c3": ("vllm", "bfloat16", "fp8", "bf16", None),  # vLLM FP8 rollouts + FSDP BF16
+        "c4": ("vllm", "bfloat16", None, "bf16", "token"),  # C1 + truncated importance sampling
+    }
+
+
+def test_conditions_differ_from_c1_only_in_their_defining_fields():
+    c1 = condition("c1")["verl"]
+    differs = {name: sorted(k for k, v in condition(name)["verl"].items() if v != c1[k]) for name in CONDITIONS}
+    assert differs == {
+        "c0": [R + "name"],
+        "c1": [],
+        "c2": [T, R + "dtype"],
+        "c3": [R + "quantization"],
+        "c4": [IS + "rollout_is"],
+    }
+    assert set().union(*map(set, differs.values())) <= rc.condition_keys()
+    assert len(rc.condition_keys()) == 8
+
+
+def test_only_c3_names_a_gpu_and_no_run_setting_lifts_it():
+    """D-034: FP8 rollouts start on a Hopper GPU or not at all, smoke tests included."""
+    assert {n: condition(n)["condition"].get("requires_gpu") for n in CONDITIONS} == {
+        "c0": None, "c1": None, "c2": None, "c3": ["H100", "H200"], "c4": None,
+    }  # fmt: skip
+    c3 = condition("c3")["condition"]
+    for run in ({"run_id": "r", "purpose": "smoke"}, {"run_id": "r", "purpose": "grid", "allow_gpu": "A100"}, {"run_id": "r", "allow_gpu": "L4"}):
+        for gpu in ("NVIDIA A100-SXM4-80GB", "NVIDIA L4", "Tesla T4", "NVIDIA RTX 4090"):
+            problem = rc.gpu_problem(run, gpu, c3)
+            assert problem and "Hopper" in problem and gpu in problem and "C3" in problem
+    assert rc.gpu_problem({"run_id": "r", "purpose": "grid", "allow_gpu": "H100"}, "NVIDIA H100 80GB HBM3", c3) is None
+    assert rc.gpu_problem({"run_id": "r", "purpose": "smoke"}, "NVIDIA H200", c3) is None
+    # The condition's rule is added to the run's rule, it does not replace it: a C3 grid
+    # run without allow_gpu is still held to the A100 rule and so cannot start anywhere.
+    assert "allow_gpu" in rc.gpu_problem({"run_id": "r", "purpose": "grid"}, "NVIDIA H100 80GB HBM3", c3)
+    # The other conditions are untouched by the guard.
+    assert rc.gpu_problem({"run_id": "r", "purpose": "smoke"}, "NVIDIA L4", condition("c1")["condition"]) is None
+
+
+@pytest.mark.parametrize(
+    ("change", "match"),
+    [
+        (lambda d: d["verl"].update({R + "name": "sglang"}), "must be one of"),
+        (lambda d: d["verl"].update({R + "dtype": "float8"}), "must be one of"),
+        (lambda d: d.update(notes="x"), "not allowed in a condition file"),
+        (lambda d: d.update(requires_gpu="H100"), "non-empty list"),
+    ],
+)
+def test_a_malformed_condition_file_is_refused(configs, change, match):
+    edit(configs / "conditions" / "c1.yaml", change)
+    with pytest.raises(rc.ConfigError, match=match):
+        condition("c1", configs)
+
+
+def test_c0_cannot_claim_a_rollout_precision_of_its_own(configs):
+    """D-032: C0 samples with the actor, so its rollout dtype is the trainer's by definition."""
+    edit(configs / "conditions" / "c0.yaml", lambda d: d["verl"].update({R + "dtype": "float16"}))
+    with pytest.raises(rc.ConfigError, match="must equal the trainer's param_dtype"):
+        condition("c0", configs)
+    edit(configs / "conditions" / "c0.yaml", lambda d: d["verl"].update({R + "dtype": "bfloat16", R + "quantization": "fp8"}))
+    with pytest.raises(rc.ConfigError, match="quantization must be null"):
+        condition("c0", configs)
+
+
+def test_a_field_added_to_one_condition_only_is_refused(configs):
+    edit(configs / "conditions" / "c4.yaml", lambda d: d["verl"].update({"actor_rollout_ref.actor.clip_ratio": 0.3}))
+    with pytest.raises(rc.ConfigError, match="do not set the same fields"):
+        condition("c1", configs)
+
+
+def test_p3_smoke_runs():
+    runs = {p.stem: rc.resolve(p) for p in (rc.CONFIG_DIR / "runs").glob("p3_*.yaml")}
+    assert set(runs) == {f"p3_smoke_{c}_qwen05b_gsm8k_s0" for c in ("c0", "c1", "c2", "c4")}
+    assert all(r["run"]["total_steps"] == 20 and r["run"]["seed"] == 0 and rc.required_gpu(r["run"]) is None for r in runs.values())
+    assert len({r["config_hash"] for r in runs.values()}) == 4
+    # Same settings as the P2 smoke test apart from the condition (and the phase, which is not hashed).
+    assert runs["p3_smoke_c1_qwen05b_gsm8k_s0"]["config_hash"] == rc.resolve(rc.CONFIG_DIR / "runs" / "p2_smoke_c1_qwen05b_gsm8k_s0.yaml")["config_hash"]

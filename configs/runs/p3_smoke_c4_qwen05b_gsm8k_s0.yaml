@@ -1,0 +1,11 @@
+# P3 smoke test: 20 steps of C4 (C1 + truncated importance sampling).
+# One of four (C0, C1, C2, C4) run on the same GPU type, same seed, for the mismatch
+# ordering check C0 < C2 < C1 (DECISIONS.md D-036).
+run_id: p3_smoke_c4_qwen05b_gsm8k_s0
+phase: P3
+purpose: smoke
+condition: c4
+model: qwen2.5-0.5b
+seed: 0
+total_steps: 20
+hist_freq: 10

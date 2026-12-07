@@ -4,6 +4,10 @@ The measurement point and the reasons for it are in DECISIONS.md D-008 and D-009
 subclass does not change what verl computes: it calls verl's methods unchanged and only
 reads the tensors verl has already produced.
 
+One exception, for condition C0 only (`rollout.name: hf`, D-032): the trainer's worker is
+replaced by a subclass that can also sample, because C0's rollouts come from the actor
+itself. Under every other rollout name the worker is verl's own.
+
 Settings come from the environment, set by scripts/launch.py:
     MISMATCH_RUN_DIR    run directory (required)
     MISMATCH_RUN_ID     run id (required)
@@ -27,6 +31,8 @@ PREFIX = "mismatch"
 _FIELDS = ["rollout_log_probs", "old_log_probs", "response_mask"]
 # Checkpoint retention (DECISIONS.md D-024): the last 2, plus every 100th step.
 KEEP_LAST, KEEP_EVERY = 2, 100
+# The rollout name of condition C0 (src/mismatch_rl/hf_rollout.py).
+HF_ROLLOUT_NAME = "hf"
 
 
 class MismatchTrainerSync(PPOTrainerSync):
@@ -46,6 +52,23 @@ class MismatchTrainerSync(PPOTrainerSync):
         self._run_log = RunLogger(os.environ["MISMATCH_RUN_DIR"], os.environ["MISMATCH_RUN_ID"])
         self._hist_freq = int(os.environ.get("MISMATCH_HIST_FREQ", "100"))
         self._described = False
+
+    def _init_resource_pool_mgr(self):
+        super()._init_resource_pool_mgr()
+        if self.config.actor_rollout_ref.rollout.name != HF_ROLLOUT_NAME:
+            return
+        # C0: imported here so that no other condition loads this code. The import registers
+        # the `hf` rollout with verl in this process; the worker processes register it when
+        # they load the worker class.
+        import ray
+        from verl.trainer.ppo.utils import Role
+
+        from mismatch_rl import hf_rollout
+
+        roles = [role for role in self.role_worker_mapping if role is not Role.Critic]
+        for role in roles:
+            self.role_worker_mapping[role] = ray.remote(hf_rollout.HFSamplingActorWorker)
+        print(f"[mismatch] rollout engine: HF sampling in the actor's process (roles {[str(r) for r in roles]})", flush=True)
 
     def _compute_old_log_prob(self, batch, metrics):
         batch = super()._compute_old_log_prob(batch, metrics=metrics)

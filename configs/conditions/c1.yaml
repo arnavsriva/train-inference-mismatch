@@ -1,15 +1,17 @@
 # C1: vLLM BF16 + FSDP BF16 (default).
 #
-# The keys under `verl:` are the complete set of fields a condition may set. Two runs that
-# differ in condition may differ in these fields and in nothing else; scripts/launch.py
-# refuses a run whose base, model or run file sets any of them.
+# The keys under `verl:` are the complete set of fields a condition may set (DECISIONS.md
+# D-011, D-031). Two runs that differ in condition may differ in these fields and in nothing
+# else; scripts/launch.py refuses a run whose base, model or run file sets any of them, and
+# scripts/diff_conditions.py checks every pair of conditions.
 id: C1
 description: vLLM BF16 + FSDP BF16 (default)
 
 verl:
-  # Rollout engine and its precision
+  # Rollout engine, its precision, and its weight quantisation (none)
   actor_rollout_ref.rollout.name: vllm
   actor_rollout_ref.rollout.dtype: bfloat16
+  actor_rollout_ref.rollout.quantization: null
 
   # Trainer precision: verl's FSDP defaults, written out (DECISIONS.md D-005).
   # fp32 master weights; bf16 parameters and autocast in the forward and backward pass.

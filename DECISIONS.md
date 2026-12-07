@@ -1108,7 +1108,236 @@ revisit it, phase ID (P0-P11).
 - **Revisit if:** Q22 is answered with a change to anything in base.yaml (a learning rate
   or task), which would need its own approval and entry.
 
+
+## D-031 — Conditions C0 to C4 are config overlays over eight fields; scripts/diff_conditions.py checks every pair
+
+- **Date:** 2026-12-01
+- **Phase:** P3
+- **Decision:**
+  - `configs/conditions/{c0,c1,c2,c3,c4}.yaml` each set the same eight verl fields and
+    nothing else that reaches a run. Seven are D-011's. The eighth is new:
+    `actor_rollout_ref.rollout.quantization` (C3: `fp8`; null elsewhere), added to every
+    file in one change, as D-011's revisit note said it would be.
+
+    | | rollout.name | rollout.dtype | rollout.quantization | trainer param_dtype | rollout_is |
+    |---|---|---|---|---|---|
+    | C0 | hf | bfloat16 | null | bf16 | null |
+    | C1 | vllm | bfloat16 | null | bf16 | null |
+    | C2 | vllm | float16 | null | fp16 | null |
+    | C3 | vllm | bfloat16 | fp8 | bf16 | null |
+    | C4 | vllm | bfloat16 | null | bf16 | token |
+
+    In all five: fp32 master weights (`model_dtype: fp32`), `reduce_dtype` and
+    `buffer_dtype` fp32, `rollout_is_threshold: 2.0`, `bypass_mode: false`.
+  - A condition file may also hold `id`, `description` and `requires_gpu` (a launch guard,
+    D-034). `runconfig.py` refuses any other key, an unknown rollout engine or precision,
+    and a C0 file whose rollout precision differs from the trainer's.
+  - `scripts/diff_conditions.py A B` (or `--all`) resolves the same run under two
+    conditions, prints every value that differs, and exits 1 if any differs outside the
+    eight fields. It compares two levels: the resolved overrides plus task and model
+    (always), and with `--composed` verl's full config as Hydra composes it (919 values),
+    which also catches a field that changes another setting through verl's defaults.
+  - Run files for the four smoke tests: `configs/runs/p3_smoke_{c0,c1,c2,c4}_qwen05b_gsm8k_s0.yaml`
+    (seed 0, 20 steps). This phase is recorded as P3.
+- **Result of the check** (2026-12-01, against verl 0.9.1's config files): all 10 pairs
+  pass at both levels. The composed level found two values outside the eight fields that
+  differ: `distillation.teacher_models.teacher_model.inference.name` and `.dtype`. verl
+  defines them as `${oc.select:actor_rollout_ref.rollout.name}` and `...rollout.dtype`,
+  and distillation is off. The script reports a value that verl defines as one reference
+  to an allowed field as "a copy of an allowed field" and does not fail on it; anything
+  else outside the fields fails.
+- **Why:** CLAUDE.md: conditions differ only in the fields listed in the condition files,
+  and a diff outside them is a bug. Overlays make that true by construction at the level
+  of our files; the composed comparison checks it at the level verl actually reads.
+- **Consequence for existing runs:** the new field changes what a C1 run file resolves
+  to, so every C1 run's config hash changes although `quantization: null` is verl's
+  default and nothing a run computes changes. The P1 and P2 runs keep the hashes
+  recorded in their `run_meta.json`; `launch.py` would refuse to resume them, and none
+  needs resuming. No grid run exists yet, so no grid run is affected.
+- **Alternatives considered:** letting a condition file list only the fields it changes
+  (C1's hash would stay, but "every file sets the same keys" is what makes a stray key
+  visible); a quantisation setting outside the condition files (it defines C3, so it is a
+  condition field); checking the overlays only (would have missed the distillation
+  copies).
+- **Revisit if:** a condition needs a ninth field (add it to all five in one change), or
+  the pinned verl changes its config tree (re-run `diff_conditions.py --all --composed`).
+
+## D-032 — C0 samples with the trainer's own model, in the trainer's process
+
+- **Date:** 2026-12-01
+- **Phase:** P3
+- **Decision:** In C0 (`rollout.name: hf`) there is no second engine. Rollouts are
+  sampled from the FSDP-wrapped actor module itself, in the trainer's worker process:
+  - **Where.** `src/mismatch_rl/hf_rollout.py` registers three classes with verl 0.9.1
+    under the name `hf`: a worker (`HFSamplingActorWorker`, verl's actor worker plus one
+    method, `hf_sample`), a server (`HFSamplingServer`, a small Ray actor with no model,
+    which collects verl's 512 single-prompt requests per step into batches of up to 256,
+    sorted by prompt length), and an adapter whose weight sync does nothing, because
+    there are no second weights. The trainer hook swaps the worker class only when the
+    rollout name is `hf`; C1 to C4 never load this code.
+  - **Precision.** `hf_sample` calls the module exactly as the trainer's log-prob pass
+    does (`FSDPEngine.forward_step`): eval mode, `torch.autocast` at the engine's dtype,
+    FSDP's mixed precision casting the fp32 masters to bf16. So "same precision as the
+    actor" holds by construction, and `rollout.dtype` in `c0.yaml` only names it.
+  - **Sampling.** `src/mismatch_rl/hf_sampler.py`: one forward pass per new token with a
+    key-value cache; prompts left-padded, each numbered from position 0; log-softmax in
+    float32; temperature only. Top-p, top-k and repetition penalty are refused. A response
+    ends at `<|im_end|>` or `<|endoftext|>` (the tokenizer's and generation_config's end
+    tokens, the set vLLM stops on), which is kept, or at verl's token limit. Validation
+    (temperature 0) is greedy. Finished sequences are dropped from a batch once a quarter
+    of it has finished.
+  - **Not `model.generate()`.** It applies Qwen's generation_config (top_p 0.8, top_k 20,
+    repetition_penalty 1.05) unless every option is overridden, and returns no log-probs
+    without storing all logits (D-004 made the same choice in P0).
+- **What C0 does not remove:** the sampler and the trainer's scoring pass still compute
+  differently on the same weights: cached one-token steps on a padded batch against one
+  packed pass over whole sequences (`use_remove_padding`). C0's mismatch is therefore
+  small, not zero by construction; D-036 gives the measured size.
+- **Why:** the P3 spec: "HF transformers sampling in the same process and precision as
+  the actor". verl 0.9.1 has no HF rollout in its current trainer (its `HFRollout` class
+  belongs to the removed legacy trainer and returns no log-probs), so C0 needs its own.
+- **Tested on a CPU with a tiny random Qwen2 model** (`tests/test_hf_sampler.py`): sampled
+  log-probs equal a plain forward pass within 2e-5; dropping finished rows does not
+  change that; greedy equals `generate(do_sample=False)`; 4,000 draws follow the
+  model's distribution; batching returns each request its own answer.
+- **Alternatives considered:** verl's `bypass_mode` (copies rollout log-probs into the
+  trainer's, so the gap is zero by definition, but the rollouts still come from vLLM);
+  vLLM and the trainer both in fp32 (still two engines); a separate HF process (not "the
+  same process", and a second copy of the weights to keep in sync).
+- **Cost:** slow, as expected. 0.5B only: one forward pass per token does not scale to
+  1.5B within the budget.
+- **Revisit if:** C0's measured mismatch is not clearly below C2's (D-036), or C0 is
+  wanted at a larger model size.
+
+## D-033 — C2 is fp16 in both engines over fp32 master weights, with verl's own loss scaling
+
+- **Date:** 2026-12-01
+- **Phase:** P3
+- **Decision:** C2 sets `rollout.dtype: float16` (vLLM loads and runs fp16) and
+  `mixed_precision.param_dtype: fp16` (the trainer casts its fp32 masters to fp16 and
+  runs under fp16 autocast). Master weights stay fp32, as D-005 foresaw for C2.
+- **Loss scaling:** with `param_dtype: fp16`, verl 0.9.1's FSDP engine creates a
+  `ShardedGradScaler(growth_interval=400)` by itself (`_build_fsdp_module`): the loss is
+  multiplied by a scale before the backward pass; gradients are unscaled before clipping
+  (so the 1.0 clip acts on true gradient norms); a step with non-finite gradients is
+  skipped and the scale halved. Nothing is added by this project and no hyperparameter
+  changes. bf16 conditions have no scaler. A skipped step is a way C2 can differ from C1
+  that is not mismatch, so C2 runs must report the count of skipped steps.
+- **Weights reach vLLM in fp32** in both conditions (`get_per_tensor_param` yields the
+  masters) and vLLM casts them to its own dtype, so in C2 both engines round the same
+  fp32 weights to fp16.
+- **Why:** the P3 spec ("vLLM FP16, actor FP16, with loss scaling if needed; document
+  it") and the reading recorded in D-005.
+- **Alternatives considered:** fp16 master weights (`model_dtype: fp16`): AdamW updates of
+  lr 1e-6 are below fp16's resolution for most weights and would be lost.
+- **Revisit if:** the user means fp16 master weights (Q23), or fp16 produces non-finite
+  log-probs or skipped steps in a 300-step run.
+
+## D-034 — C3 is verl's on-the-fly FP8 in vLLM; it starts on a Hopper GPU or not at all
+
+- **Date:** 2026-12-01
+- **Phase:** P3
+- **Decision:**
+  - C3 sets `rollout.quantization: fp8` and is otherwise C1. In verl 0.9.1 that makes
+    vLLM quantise the trainer's weights at every sync: format E4M3, linear-layer weights
+    in 128 x 128 blocks, activations quantised dynamically (`_apply_quantization` in
+    `vllm_async_server.py`, with verl's patches so freshly synced weights are re-quantised).
+  - Guard: `c3.yaml` carries `requires_gpu: [H100, H200]`. `runconfig.gpu_problem` refuses
+    the run if the GPU's name contains neither, before anything is loaded, with the
+    message "condition C3 ... runs only on a GPU whose name contains one of ['H100',
+    'H200'] (Hopper generation); this machine has '<name>' ...". It applies to smoke tests,
+    and `allow_gpu` in a run file cannot lift it: it is added to the run's own GPU rule
+    (D-019), not put in its place.
+  - C3 is not run in this phase (H100 means Modal, and Q16's budget is open).
+- **Why:** CLAUDE.md defines C3 as H100 only, and compares it only with a C1 baseline on
+  H100. FP8 kernels also run on Ada GPUs such as the L4, so without a guard a C3 smoke
+  test would start on Colab and produce numbers from other hardware.
+- **Not verified yet:** that FP8 rollouts work with weight sync on the pinned stack, and
+  what the quantised layers are for Qwen2.5. The first C3 smoke test on an H100 has to
+  show both.
+- **Alternatives considered:** matching the GPU by compute capability (would admit Ada);
+  putting the guard in the run files (`allow_gpu`), which a smoke run does not need to
+  set; a pre-quantised FP8 checkpoint (cannot follow the trainer's weights).
+- **Revisit if:** the user wants weight-only FP8 (Q25; verl's switch also quantises
+  activations), or another Hopper GPU name appears.
+
+## D-035 — C4 truncates the importance weight per token at a cap of 2
+
+- **Date:** 2026-12-01
+- **Phase:** P3
+- **Decision:** C4 sets `rollout_correction.rollout_is: token` and is otherwise C1; the
+  cap is `rollout_correction.rollout_is_threshold`, 2.0. verl 0.9.1 then computes, for
+  each response token, w = min(exp(trainer log-prob - rollout log-prob), 2.0) from the
+  same two tensors the mismatch metrics read (D-009), detaches it, and multiplies the
+  token's policy-gradient loss by it (`compute_rollout_correction_weights`,
+  `core_algos.compute_policy_loss_*`). No batch normalisation of the weights, no
+  rejection sampling, no lower bound. The PPO ratio inside the loss is unchanged
+  (trainer over trainer, D-008).
+- **Why:** the P3 spec: "truncated importance sampling on the policy loss, using rollout
+  vs trainer log-probs, with the cap as a config value (start at 2)". The cap is already
+  one of the eight condition fields, so changing it later needs no new field.
+- **What to expect:** the largest per-token ratio seen in C1 so far is 13.1 (O-022), and
+  the 99th percentile is about 1.12 (O-016), so a cap of 2 touches very few tokens; most
+  of C4's effect is the reweighting below the cap.
+- **Alternatives considered:** per-sequence weights (`rollout_is: sequence`: the product
+  over a response's tokens; unbiased but its variance grows with length, and with 200 to
+  1,000 tokens it would hit the cap often) (Q24); verl's `bypass_mode` variants (change
+  which log-probs the PPO ratio uses, which is a different algorithm).
+- **Revisit if:** the user means per-sequence weights (Q24), or the cap is tuned (a new
+  entry; it changes C4's meaning for every earlier C4 run).
+
 ---
+
+## D-036 — The mismatch ordering check fails (C2 < C0 = C1); P3 stops here and C0 as built is not a no-mismatch reference
+
+- **Date:** 2026-12-02
+- **Phase:** P3
+- **The check (P3 spec, item 4):** "mismatch should order C0 < C2 < C1. If it doesn't,
+  stop and report rather than continuing."
+- **Numbers** (four 20-step smoke runs, Qwen2.5-0.5B, GSM8K, seed 0, one NVIDIA L4, mean
+  over the 20 steps; O-027 has the full table):
+
+  | | C0 (HF sampling, bf16) | C2 (vLLM fp16, trainer fp16) | C1 (vLLM bf16, trainer bf16) |
+  |---|---|---|---|
+  | mean \|log ratio\| | 0.01503 | 0.001931 | 0.01504 |
+  | k3 KL | 6.41e-4 | 1.09e-5 | 6.41e-4 |
+  | frac \|log ratio\| > 0.1 | 0.0369 | 7.6e-6 | 0.0367 |
+  | step 1 only: mean \|log ratio\| | 0.01416 | 0.001652 | 0.01358 |
+
+  Observed order: **C2 < C0 = C1**. C2 < C1 holds (7.8 times lower). C0 < C2 does not:
+  C0 is 7.8 times above C2 and indistinguishable from C1.
+- **Decision:**
+  1. The check is recorded as **failed**. Nothing that builds on it goes ahead: no
+     further C0 work, no A100 smoke tests, no grid run. P3's acceptance is not met on
+     this item; the other three items are (`diff_conditions.py --all` passes for all 10
+     pairs at both levels; the four smoke runs completed with every metric).
+  2. C0 as built in D-032 (HF sampling in the trainer's process, bf16) is **not** a
+     no-mismatch reference, and is not to be used or described as one. The code and
+     `configs/conditions/c0.yaml` stay as they are until Q26 is answered: changing C0's
+     precision changes what the condition means, which is the user's call (CLAUDE.md:
+     conditions never change their meaning).
+  3. **Correction to D-032.** It said C0's mismatch "is therefore small, not zero by
+     construction", and that "same precision as the actor" was enough. Measured, it is
+     not small: it equals C1's. Same weights, same process and same precision do not
+     give the same log-probs when the precision is bf16 and the two passes compute by
+     different routes.
+- **Why it fails (O-028):** a diagnostic on the same GPU shows the sampler is exact in
+  fp32 (2e-6 per token against a plain forward pass), so this is not a sampler bug. In
+  bf16, two plain forward passes that differ only in batching disagree by 0.0091 per
+  token, the same as the sampler against either; fp16 passes disagree by 0.0011. The
+  mismatch follows the number of significant bits (8 in bf16, 11 in fp16: a factor of
+  2^3), and the engine (vLLM or HF) adds nothing these runs can resolve.
+- **What this means for the study, stated as a reading and not yet a result:** in C1 the
+  rollout-vs-trainer gap looks like bf16 rounding between two computation routes, not
+  something specific to vLLM. One seed, 20 steps, an L4; the diagnostic used plain
+  transformers, not verl's FSDP path.
+- **Alternatives considered (instead of stopping):** switching C0 to fp32 at once and
+  re-running (it would pass the check, but it redefines C0 without approval and makes C0
+  differ from C1 in trainer precision as well as engine); recording the order as
+  "C2 < C0" and carrying on (the spec says stop); re-running on an A100 first (O-017
+  found the trainer's two passes agree exactly there, so the level may differ, but the
+  refusals of O-025 make that a wait, and the diagnostic already explains the L4 result).
+- **Revisit if:** Q26 is answered; or an A100 run of C0 shows a mismatch well below C1's.
 
 ## Open questions
 
@@ -1314,3 +1543,40 @@ revisit it, phase ID (P0-P11).
 - **Q21 answered (2026-12-01):** re-confirmed. Recorded as D-030.
 - **Q22 deferred (2026-12-01):** the user will decide the grid's run length later,
   before any grid run starts. P2 closes with 300 steps.
+- **Q23 (2026-12-01, P3) — Is C2's "FSDP FP16" fp16 in the forward pass over fp32 master
+  weights?** D-005 left this to be confirmed when the condition files were written.
+  `c2.yaml` uses fp32 masters with fp16 parameters and autocast (D-033), the direct
+  counterpart of C1. The other reading, fp16 master weights, would lose most AdamW
+  updates at lr 1e-6. Assumed, not confirmed.
+- **Q24 (2026-12-01, P3) — Is C4's importance weight per token or per sequence?**
+  `c4.yaml` uses per-token weights capped at 2 (D-035), the usual meaning of truncated
+  importance sampling for this mismatch. Per-sequence weights are one config value away
+  (`rollout_is: sequence`). Assumed, not confirmed.
+- **Q25 (2026-12-01, P3) — Is C3's "FP8 rollouts" weights and activations, or weights
+  only?** verl 0.9.1's `quantization: fp8` quantises linear-layer weights and, on the fly,
+  their input activations (D-034). CLAUDE.md says "vLLM FP8 rollouts"; the P3 spec says
+  "FP8 weights for rollouts". Weight-only FP8 is not a switch verl offers and would need
+  custom vLLM code. Not blocking: C3 is not run in this phase.
+- **Q26 (2026-12-02, P3) — What should C0 be, now that HF sampling in bf16 has the same
+  mismatch as C1 (D-036)?** Options:
+  (a) **C0 in fp32 on both sides**: the trainer's forward pass and the sampler without
+  autocast, fp32 parameters. Measured agreement 2e-6 per token (O-028), about 8,000
+  times below C1, so it is a real no-mismatch reference and the order becomes
+  C0 < C2 < C1. It needs only fields that are already condition fields
+  (`mixed_precision.param_dtype`, `rollout.dtype`). Cost: C0 then differs from C1 in
+  trainer precision as well as in engine, so a C0-vs-C1 difference cannot be split
+  between "no mismatch" and "fp32 gradients"; and fp32 is slower and uses more memory
+  (not measured; C0 in bf16 already takes 202 s per step on an L4 and 19.7 GB).
+  (b) **Keep C0 as built (bf16) and change what it is for**: an engine control showing
+  that swapping vLLM for the trainer's own model leaves the mismatch unchanged. Then the
+  study has no no-mismatch reference, and the expected order is C2 < C0 = C1.
+  (c) **Both**: (a) as C0 and the bf16 version as an extra condition. One more condition
+  in the grid, which is a change to CLAUDE.md's condition list.
+  (d) **Make the bf16 gap zero by definition** with verl's `bypass_mode` (the trainer
+  reuses the rollout's log-probs). Rejected in D-032 for a reason that still holds: the
+  tokens are still drawn from a distribution 0.015 away from the trainer's; only the
+  measurement goes to zero.
+  My recommendation is (a), with the confound written into the pre-registration; (c) if
+  the budget allows the extra condition. Not decided. Also open with it: whether to
+  repeat the four smoke tests on an A100 before the grid (O-017: the trainer's two
+  passes agreed exactly on the A100 and not on the L4, so levels may differ there).

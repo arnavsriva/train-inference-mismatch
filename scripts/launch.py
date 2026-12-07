@@ -5,7 +5,8 @@
 
 What it does:
   1. resolves base + model + condition + run into verl overrides (src/mismatch_rl/runconfig.py);
-  2. refuses a grid run on anything but an A100, unless the run YAML sets allow_gpu (D-019);
+  2. refuses a grid run on anything but an A100, unless the run YAML sets allow_gpu (D-019),
+     and refuses a condition that names a GPU requirement (C3: Hopper) on any other GPU (D-034);
   3. writes run_meta.json: git commit, config hash, platform, GPU, library versions;
   4. prepares the dataset and the model snapshot at their pinned revisions;
   5. runs `python -m mismatch_rl.train` (verl's GRPO trainer plus the mismatch hook);
@@ -159,6 +160,8 @@ def main() -> int:
     print(f"wandb      {wandb_mode()}: project {resolved['verl']['trainer.project_name']}, name {run_id}, "
           f"group {resolved['wandb']['group']}, tags {resolved['wandb']['tags']}")  # fmt: skip
     print(f"gpu rule   {runconfig.required_gpu(run) or 'any GPU (smoke test)'}")
+    if resolved["condition"].get("requires_gpu"):
+        print(f"           condition {resolved['condition']['id']} runs only on {resolved['condition']['requires_gpu']}")
     if args.dry_run:
         for line in runconfig.hydra_overrides(resolved["verl"]):
             print("  " + line)
@@ -175,7 +178,7 @@ def main() -> int:
     if len(gpus) != 1:
         print(f"ERROR: expected exactly one GPU for a local/Colab run, found {len(gpus)}")
         return 1
-    if problem := runconfig.gpu_problem(run, gpus[0]["name"]):
+    if problem := runconfig.gpu_problem(run, gpus[0]["name"], resolved["condition"]):
         print(f"ERROR: {problem}")
         return 1
     print(f"gpu        {gpus[0]['name']}, {gpus[0]['memory_total']}")
