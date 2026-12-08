@@ -17,9 +17,10 @@ Ray's `__ray_call__`, which runs a function inside the actor (`sample_in_worker`
 way verl's own vLLM replica asks its workers for their GPU ids.
 
 `hf_sample` is where tokens are sampled: on the FSDP-wrapped actor module, in eval mode,
-under the same autocast and FSDP mixed precision as the trainer's own log-prob pass. So the
-rollout model and the trainer's model are one set of weights in one process at one
-precision. Weight sync has nothing to do.
+at the precision of the trainer's own log-prob pass. So the rollout model and the trainer's
+model are one set of weights in one process at one precision. Weight sync has nothing to do.
+That precision is fp32 (D-037): in bf16 the cached sampling pass and the trainer's packed
+scoring pass disagreed as much as vLLM and the trainer do (D-036).
 
 Importing this module registers the three under the name `hf`. It needs verl and Ray, so
 nothing imports it unless a run's condition sets `actor_rollout_ref.rollout.name: hf`; the
@@ -75,24 +76,30 @@ class HFSamplingActorWorker(ActorRolloutRefWorker):
         stop = self._hf_stop_tokens()
         device = torch.device(get_device_name(), get_device_id())
         generator = torch.Generator(device=device).manual_seed(int(seed))
+        # The precision of the trainer's own forward pass (FSDPEngine.forward_step): bf16 or
+        # fp16 autocast, or none at all for fp32 (C0, D-037).
+        autocast_dtype = getattr(engine, "_autocast_dtype", torch.bfloat16)
+        gpu_bytes = torch.cuda.get_device_properties(device).total_memory if device.type == "cuda" else None
+        rows = hf_sampler.rows_per_pass(autocast_dtype, gpu_bytes)
+        results = []
         with engine.eval_mode():
-            results = hf_sampler.sample_batch(
-                engine.module,
-                prompts,
-                max_new_tokens,
-                temperature=float(temperature),
-                eos_token_ids=stop["eos"],
-                pad_token_id=stop["pad"],
-                generator=generator,
-                # The precision of the trainer's own forward pass (FSDPEngine.forward_step).
-                autocast_dtype=getattr(engine, "_autocast_dtype", torch.bfloat16),
-                device=device,
-            )
+            for start in range(0, len(prompts), rows):
+                results += hf_sampler.sample_batch(
+                    engine.module,
+                    prompts[start : start + rows],
+                    max_new_tokens[start : start + rows],
+                    temperature=float(temperature),
+                    eos_token_ids=stop["eos"],
+                    pad_token_id=stop["pad"],
+                    generator=generator,
+                    autocast_dtype=autocast_dtype,
+                    device=device,
+                )
         if not getattr(self, "_hf_described", False):  # once per process
             self._hf_described = True
             print(
-                f"[mismatch] hf sampler: batch of {len(prompts)}, temperature {temperature}, "
-                f"autocast {getattr(engine, '_autocast_dtype', None)}, module {type(engine.module).__name__}, "
+                f"[mismatch] hf sampler: batch of {len(prompts)} in passes of {rows}, temperature {temperature}, "
+                f"autocast {autocast_dtype}, module {type(engine.module).__name__}, "
                 f"end tokens {sorted(stop['eos'])}, pad {stop['pad']}, device {device}",
                 flush=True,
             )

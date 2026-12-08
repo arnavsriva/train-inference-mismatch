@@ -7,7 +7,9 @@
 # STATUS: frozen 2026-11-26, see DECISIONS.md (D-018). Changed 2026-11-27 with the user's
 # approval (D-022 to D-025): math-verify reward, a fixed 500-problem validation subset, and
 # checkpoint retention by the trainer hook. Frozen again 2026-12-01 (D-030), after the
-# 300-step P2 run showed val_acc_flex rising (O-023).
+# 300-step P2 run showed val_acc_flex rising (O-023). Changed 2026-12-07 with the user's
+# approval (D-038): `actor_rollout_ref.model.use_remove_padding` moved from here to the
+# condition files, where it is still true for C1 to C4; no other value changed.
 # No value here changes without the user's explicit approval and a new DECISIONS.md entry:
 # a change invalidates every earlier run.
 #
@@ -88,8 +90,8 @@ verl:
   actor_rollout_ref.rollout.val_kwargs.top_k: -1
   actor_rollout_ref.rollout.val_kwargs.n: 1
 
-  # Trainer mechanics
-  actor_rollout_ref.model.use_remove_padding: true
+  # Trainer mechanics. (Packed or padded batches, `model.use_remove_padding`, is a
+  # condition field since D-038: fp32 C0 needs padded batches.)
   actor_rollout_ref.actor.use_dynamic_bsz: true
   trainer.nnodes: 1
   trainer.n_gpus_per_node: 1

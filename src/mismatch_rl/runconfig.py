@@ -54,6 +54,9 @@ ROLLOUT_DTYPE = "actor_rollout_ref.rollout.dtype"
 ROLLOUT_QUANTIZATION = "actor_rollout_ref.rollout.quantization"
 TRAINER_PRECISION = "+actor_rollout_ref.actor.fsdp_config.mixed_precision"
 ROLLOUT_ENGINES = ("vllm", "hf")
+ATTENTION = "+actor_rollout_ref.model.override_config.attn_implementation"
+REMOVE_PADDING = "actor_rollout_ref.model.use_remove_padding"
+ATTENTION_KERNELS = ("flash_attention_2", "sdpa")
 # Names verl accepts for each precision, mapped to one spelling.
 DTYPE_NAMES = {"bf16": "bf16", "bfloat16": "bf16", "fp16": "fp16", "float16": "fp16", "fp32": "fp32", "float32": "fp32"}
 
@@ -119,8 +122,26 @@ def condition_problems(condition: dict) -> list[str]:
         trainer = DTYPE_NAMES[verl[TRAINER_PRECISION]["param_dtype"]]
         if DTYPE_NAMES[verl[ROLLOUT_DTYPE]] != trainer:
             problems.append(f"with {ROLLOUT_NAME}: hf, {ROLLOUT_DTYPE} must equal the trainer's param_dtype ({trainer})")
+        # C0 is the no-mismatch reference, and only fp32 delivers that: in bf16 the sampler
+        # and the trainer's scoring pass disagree as much as vLLM and the trainer (D-036, D-037).
+        if trainer != "fp32":
+            problems.append(f"with {ROLLOUT_NAME}: hf, the trainer's param_dtype must be fp32, got {trainer} (DECISIONS.md D-037)")
         if verl.get(ROLLOUT_QUANTIZATION) is not None:
             problems.append(f"with {ROLLOUT_NAME}: hf, {ROLLOUT_QUANTIZATION} must be null")
+    # The trainer's attention kernel and batch layout (D-038). flash-attention has no fp32
+    # mode; sdpa cannot read verl's packed batches (sequences would attend to each other).
+    attention, packed = verl.get(ATTENTION), verl.get(REMOVE_PADDING)
+    if attention not in ATTENTION_KERNELS:
+        problems.append(f"{ATTENTION.lstrip('+')} must be one of {ATTENTION_KERNELS}, got {attention!r}")
+    if not isinstance(packed, bool):
+        problems.append(f"{REMOVE_PADDING} must be true or false, got {packed!r}")
+    trainer_precision = DTYPE_NAMES.get((verl.get(TRAINER_PRECISION) or {}).get("param_dtype"))
+    if attention == "flash_attention_2" and trainer_precision == "fp32":
+        problems.append("flash_attention_2 runs only in fp16 or bf16: an fp32 trainer needs attn_implementation sdpa (D-038)")
+    if attention == "flash_attention_2" and packed is False:
+        problems.append(f"with flash_attention_2, {REMOVE_PADDING} must be true: that is verl's default pairing (D-038)")
+    if attention == "sdpa" and packed is not False:
+        problems.append(f"with attn_implementation sdpa, {REMOVE_PADDING} must be false: sdpa cannot read packed batches (D-038)")
     gpus = condition.get("requires_gpu")
     if gpus is not None and not (isinstance(gpus, list) and gpus and all(isinstance(g, str) and g.strip() for g in gpus)):
         problems.append(f"requires_gpu must be a non-empty list of GPU names, got {gpus!r}")

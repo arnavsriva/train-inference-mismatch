@@ -1,0 +1,12 @@
+# P3 smoke test: 20 steps of C2 (vLLM fp16, trainer fp16) on the A100 that ran
+# p3_smoke_c0fp32_qwen05b_gsm8k_s0, so that the mismatch ordering check C0 < C2 < C1 after
+# D-037 compares three runs on one GPU type. Same config as p3_smoke_c2_qwen05b_gsm8k_s0,
+# which ran on an L4 (O-027).
+run_id: p3_smoke_c2a100_qwen05b_gsm8k_s0
+phase: P3
+purpose: smoke
+condition: c2
+model: qwen2.5-0.5b
+seed: 0
+total_steps: 20
+hist_freq: 10

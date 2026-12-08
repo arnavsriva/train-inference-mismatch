@@ -116,6 +116,17 @@ def test_token_budget_follows_verls_rule():
     assert hs.max_tokens_for(100, {"max_tokens": 7}, **rule) == 7
 
 
+def test_fp32_batches_are_halved_on_a_small_gpu_only():
+    gib = 1024**3
+    assert hs.rows_per_pass(torch.float32, 22 * gib) == hs.BATCH_SIZE // 2  # an L4
+    assert hs.rows_per_pass(None, 22 * gib) == hs.BATCH_SIZE // 2  # no autocast is fp32
+    assert hs.rows_per_pass(torch.float32, 40 * gib) == hs.BATCH_SIZE  # an A100
+    assert hs.rows_per_pass(torch.bfloat16, 22 * gib) == hs.BATCH_SIZE
+    assert hs.rows_per_pass(torch.float16, 22 * gib) == hs.BATCH_SIZE
+    assert hs.rows_per_pass(torch.float32, None) == hs.BATCH_SIZE  # no GPU: nothing to protect
+    assert hs.rows_per_pass(torch.float32, 22 * gib, batch_size=1) == 1
+
+
 # --- the server: batching of single-prompt requests ---
 
 

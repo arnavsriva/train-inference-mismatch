@@ -23,6 +23,12 @@ verl:
     reduce_dtype: fp32
     buffer_dtype: fp32
 
+  # Attention kernel and batch layout of the trainer: verl's defaults, written out (D-038).
+  # flash-attention on packed batches (all sequences of a micro-batch laid end to end, no
+  # padding). flash-attention runs only in 16-bit precision, which is why C0 differs here.
+  +actor_rollout_ref.model.override_config.attn_implementation: flash_attention_2
+  actor_rollout_ref.model.use_remove_padding: true
+
   # Correction for the mismatch: none.
   algorithm.rollout_correction.rollout_is: null
   algorithm.rollout_correction.rollout_is_threshold: 2.0

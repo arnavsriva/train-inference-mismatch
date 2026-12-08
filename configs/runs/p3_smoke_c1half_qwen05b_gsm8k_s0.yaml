@@ -1,0 +1,13 @@
+# P3 smoke test: 20 steps of C1 (vLLM bf16, trainer bf16) with the micro-batch sizes halved by
+# DECISIONS.md D-039 (2048 update / 4096 scoring). Run on the same A100 as
+# p3_smoke_c0fp32_qwen05b_gsm8k_s0 for the mismatch ordering check C0 < C2 < C1 under the
+# final config, and to measure what the smaller micro-batches cost in speed against
+# p3_smoke_c1a100_qwen05b_gsm8k_s0 (old sizes, same GPU type).
+run_id: p3_smoke_c1half_qwen05b_gsm8k_s0
+phase: P3
+purpose: smoke
+condition: c1
+model: qwen2.5-0.5b
+seed: 0
+total_steps: 20
+hist_freq: 10

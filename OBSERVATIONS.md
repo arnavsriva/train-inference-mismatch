@@ -822,3 +822,214 @@ ends belong here too.
   sampler bug from a precision effect; it changes no code.
 - **Follow-up:** Q26 (what C0 should be). In fp32, sampler and trainer would agree to
   about 2e-6, about 8,000 times below C1.
+
+## O-029 — The first fp32 C0 launch failed at its first batch: flash-attention has no fp32 mode
+
+- **Date:** 2026-12-07
+- **Run id(s):** p3_smoke_c0fp32_qwen05b_gsm8k_s0, launch 1 on Colab session `p3a`
+  (NVIDIA A100-SXM4-40GB), started 18:13:37 UTC, exit 1 at 18:15:39. Config hash at the
+  time: C0 as first redefined by D-037 (fp32, eight condition fields).
+- **What was seen:** the model loaded and the 500 step-0 validation requests reached the
+  sampler. Every one failed with `RuntimeError: FlashAttention only support fp16 and bf16
+  data type` (66 lines of it in the console), then the trainer stopped with
+  `ValueError: Received an empty list as keys.` No step was logged. Console and run_meta:
+  `results/raw/p3_diag_c0_precision/failed_fp32_flash_attention_launch/`.
+- **Explanation (confirmed in verl 0.9.1's source):** `verl/workers/config/model.py`
+  builds the model config with `attn_implementation = override_config.get(
+  "attn_implementation", "flash_attention_2")`. The trainer therefore runs flash-attention
+  unless told otherwise, and flash-attention's kernels exist only for fp16 and bf16.
+  D-037's statement that the model loads with transformers' default attention was wrong:
+  I had read a truncated search result (corrected in D-038). The O-028 diagnostic did not
+  catch it because it loaded the model with plain transformers, whose default is sdpa.
+- **Cost:** 2 minutes of A100 time; the same session then ran O-030's two runs.
+- **Follow-up:** D-038 (two more condition fields; approved). When a claim about verl
+  rests on a source search, the search must not be cut short.
+
+## O-030 — C2 and C1 smoke tests on an A100: the same mismatch as on the L4; C2 again learns faster
+
+- **Date:** 2026-12-07
+- **Run id(s):** p3_smoke_c2a100_qwen05b_gsm8k_s0, p3_smoke_c1a100_qwen05b_gsm8k_s0
+  (Colab session `p3a`, NVIDIA A100-SXM4-40GB; same configs and hashes as the L4 runs of
+  O-027: C2 64a75589..., C1 ef6c57da...). Compared with p3_smoke_c2_... and
+  p3_smoke_c1_... (L4).
+- **What was seen:**
+  - Colab: an A100 was refused three times and an L4 three times between 17:45 and 18:08
+    UTC, then an A100 (40 GB) was assigned at 18:10:52. Both runs ended with `OK: 20
+    steps, every required metric logged at every step, 2 validations saved per problem`.
+    The watcher downloaded the results and stopped the session when the queue ended
+    (18:48:47); no idle time this time. wandb offline, as in O-025.
+  - Mean over the 20 steps (`results/raw/<run_id>/metrics.jsonl`):
+
+    | measure | C2 L4 | C2 A100 | C1 L4 | C1 A100 |
+    |---|---|---|---|---|
+    | mean \|log ratio\| | 0.001931 | 0.001943 | 0.01504 | 0.01480 |
+    | k3 KL | 1.09e-5 | 1.13e-5 | 6.41e-4 | 6.24e-4 |
+    | p99 \|log ratio\| | 0.0188 | 0.0193 | 0.1412 | 0.1386 |
+    | frac \|log ratio\| > 0.1 | 7.6e-6 | 1.3e-5 | 0.0367 | 0.0359 |
+    | max importance ratio (largest of 20 steps) | 1.19 | 1.25 | 2.67 | 2.55 |
+    | seconds per step (of which sampling) | 61.5 (21.0) | 36.7 (14.5) | 61.1 (21.2) | 39.1 (15.6) |
+    | peak GPU memory, GB | 14.2 | 14.2 | 14.2 | 14.2 |
+
+  - **The mismatch does not depend on the GPU type** in these runs: C2 and C1 are each
+    within 2% of their L4 values, and C1 is 7.6 times C2 on the A100 (7.8 on the L4).
+  - **The trainer's two passes:** on the A100, C1's `actor/pg_clipfrac` and
+    `actor/ppo_kl` are exactly 0 at all 20 steps (on the L4: non-zero at 9 and 10 of 20
+    steps), as O-017 found. C2 on the A100: clipfrac 0 at all steps, `ppo_kl` non-zero at
+    all 20 (mean 1.3e-6).
+  - **Learning in 20 steps, same seed, second GPU:** training reward at step 20 was
+    0.588 (C2) against 0.217 (C1) on the A100; on the L4 it was 0.467 against 0.277.
+    Validation at step 20, flex / strict: C2 0.482 / 0.486, C1 0.350 / 0.308 (L4: C2
+    0.476 / 0.438, C1 0.388 / 0.326).
+- **Possible explanation:** the mismatch level is set by the precision of the two
+  passes (O-028), which is the same on both GPUs. C2 ahead of C1 on both GPUs, with seed
+  0 both times, is now two runs each; it is consistent with lower mismatch or with fp16's
+  more exact gradients helping, and still far from a result (20 steps, one seed, the
+  format-learning phase of O-020).
+- **Follow-up:** the fp32 C0 run for the ordering check (next entry). C2 vs C1 early
+  learning is the first thing to look at when the grid has seeds.
+
+## O-031 — fp32 C0 on an L4: the sampler works, the trainer's fp32 scoring pass runs out of memory at step 1
+
+- **Date:** 2026-12-07
+- **Run id(s):** p3_smoke_c0fp32_qwen05b_gsm8k_s0, launch on Colab session `p3l4`
+  (NVIDIA L4, 22 GiB), config hash 20e7f158... (C0 as of D-038: fp32, sdpa, padded
+  batches). Started 19:40:57 UTC, exit 1 at 19:50:28. Files:
+  `results/raw/p3_diag_c0_precision/failed_fp32_l4_out_of_memory_launch/`.
+- **What was seen:**
+  - Colab refused an A100 four times and an L4 three times between 19:09 and 19:37 UTC,
+    then assigned an L4. The 208 tests passed on it.
+  - The sampler ran in fp32: `[mismatch] hf sampler: batch of 256 in passes of 128,
+    temperature 0.0, autocast torch.float32, module FullyShardedDataParallel`. Step-0
+    greedy validation gave flex 0.468, strict 0.002 (C1 0.464, C2 0.466 on the L4), so
+    the fp32 sdpa model generates what the others generate. Step 1's rollouts were sampled.
+  - The trainer's scoring pass for step 1 then failed: `torch.OutOfMemoryError: CUDA out
+    of memory. Tried to allocate 8.31 GiB ... 18.48 GiB is allocated by PyTorch`, in
+    `verl_F.entropy_from_logits`, called from `compute_log_prob`. No training step was
+    logged, so there is no mismatch number from this launch.
+  - The session was stopped two minutes after the failure (0.46 compute units).
+- **Explanation:** the logits of one micro-batch are (positions x 151,936 vocabulary
+  entries). In fp32 that is 608 KB per position, twice bf16. 8.31 GiB is 14,680
+  positions: the scoring micro-batch holds up to 8,192 real tokens
+  (`log_prob_max_token_len_per_gpu`, set in `configs/models/qwen2.5-0.5b.yaml`), and with
+  padded batches every sequence is padded to the longest in its micro-batch. verl groups
+  sequences so that micro-batches have equal token counts, not similar lengths, so the
+  padding is large (here 44%). The entropy step holds three tensors of that size at
+  once (logits, probabilities, their product): about 27 GiB with the model, on a 22 GiB
+  card.
+- **What it implies beyond the L4 (an estimate, not measured):** a micro-batch that
+  contains one response cut at 1,024 tokens (about 3 of 512 per step, O-027) pads some 17
+  sequences to about 1,170 positions: 20,000 positions, 11 GiB per tensor, about 36 GiB
+  at the peak. That is at the edge of an A100-40GB and fits an A100-80GB. The token
+  budgets per micro-batch are shared settings in the model file, not condition fields;
+  verl normalises the loss by the whole batch's token count, so they are memory and speed
+  settings and do not change what is computed.
+- **Follow-up:** run the fp32 smoke test on an A100 as configured. If it does not fit
+  there either, C0 needs smaller micro-batches than the 16-bit conditions, which is a
+  question for the user. fp32 C0 cannot be smoke-tested on an L4 with the shared settings.
+
+## O-032 — fp32 C0 on an A100-40GB: out of memory at step 1 in the same place as on the L4
+
+- **Date:** 2026-12-07
+- **Run id(s):** p3_smoke_c0fp32_qwen05b_gsm8k_s0, launch on Colab session `p3a` (NVIDIA
+  A100-SXM4-40GB), config hash 20e7f158... (micro-batches 4096 update / 8192 scoring).
+  Started 20:21:31 UTC, exit 1 at 20:27:29. Files:
+  `results/raw/p3_diag_c0_precision/failed_fp32_a100_40gb_out_of_memory_launch/`.
+- **What was seen:** Colab refused an A100 five times between 19:52 and 20:16 UTC, then
+  assigned one. Step-0 validation ran (one metrics row). The scoring pass of step 1
+  failed: `torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 12.26 GiB. GPU 0
+  has a total capacity of 39.49 GiB of which 12.10 GiB is free ... 26.38 GiB is allocated
+  by PyTorch`, again in `verl_F.entropy_from_logits` under `compute_log_prob`. No
+  training step was logged.
+- **Explanation:** as estimated in O-031. 12.26 GiB of fp32 logits is 21,660 positions
+  in one padded micro-batch (at most 8,192 real tokens); the entropy step needs three
+  tensors of that size plus the model, 38.8 GiB, on a card with 39.5.
+- **Cost:** the session ran about 29 minutes (4.6 compute units): 6 minutes of run, the
+  rest held while the question of D-039 was put to the user; it ended before the answer.
+- **Follow-up:** D-039 (micro-batches halved for every condition).
+
+## O-033 — Smoke tests of the final P3 config on an A100: fp32 C0 runs, and its mismatch is 2.7e-6 per token
+
+- **Date:** 2026-12-07 (the runs ran 00:30 to 02:30 UTC on 2026-12-08)
+- **Run id(s):** p3_smoke_c0fp32_qwen05b_gsm8k_s0 (C0, config hash 191e4819...),
+  p3_smoke_c1half_qwen05b_gsm8k_s0 (C1, f118eae7...), p3_smoke_c2half_qwen05b_gsm8k_s0
+  (C2, 90a26a52...). All: Colab session `p3a`, NVIDIA A100-SXM4-40GB, seed 0, 20 steps,
+  code 17caa80 plus the uncommitted P3 changes (D-037 to D-039). Files:
+  `results/raw/<run id>/`, queue log `results/raw/p3_smoke_final_queue.log`, plots
+  `results/smoke/<run id>_mismatch_curve.png`. Compared with p3_smoke_c1a100 and
+  p3_smoke_c2a100 (same GPU type, old micro-batch sizes, O-030).
+- **What was seen:**
+  - All three runs exited 0 with `OK: 20 steps, every required metric logged at every
+    step, 2 validations saved per problem`. The 208 tests passed on the VM first. No
+    non-finite log ratios in any run.
+  - Mismatch, mean over the 20 steps (step-1 value in brackets):
+
+    | run | mean abs log ratio | 99th pct abs log ratio | k3 KL | share > 0.1 | max importance ratio |
+    |---|---|---|---|---|---|
+    | C0 fp32 | 2.68e-6 (2.49e-6) | 2.41e-5 | 1.61e-11 (1.33e-11) | 0 | 1.00014 |
+    | C2 | 1.91e-3 (1.71e-3) | 0.0187 | 1.08e-5 (9.05e-6) | 1.1e-5 | 1.204 |
+    | C1 | 1.49e-2 (1.30e-2) | 0.140 | 6.29e-4 (5.36e-4) | 0.0362 | 3.75 |
+
+    C2 is 712 times C0 and C1 is 7.8 times C2 in mean abs log ratio. The order holds at
+    every step, not only on average: C0's largest step (3.18e-6) is below C2's smallest
+    (1.60e-3), and C2's largest (2.50e-3) is below C1's smallest (1.27e-2).
+  - C0's 2.7e-6 is the fp32 agreement measured offline in O-028 (2e-6). By position in
+    the response: 2.7e-6 (tokens 0-128), 2.6e-6 (128-512), 4.0e-6 (512 and later).
+  - C1 and C2 at the halved micro-batch sizes have the mismatch they had at the old
+    sizes on the same GPU type: C1 0.0149 against 0.0148, C2 0.00191 against 0.00194
+    (k3: 6.29e-4 against 6.24e-4; 1.08e-5 against 1.13e-5).
+  - fp32 C0 speed: 212 s per step on average (177 to 233), of which sampling 110 s, the
+    scoring pass 30 s and the update 71 s. The whole 20-step run took 76 minutes. C1
+    takes 55 s per step on the same card, so fp32 C0 is 3.9 times slower.
+  - fp32 C0 memory: peak 34.0 GiB allocated and 38.4 GiB reserved by PyTorch, on a card
+    with 39.5 GiB. The sampler ran the batch in passes of 256 (no halving on this card).
+    No out-of-memory error in 20 steps.
+  - Cost of halving the micro-batches for C1 and C2 (D-039), same GPU type: C1 54.6 s
+    per step against 39.1 (+40%); C2 52.6 against 36.7 (+43%). The update went from 16 s
+    to 29 s and the scoring pass from 5 s to 8 s; sampling is unchanged (15 s). Peak
+    memory fell from 14.4 to 11.1 GiB.
+  - Validation at step 0 (greedy, 500 problems): flex 0.468 (C0), 0.480 (C1), 0.462
+    (C2), as in every earlier run.
+  - Each console log ends with `DataLoader worker ... is killed by signal: Killed` after
+    the final validation. It is printed while Ray shuts down, after all metrics are
+    written, and appears in the earlier runs too (p3_smoke_c1, p3_smoke_c1a100).
+- **Colab:** an A100 was refused seven times between 23:51 and 00:25 UTC and assigned
+  at 00:28. The session ran 2 h 3 min and used 19.2 compute units (balance 689.9 to
+  670.7). The watcher stopped it within two minutes of the last run.
+- **Possible explanation:** fp32 has 24 significant bits against 11 (fp16) and 8 (bf16),
+  so two fp32 forward passes that group the same sequences differently (the sampler's
+  KV-cached, padded passes against the trainer's full-sequence pass) agree to about
+  1e-6. The slowdown of C1 and C2 comes from twice as many forward and backward passes
+  per step over batches that use under a third of the card.
+- **Follow-up:** D-040 records the ordering check. The 40% slowdown and C0's cost are
+  put to the user as Q29. C4 has not been run at its final config hash (4c360341...);
+  its only smoke test is the L4 run of 2026-12-02 at the old micro-batch sizes.
+
+## O-034 — In all nine P3 smoke runs the reward after 20 steps follows the precision: fp32 and fp16 about 0.5, bf16 about 0.25
+
+- **Date:** 2026-12-07
+- **Run id(s):** p3_smoke_c0fp32, p3_smoke_c2, p3_smoke_c2a100, p3_smoke_c2half,
+  p3_smoke_c0 (bf16), p3_smoke_c1, p3_smoke_c1a100, p3_smoke_c1half, p3_smoke_c4 (all
+  `_qwen05b_gsm8k_s0`). Numbers from `results/summary.parquet`.
+- **What was seen** (training reward at step 20; mean reward of steps 16-20 where
+  computed; strict validation accuracy at step 20):
+  - fp32: C0 fp32 0.600 (0.488), validation 0.472.
+  - fp16: C2 0.467 (L4), 0.588 (0.443, A100), 0.535 (0.412, A100 half sizes);
+    validation 0.438, 0.486, 0.468.
+  - bf16: C1 0.277 (L4), 0.217 (0.195, A100), 0.250 (0.209, A100 half sizes); C4 0.260;
+    C0 in bf16 0.227; validation 0.326, 0.308, 0.330, 0.326, 0.280.
+  - The lowest fp16 or fp32 value (0.467) is above the highest bf16 value (0.277). Flex
+    validation accuracy at step 20 is 0.46 to 0.48 for fp16 and fp32 and 0.35 to 0.39
+    for bf16, which starts at 0.46 to 0.48 at step 0.
+- **What this does not show:** every run uses seed 0, so these are not independent
+  samples: the nine runs differ only by numerical noise, GPU and micro-batch size
+  within a precision. Twenty steps say nothing about the plateau. And precision changes
+  two things at once: the mismatch, and the precision of the trainer's own forward and
+  backward pass. C0 in bf16 (trainer's own model as sampler, mismatch still 0.015) and
+  C4 (C1 with importance weights) both learned like C1, so over 20 steps neither
+  changing the engine nor reweighting moved the bf16 runs.
+- **Possible explanation:** not known. Candidates: the mismatch slows early learning;
+  bf16 gradients at lr 1e-6 are noisier in a way that slows it; or seed 0 happens to
+  favour the higher-precision runs.
+- **Follow-up:** this is the study's question and the grid (three seeds, 300 steps)
+  answers it. The comparison that separates mismatch from gradient precision is not in
+  the current condition list: fp32 C0 differs from C1 in both.

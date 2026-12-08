@@ -4,29 +4,45 @@
 # and at the same precision as the FSDP actor (src/mismatch_rl/hf_rollout.py, DECISIONS.md
 # D-032). There is no second engine and no weight copy. Slow: one forward pass per token.
 #
+# The precision is fp32 on both sides (DECISIONS.md D-037). In bf16 the sampler and the
+# trainer's scoring pass disagreed as much as vLLM and the trainer do in C1 (D-036): only in
+# fp32 do two different routes through the same weights give the same log-probs (to about
+# 2e-6 per token, O-028). So C0 differs from C1 in the trainer's precision as well as in
+# the rollout engine, and, because flash-attention has no fp32 mode, in the attention
+# kernel and the batch layout (D-038).
+#
 # The keys under `verl:` are the complete set of fields a condition may set (DECISIONS.md
 # D-011, D-031). Two runs that differ in condition may differ in these fields and in nothing
 # else; scripts/launch.py refuses a run whose base, model or run file sets any of them, and
 # scripts/diff_conditions.py checks every pair of conditions.
 id: C0
-description: HF sampling in the actor's process and precision (no-mismatch reference, 0.5B only)
+description: HF sampling in the actor's process, fp32 on both sides (no-mismatch reference, 0.5B only)
 
 verl:
   # Rollout engine: the actor itself. `dtype` names the precision the sampler runs at; it
-  # must equal the trainer's forward precision below (runconfig checks it).
+  # must equal the trainer's forward precision below, and both must be fp32 (runconfig
+  # checks it).
   actor_rollout_ref.rollout.name: hf
-  actor_rollout_ref.rollout.dtype: bfloat16
+  actor_rollout_ref.rollout.dtype: float32
   actor_rollout_ref.rollout.quantization: null
 
-  # Trainer precision: verl's FSDP defaults, written out (DECISIONS.md D-005).
-  # fp32 master weights; bf16 parameters and autocast in the forward and backward pass.
+  # Trainer precision: fp32 throughout (D-037). fp32 master weights, fp32 parameters in the
+  # forward and backward pass, and no autocast: verl's FSDP engine skips autocast when
+  # param_dtype is fp32, and uses its loss scaler only for fp16.
   # The leading "+" is Hydra's syntax for a key verl's config file does not list: verl's
-  # FSDP engine reads `mixed_precision` but its YAML leaves it out (meaning these values).
+  # FSDP engine reads `mixed_precision` but its YAML leaves it out.
   actor_rollout_ref.actor.fsdp_config.model_dtype: fp32
   +actor_rollout_ref.actor.fsdp_config.mixed_precision:
-    param_dtype: bf16
+    param_dtype: fp32
     reduce_dtype: fp32
     buffer_dtype: fp32
+
+  # Attention kernel and batch layout of the trainer (D-038). flash-attention, verl's
+  # default, runs only in 16-bit precision, so fp32 needs PyTorch's own attention (sdpa),
+  # and sdpa cannot read verl's packed batches, so the batches are padded instead. The
+  # sampler runs on the same model and so uses sdpa too.
+  +actor_rollout_ref.model.override_config.attn_implementation: sdpa
+  actor_rollout_ref.model.use_remove_padding: false
 
   # Correction for the mismatch: none.
   algorithm.rollout_correction.rollout_is: null

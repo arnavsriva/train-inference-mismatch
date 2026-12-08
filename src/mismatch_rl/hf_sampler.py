@@ -30,10 +30,23 @@ import torch
 # Sequences sampled together in one batch. Memory is dominated by the cache: about 12 KB per
 # token for Qwen2.5-0.5B, so 256 sequences of 1,500 tokens are under 5 GB.
 BATCH_SIZE = 256
+# In fp32 the cache takes twice that. On a GPU with less memory than this, an fp32 batch is
+# sampled in two halves, one after the other (an L4 has 22 GiB, an A100 40 or 80).
+FP32_FULL_BATCH_GPU_BYTES = 32 * 1024**3
 # A batch is cut down to its unfinished sequences once this share of it has finished.
 COMPACT_BELOW = 0.75
 # The server starts a batch when no new request has arrived for this long (seconds).
 SETTLE_S = 1.0
+
+
+def rows_per_pass(autocast_dtype: torch.dtype | None, gpu_bytes: int | None, batch_size: int = BATCH_SIZE) -> int:
+    """How many sequences to sample together: the batch size, or half of it for fp32 on a
+    small GPU. It changes the memory used and the order of the random draws, not the
+    distribution sampled from."""
+    fp32 = autocast_dtype in (None, torch.float32)
+    if fp32 and gpu_bytes is not None and gpu_bytes < FP32_FULL_BATCH_GPU_BYTES:
+        return max(1, batch_size // 2)
+    return batch_size
 
 
 def left_pad(prompts: list[list[int]], pad_token_id: int, device) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:

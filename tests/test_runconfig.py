@@ -273,7 +273,7 @@ def test_the_five_conditions_mean_what_claude_md_says():
         assert v[T]["reduce_dtype"] == v[T]["buffer_dtype"] == "fp32"
         assert v[IS + "rollout_is_threshold"] == 2.0 and v[IS + "bypass_mode"] is False
     assert got == {
-        "c0": ("hf", "bfloat16", None, "bf16", None),  # HF sampling, the actor's own precision
+        "c0": ("hf", "float32", None, "fp32", None),  # HF sampling, fp32 on both sides (D-037)
         "c1": ("vllm", "bfloat16", None, "bf16", None),  # vLLM BF16 + FSDP BF16
         "c2": ("vllm", "float16", None, "fp16", None),  # vLLM FP16 + FSDP FP16
         "c3": ("vllm", "bfloat16", "fp8", "bf16", None),  # vLLM FP8 rollouts + FSDP BF16
@@ -285,14 +285,47 @@ def test_conditions_differ_from_c1_only_in_their_defining_fields():
     c1 = condition("c1")["verl"]
     differs = {name: sorted(k for k, v in condition(name)["verl"].items() if v != c1[k]) for name in CONDITIONS}
     assert differs == {
-        "c0": [R + "name"],
+        # engine and precision (D-037), and what fp32 needs: sdpa attention on padded batches (D-038)
+        "c0": sorted([T, rc.ATTENTION, rc.REMOVE_PADDING, R + "dtype", R + "name"]),
         "c1": [],
         "c2": [T, R + "dtype"],
         "c3": [R + "quantization"],
         "c4": [IS + "rollout_is"],
     }
     assert set().union(*map(set, differs.values())) <= rc.condition_keys()
-    assert len(rc.condition_keys()) == 8
+    assert len(rc.condition_keys()) == 10
+    # C1 to C4 keep verl's defaults for the two fields added by D-038.
+    for name in ("c1", "c2", "c3", "c4"):
+        v = condition(name)["verl"]
+        assert v[rc.ATTENTION] == "flash_attention_2" and v[rc.REMOVE_PADDING] is True
+    v = condition("c0")["verl"]
+    assert v[rc.ATTENTION] == "sdpa" and v[rc.REMOVE_PADDING] is False
+
+
+@pytest.mark.parametrize(
+    ("name", "change", "match"),
+    [
+        ("c0", {rc.ATTENTION: "flash_attention_2", rc.REMOVE_PADDING: True}, "runs only in fp16 or bf16"),
+        ("c0", {rc.REMOVE_PADDING: True}, "sdpa cannot read packed batches"),
+        ("c1", {rc.ATTENTION: "sdpa"}, "sdpa cannot read packed batches"),
+        ("c1", {rc.REMOVE_PADDING: False}, "must be true"),
+        ("c1", {rc.ATTENTION: "eager"}, "must be one of"),
+        ("c1", {rc.REMOVE_PADDING: "no"}, "must be true or false"),
+    ],
+)
+def test_attention_kernel_and_batch_layout_must_fit_the_precision(configs, name, change, match):
+    """D-038: flash-attention has no fp32 mode, and sdpa cannot read verl's packed batches."""
+    edit(configs / "conditions" / f"{name}.yaml", lambda d: d["verl"].update(change))
+    with pytest.raises(rc.ConfigError, match=match):
+        condition(name, configs)
+
+
+def test_base_no_longer_sets_the_batch_layout():
+    """D-038: it is a condition field now; a base that set it would be refused."""
+    import yaml
+
+    base = yaml.safe_load((rc.CONFIG_DIR / "base.yaml").read_text())
+    assert rc.REMOVE_PADDING not in base["verl"] and rc.REMOVE_PADDING in rc.condition_keys()
 
 
 def test_only_c3_names_a_gpu_and_no_run_setting_lifts_it():
@@ -334,8 +367,22 @@ def test_c0_cannot_claim_a_rollout_precision_of_its_own(configs):
     edit(configs / "conditions" / "c0.yaml", lambda d: d["verl"].update({R + "dtype": "float16"}))
     with pytest.raises(rc.ConfigError, match="must equal the trainer's param_dtype"):
         condition("c0", configs)
-    edit(configs / "conditions" / "c0.yaml", lambda d: d["verl"].update({R + "dtype": "bfloat16", R + "quantization": "fp8"}))
+    edit(configs / "conditions" / "c0.yaml", lambda d: d["verl"].update({R + "dtype": "float32", R + "quantization": "fp8"}))
     with pytest.raises(rc.ConfigError, match="quantization must be null"):
+        condition("c0", configs)
+
+
+@pytest.mark.parametrize(("rollout", "trainer"), [("bfloat16", "bf16"), ("float16", "fp16")])
+def test_c0_is_fp32_or_nothing(configs, rollout, trainer):
+    """D-037: in bf16 or fp16 the sampler disagrees with the trainer as much as vLLM does
+    (D-036), so C0 in either would not be a no-mismatch reference."""
+
+    def change(d):
+        d["verl"][R + "dtype"] = rollout
+        d["verl"][T]["param_dtype"] = trainer
+
+    edit(configs / "conditions" / "c0.yaml", change)
+    with pytest.raises(rc.ConfigError, match="param_dtype must be fp32"):
         condition("c0", configs)
 
 
@@ -347,8 +394,16 @@ def test_a_field_added_to_one_condition_only_is_refused(configs):
 
 def test_p3_smoke_runs():
     runs = {p.stem: rc.resolve(p) for p in (rc.CONFIG_DIR / "runs").glob("p3_*.yaml")}
-    assert set(runs) == {f"p3_smoke_{c}_qwen05b_gsm8k_s0" for c in ("c0", "c1", "c2", "c4")}
+    assert set(runs) == {f"p3_smoke_{c}_qwen05b_gsm8k_s0" for c in ("c0", "c0fp32", "c1", "c1a100", "c1half", "c2", "c2a100", "c2half", "c4")}
     assert all(r["run"]["total_steps"] == 20 and r["run"]["seed"] == 0 and rc.required_gpu(r["run"]) is None for r in runs.values())
+    # Four conditions, nine files (c1half and c2half repeat c1 and c2 after D-039 halved
+    # the micro-batches for every condition): p3_smoke_c0 ran under C0's first definition (bf16) and
+    # its file now resolves to the same fp32 config as p3_smoke_c0fp32 (D-037); c1a100 and
+    # c2a100 repeat c1 and c2 on an A100 (the GPU is not part of the config).
     assert len({r["config_hash"] for r in runs.values()}) == 4
+    assert runs["p3_smoke_c0_qwen05b_gsm8k_s0"]["config_hash"] == runs["p3_smoke_c0fp32_qwen05b_gsm8k_s0"]["config_hash"]
+    assert not runs["p3_smoke_c0fp32_qwen05b_gsm8k_s0"]["config_hash"].startswith("a110b803")  # the bf16 run's hash
+    for c in ("c1", "c2"):
+        assert runs[f"p3_smoke_{c}a100_qwen05b_gsm8k_s0"]["config_hash"] == runs[f"p3_smoke_{c}_qwen05b_gsm8k_s0"]["config_hash"]
     # Same settings as the P2 smoke test apart from the condition (and the phase, which is not hashed).
     assert runs["p3_smoke_c1_qwen05b_gsm8k_s0"]["config_hash"] == rc.resolve(rc.CONFIG_DIR / "runs" / "p2_smoke_c1_qwen05b_gsm8k_s0.yaml")["config_hash"]

@@ -1,0 +1,12 @@
+# P3 smoke test: 20 steps of C0 as redefined by DECISIONS.md D-037 (HF sampling in the
+# actor's process, fp32 on both sides). Repeats p3_smoke_c0_qwen05b_gsm8k_s0, which ran
+# under C0's first definition (bf16) and failed the mismatch ordering check (D-036).
+# Compared with p3_smoke_c2_... and p3_smoke_c1_... for the order C0 < C2 < C1.
+run_id: p3_smoke_c0fp32_qwen05b_gsm8k_s0
+phase: P3
+purpose: smoke
+condition: c0
+model: qwen2.5-0.5b
+seed: 0
+total_steps: 20
+hist_freq: 10

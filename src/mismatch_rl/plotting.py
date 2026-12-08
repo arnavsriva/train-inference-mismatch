@@ -73,18 +73,30 @@ def small_multiples(panels: list[Panel], title: str, subtitle: str, out: Path, n
         scale = 10.0**exponent
         if exponent:
             note = f"{note}, in units of 1e{exponent}"
+        # Values that all sit within 0.01 of the reference (fp32 importance ratios are
+        # 1.0001) are shown as their distance from it, or the axis would need an offset.
+        shift = 0.0
+        if panel.reference is not None and not panel.log_scale:
+            spread = max(abs(float(v) - panel.reference) for s in panel.series for v in s.y)
+            if 0 < spread < 1e-2:
+                shift = panel.reference
+                exponent = math.floor(math.log10(spread))
+                scale = 10.0**exponent
+                note = f"ratio - {panel.reference:g}, in units of 1e{exponent}"
         if panel.reference is not None:
-            ax.axhline(panel.reference / scale, color=AXIS, linewidth=1, zorder=1)
+            ax.axhline((panel.reference - shift) / scale, color=AXIS, linewidth=1, zorder=1)
         ends = []
         for s in panel.series:
-            values = [v / scale for v in s.y]
+            values = [(v - shift) / scale for v in s.y]
             ax.plot(
                 s.x, values, color=s.colour, linewidth=s.width, solid_capstyle="round", solid_joinstyle="round",
                 marker="o" if s.markers else None, markersize=5 if len(s.x) <= 40 else 3,
                 markerfacecolor=s.colour, markeredgecolor=SURFACE, markeredgewidth=1.2 if len(s.x) <= 40 else 0.6,
                 label=s.label, zorder=3,
             )  # fmt: skip
-            ends.append((values[-1], s.x[-1], short(float(s.y[-1]))))
+            last = float(s.y[-1])
+            end_text = f"{shift:g} {'-' if last < shift else '+'} {short(abs(last - shift))}" if shift else short(last)
+            ends.append((values[-1], s.x[-1], end_text))
         # Direct labels: each series' last value, in text ink beside the line end, nudged
         # apart when two ends would overlap.
         ends.sort()
@@ -95,7 +107,7 @@ def small_multiples(panels: list[Panel], title: str, subtitle: str, out: Path, n
             ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
             ax.yaxis.set_minor_locator(NullLocator())
         elif panel.reference is None and panel.from_zero:
-            ax.set_ylim(bottom=0, top=1.08 * peak / scale)
+            ax.set_ylim(bottom=0, top=1.08 * peak / scale if peak > 0 else 1.0)
         lo, hi = ax.get_ylim()
         offsets = [0.0] * len(ends)
         if len(ends) == 2 and not panel.log_scale and abs(ends[1][0] - ends[0][0]) < 0.07 * (hi - lo):

@@ -1339,6 +1339,206 @@ revisit it, phase ID (P0-P11).
   refusals of O-025 make that a wait, and the diagnostic already explains the L4 result).
 - **Revisit if:** Q26 is answered; or an A100 run of C0 shows a mismatch well below C1's.
 
+## D-037 — C0 is fp32 on both sides: sampler and trainer (answers Q26)
+
+- **Date:** 2026-12-07
+- **Phase:** P3
+- **Decision (the user's, option (a) of Q26: "Make C0 fp32"):** C0 keeps its engine (HF
+  sampling with the trainer's own model, in the trainer's process, D-032) and changes its
+  precision from bf16 to fp32 on both sides:
+  - `configs/conditions/c0.yaml`: `mixed_precision.param_dtype: fp32` (was bf16) and
+    `rollout.dtype: float32` (was bfloat16). Master weights were fp32 already. No field is
+    added: both are among the eight condition fields of D-031.
+  - What verl 0.9.1 then does (read in its FSDP engine): parameters stay fp32 in the
+    forward and backward pass; `forward_step` skips autocast when `param_dtype` is fp32;
+    the loss scaler exists only for fp16. The model loads with transformers' default
+    attention, not flash-attention, so fp32 is supported. The sampler takes its precision
+    from the same engine attribute and runs without autocast.
+  - `runconfig.condition_problems` now refuses `rollout.name: hf` with any trainer
+    precision but fp32, so C0 cannot drift back to a precision where it is not a
+    no-mismatch reference.
+  - C0's meaning in CLAUDE.md is unchanged: "HF sampling (no-mismatch reference, 0.5B
+    only)". What changed is the precision that makes the second half true.
+- **Why:** D-036 and O-028. In bf16, C0's mismatch equalled C1's (0.01503 vs 0.01504),
+  because two bf16 passes over the same weights by different routes disagree by about
+  0.009 per token. In fp32 the sampler agrees with a plain forward pass to 2e-6. fp32 is
+  the only precision at which HF sampling is a no-mismatch reference.
+- **The cost, accepted with the decision:** C0 now differs from C1 in **two** things: the
+  rollout engine and the trainer's precision (fp32 gradients against bf16). A C0-vs-C1
+  difference in reward or plateau cannot be split between "no mismatch" and "fp32
+  gradients" from these two conditions alone. C2 (fp16 on both sides, mismatch 8 times
+  below C1's) is the nearest check on the precision effect. This belongs in the
+  pre-registration (D-021) when it is next updated.
+- **Also changed with it:**
+  - fp32 keys and values take twice the memory of bf16 ones, so on a GPU with less than
+    32 GiB the sampler takes each batch of up to 256 sequences in two passes of 128
+    (`hf_sampler.rows_per_pass`). On an A100 nothing changes. This affects memory and the
+    order of the random draws, not the distribution sampled from.
+  - The bf16 smoke run keeps its id and results (`p3_smoke_c0_qwen05b_gsm8k_s0`, config
+    hash a110b803...); its run file now resolves to the fp32 config and is marked "do not
+    relaunch". The fp32 smoke test is `p3_smoke_c0fp32_qwen05b_gsm8k_s0`. In
+    `results/summary.parquet` both carry condition "C0"; they are told apart by run id
+    and config hash, and the bf16 run must be left out of any C0 figure.
+  - `scripts/diff_conditions.py --all --composed` still passes for all 10 pairs; C0 now
+    differs from C1 in three fields (engine, rollout dtype, trainer precision).
+- **Alternatives considered (Q26):** keep C0 in bf16 as an engine control (no no-mismatch
+  reference left); both versions as separate conditions (one more grid condition); verl's
+  `bypass_mode` (zero by definition only).
+- **Revisit if:** the fp32 smoke test does not put C0 well below C2 (the next entry
+  records it); fp32 C0 turns out too slow or too large for the grid's GPU; or a bf16
+  engine control is wanted after all.
+
+## D-038 — Two more condition fields so that C0 can run in fp32: the trainer's attention kernel and batch layout (changes base.yaml; corrects D-037)
+
+- **Date:** 2026-12-07
+- **Phase:** P3
+- **What happened:** the first fp32 C0 launch failed at its first batch with
+  `RuntimeError: FlashAttention only support fp16 and bf16 data type` (O-029). verl 0.9.1
+  loads the trainer's model with `attn_implementation="flash_attention_2"` unless
+  `actor_rollout_ref.model.override_config.attn_implementation` says otherwise
+  (`verl/workers/config/model.py`), and flash-attention has no fp32 mode.
+- **Correction to D-037 and to Q26.** D-037 said "The model loads with transformers'
+  default attention, not flash-attention, so fp32 is supported", and Q26 said fp32 "needs
+  only fields that are already condition fields". Both were wrong. I had searched verl's
+  source for the attention setting and read only the first 30 matches; the line that sets
+  the default was further down. The user chose option (a) of Q26 on that wrong statement,
+  so the consequence was put to them again (below) before anything changed.
+- **Decision (the user's, 2026-12-07: "Approve both changes"):**
+  1. Two fields join the eight of D-031, so a condition now sets **ten**:
+     - `+actor_rollout_ref.model.override_config.attn_implementation`: `flash_attention_2`
+       in C1 to C4 (verl's default, written out), `sdpa` (PyTorch's own attention) in C0.
+     - `actor_rollout_ref.model.use_remove_padding`: `true` in C1 to C4 (as before),
+       `false` in C0. With `true`, verl lays the sequences of a micro-batch end to end
+       with no padding and relies on flash-attention to keep them apart; sdpa cannot do
+       that, so C0's trainer uses padded batches with an attention mask.
+  2. **`configs/base.yaml` changes** (it is frozen, D-018 and D-030; this is the approval
+     and the entry the freeze asks for): the line
+     `actor_rollout_ref.model.use_remove_padding: true` is removed from it, because a key
+     cannot be both shared and a condition field. No other value changes, and C1 to C4
+     still run with `true`.
+  3. `runconfig` refuses the combinations that cannot work: flash-attention with an fp32
+     trainer; sdpa with packed batches; flash-attention with padded batches (not verl's
+     pairing; kept out so C1 to C4 cannot drift); any other kernel name.
+- **What changes for C1 to C4:** nothing in what they compute. Their **config hashes
+  change**, because the attention kernel is now written out (C1: ef6c57da... to
+  9a2d09bf...; C2: 64a75589... to 7de6a1d8...; C4: 39ebf218... to 2a8eb9d0...). This is
+  the second such change in P3 (D-031 was the first). Earlier runs keep the hash they ran
+  with; none is invalidated, since the effective settings are the same. One side effect:
+  verl copies every `override_config` key onto the model's config object, so the trainer's
+  config now carries an `attn_implementation` attribute with the value it already used.
+- **What C0 is now:** HF sampling with the trainer's own model, fp32 on both sides, sdpa
+  attention in both the sampler and the trainer, padded batches in the trainer. It differs
+  from C1 in five fields: engine, rollout dtype, trainer precision, attention kernel,
+  batch layout. The last three are all consequences of "fp32"; they are the same
+  arithmetic done by different code, and in fp32 different routes agree to about 2e-6
+  (O-028). The confound named in D-037 (fp32 gradients against bf16) stands and is now
+  wider by these two: a C0-vs-C1 difference cannot be attributed to the absence of
+  mismatch alone.
+- **Why:** there is no fp32 flash-attention, and D-036 showed that no 16-bit C0 is a
+  no-mismatch reference.
+- **Alternatives considered:** go back to bf16 C0 as an engine control (offered, not
+  chosen); pause C0 (offered, not chosen); switch the kernel inside C0's worker code
+  without a config field (the recorded config would then not say what ran; rejected);
+  sdpa for all conditions (changes C1 to C4's trainer and invalidates P1 and P2).
+- **Revisit if:** the fp32 smoke test fails or does not put C0 well below C2; padded fp32
+  batches do not fit the grid GPU's memory or budget; verl gains an fp32-capable packed
+  attention path.
+
+## D-039 — Micro-batch sizes of the 0.5B model halved for every condition (2048 update / 4096 scoring)
+
+- **Date:** 2026-12-07
+- **Phase:** P3
+- **What happened:** fp32 C0 ran out of memory at step 1 on an L4 (O-031) and on an
+  A100-40GB (O-032), in the trainer's scoring pass. fp32 logits take 608 KB per position
+  (152k vocabulary), padded micro-batches hold far more positions than real tokens, and
+  the entropy step holds three such tensors: 38.8 GiB for one micro-batch of the old size.
+- **Decision (the user's, 2026-12-07: "Lower for all conditions"):** in
+  `configs/models/qwen2.5-0.5b.yaml`,
+  `actor_rollout_ref.actor.ppo_max_token_len_per_gpu` goes from 4096 to **2048** and
+  `actor_rollout_ref.rollout.log_prob_max_token_len_per_gpu` from 8192 to **4096**, for
+  every condition. If the A100 smoke test shows that half still does not fit, they go to
+  a quarter (1024 / 2048) under the same approval, recorded in a further entry.
+- **Why for all conditions and not for C0 alone:** every condition keeps the same
+  batching, and C0 differs from C1 only in the five fields of D-038. The alternative
+  (two more condition fields, C0 only) would have left C1 to C4 untouched but put a
+  model-size setting into the condition files.
+- **What it changes:**
+  - Nothing in what is computed. verl normalises the policy loss by the whole batch's
+    token count (`batch_num_tokens`), not per micro-batch, so the gradient is the same sum
+    however the batch is cut; the scoring pass treats each sequence on its own. In bf16
+    and fp16 a different cut changes the rounding of individual log-probs at the level
+    already measured (O-028), not their distribution.
+  - Speed: more, smaller micro-batches. To be measured on the A100 against
+    p3_smoke_c1a100 and p3_smoke_c2a100 (old sizes) and recorded with the smoke results;
+    D-029's cost per 300-step run (3.0 A100-hours) was measured at the old sizes and
+    needs re-measuring before the grid is budgeted.
+  - Config hashes of every condition change again (C1: 9a2d09bf... to f118eae7...; C2:
+    7de6a1d8... to 90a26a52...; C4: 2a8eb9d0... to 4c360341...; C0: 20e7f158... to
+    191e4819...). This is the third change in P3 (D-031, D-038). Earlier runs keep the
+    hash they ran with. The P1 and P2 runs used 4096 / 8192.
+  - `configs/base.yaml` is not touched; the two keys live in the model file.
+- **Alternatives considered:** lower for C0 only (offered, not chosen); go back to bf16
+  C0 (offered, not chosen); pause C0 (offered, not chosen); run C0 only on 80 GB cards
+  (a worst-case micro-batch would need about 75 GB even there); verl's chunked entropy
+  (`entropy_from_logits_with_chunking`: lowers the peak by two of the three tensors, but
+  is another shared setting and does not bound the logits themselves).
+- **Revisit if:** half is not enough on an A100-40GB (then a quarter); the slowdown for
+  C1 to C4 is large enough to matter for the grid's budget; a second model size is added
+  (its file sets its own sizes).
+
+## D-040 — The mismatch ordering check passes with fp32 C0 (C0 < C2 < C1); C0 stands as the no-mismatch reference
+
+- **Date:** 2026-12-07
+- **Phase:** P3
+- **Decision:** C0 as defined in D-037 to D-039 (HF sampling with the trainer's own
+  model, fp32 on both sides, sdpa attention, padded batches) is the study's no-mismatch
+  reference. The P3 sanity check "mismatch should order C0 < C2 < C1", which failed with
+  the bf16 C0 (D-036), passes with the final config. This is the entry D-037 said would
+  record it.
+- **Numbers** (O-033; 20-step smoke runs, seed 0, all three on one NVIDIA
+  A100-SXM4-40GB, final config hashes C0 191e4819..., C2 90a26a52..., C1 f118eae7...;
+  mean over the 20 steps):
+
+  | | C0 (fp32) | C2 (fp16) | C1 (bf16) |
+  |---|---|---|---|
+  | mean abs log ratio per token | 2.68e-6 | 1.91e-3 | 1.49e-2 |
+  | 99th percentile abs log ratio | 2.41e-5 | 0.0187 | 0.140 |
+  | k3 KL per token | 1.61e-11 | 1.08e-5 | 6.29e-4 |
+  | share of tokens with abs log ratio > 0.1 | 0 | 1.1e-5 | 0.0362 |
+  | largest importance ratio in any step | 1.00014 | 1.204 | 3.75 |
+  | mean abs log ratio at step 1 | 2.49e-6 | 1.71e-3 | 1.30e-2 |
+
+  C2 is 712 times C0; C1 is 7.8 times C2 and 5,500 times C0. The order holds at each
+  of the 20 steps separately (largest C0 step 3.18e-6, smallest C2 step 1.60e-3; largest
+  C2 step 2.50e-3, smallest C1 step 1.27e-2) and on every metric in the table.
+- **Why this counts as passing:** the three runs share GPU, seed, code and every
+  setting outside the condition fields (`scripts/diff_conditions.py --all --composed`:
+  OK for all 10 pairs). The gaps between conditions (factors of 8 and 700) are far
+  larger than anything seen between two runs of one condition (C1 on L4, A100 and A100
+  with half micro-batches: 0.0150, 0.0148, 0.0149).
+- **What P3 has and has not run at the final config:** C0, C1 and C2 ran on an A100
+  (O-033). C4's only smoke test is the L4 run of 2026-12-02 at the old micro-batch
+  sizes and old hash; C4 uses C1's rollouts, so its mismatch is C1's, but its final
+  hash (4c360341...) has not run. C3 is not run in this phase (D-034). The bf16 C0 run
+  (p3_smoke_c0_qwen05b_gsm8k_s0, hash a110b803...) stays in `results/summary.parquet`
+  with condition "C0"; it is the first definition and must be excluded by config hash
+  from any figure about C0.
+- **What C0 costs** (measured on the A100-40GB, O-033): 212 s per step against 55 s for
+  C1, and 34.0 GiB allocated (38.4 reserved) of 39.5. A 300-step C0 run is therefore
+  about 18 A100-hours, an estimate from 20 steps. On a 40 GB card it runs within about
+  1 GiB of the limit; a worse micro-batch than any in these 20 steps could fail there.
+- **Known limit of this reference (from Q26, unchanged):** C0 differs from C1 in five
+  fields (sampler engine, rollout dtype, trainer precision, attention kernel, batch
+  layout). A C0-against-C1 difference in learning cannot be split between "no mismatch"
+  and "fp32 forward and backward pass". O-034 shows why this matters: in the smoke runs
+  reward after 20 steps already differs by precision.
+- **Alternatives considered:** those of Q26 (bf16 C0 as an engine control; both; verl's
+  `bypass_mode`), decided by the user in D-037.
+- **Revisit if:** fp32 C0 fails for memory on an A100-40GB during a longer run (then
+  80 GB cards only, or quarter micro-batches as allowed by D-039); the grid cannot
+  afford C0 at 18 A100-hours per run (Q29); or a later phase needs to separate mismatch
+  from gradient precision (then a further condition, which changes CLAUDE.md's list).
+
 ## Open questions
 
 - **Q1 (2026-11-25, P0) — Where is the git remote?** This directory is not a git
@@ -1580,3 +1780,30 @@ revisit it, phase ID (P0-P11).
   the budget allows the extra condition. Not decided. Also open with it: whether to
   repeat the four smoke tests on an A100 before the grid (O-017: the trainer's two
   passes agreed exactly on the A100 and not on the L4, so levels may differ there).
+- **Q26 answered (2026-12-07):** option (a), C0 in fp32 on both sides. Recorded as D-037.
+  The sub-question (repeat the smoke tests on an A100 before the grid) stays open.
+- **Q27 (2026-12-07, P3) — fp32 C0 cannot run with verl's default attention; approve
+  two more condition fields and a change to the frozen base.yaml?** Asked and answered
+  the same day: approved ("Approve both changes"). Recorded as D-038.
+- **Q28 (2026-12-07, P3) — fp32 C0 does not fit an A100-40GB at the shared micro-batch
+  sizes; shrink them for all conditions, for C0 only, or give up fp32?** Asked and
+  answered the same day: lower for all conditions. Recorded as D-039.
+- **Q26, sub-question answered (2026-12-07):** the smoke tests were repeated on an A100
+  for C0, C1 and C2 (O-030, O-033). Levels are the same as on the L4 (C1 0.0148 to
+  0.0150, C2 0.0019). C4 was not repeated; see D-040.
+- **Q29 (2026-12-07, P3) — The grid as now configured costs more than the Colab balance;
+  what should change?** Measured on an A100-40GB (O-033): C1 and C2 take 55 and 53 s per
+  step with the halved micro-batches against 39 and 37 s before (+40%), while using 11
+  of 40 GiB; fp32 C0 takes 212 s per step. Estimated from these 20-step runs: about
+  4.5 A100-hours per 300-step run of C1, C2 or C4 (3.3 before) and about 18 for C0. For
+  three seeds on Colab that is about 41 hours for C1, C2 and C4 plus 54 hours for C0:
+  roughly 910 compute units at 9.59 per hour, against a balance of 671. Options:
+  (a) keep D-039 as it is and buy compute units;
+  (b) make the two micro-batch sizes condition fields, half for C0 and the old sizes
+  for C1 to C4 (the option not chosen in Q28): saves about 11 A100-hours, puts a
+  memory setting into the condition files, and the loss is unchanged either way (D-039);
+  (c) keep one size for all but lower C0's memory another way (verl's chunked entropy
+  in the scoring pass), which needs testing and is another shared setting;
+  (d) run C0 with fewer seeds or fewer steps, which changes the pre-registered design.
+  Also to decide with it: whether C0 grid runs are restricted to 80 GB cards (D-040).
+  Not decided; D-029's 3.0 A100-hours per run no longer holds for the current config.
