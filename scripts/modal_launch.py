@@ -5,7 +5,11 @@
 
 Steps: scripts/modal_budget.py approves and records the launch (or refuses, and nothing
 starts); then `modal run --detach modal/app.py` starts the container with exactly the
-approved GPU type and timeout. Detached: the run continues if this machine disconnects.
+approved GPU type and timeout. The container's function is spawned, so this command
+returns as soon as the run has started and the run continues whatever happens to this
+machine (DECISIONS.md D-049). It prints the app id (ap-...) and the function call id
+(fc-...). Follow or re-read the console with `modal app logs <ap-...>`; the run is over
+when that shows "[modal] launch.py exited with code <n>".
 
 Fetch results afterwards with scripts/modal_fetch.py <run_id>, and settle the ledger with
 scripts/modal_budget.py --settle <approval_id> --actual-hours <h>.

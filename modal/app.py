@@ -131,7 +131,8 @@ def main():
         f"approval {approval['approval_id']}: {approval['run_id']} on {approval['n_gpus']} x {approval['gpu']}, "
         f"timeout {approval['max_hours']} h, worst case ${approval['worst_case_usd']:.2f}"
     )
-    code = train.remote(approval["config"], git_info(), approval["approval_id"])
-    print(f"run finished with exit code {code}")
-    if code != 0:
-        raise SystemExit(code)
+    # spawn, not remote: a call made with remote() belongs to this client, and Modal cancels
+    # it about two minutes after the client goes quiet (a laptop going to sleep is enough,
+    # OBSERVATIONS.md O-042), --detach or not. A spawned call runs to its end by itself.
+    call = train.spawn(approval["config"], git_info(), approval["approval_id"])
+    print(f"[modal] spawned function call {call.object_id}; the run continues on Modal without this client")

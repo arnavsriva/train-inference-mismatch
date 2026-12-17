@@ -1771,6 +1771,69 @@ revisit it, phase ID (P0-P11).
 - **Revisit if:** a C1 run fails or diverges before C4 starts, or the two batches
   together would pass $110.
 
+## D-048 — q05b__c2__s0 is relaunched on Modal to resume from its step-250 checkpoint
+
+- **Date:** 2026-12-17
+- **Phase:** P4
+- **Decision (Claude's, inside batch F4 as the user approved it):** q05b__c2__s0, cancelled
+  at step 252 of 300 (O-041), gets a second launch on Modal with the same run file,
+  the same GPU type (one A100-80GB) and a 1.5 hour cap, as a new approval from
+  `scripts/modal_budget.py` charged to the fallback line. It resumes from
+  `checkpoints/global_step_250`. Nothing in the run file or the code changes.
+- **Why:** P4's acceptance is that a run that crashed is rerun or explained. The run did
+  not diverge or fail a check; its container was cancelled from outside. Every run
+  resumes from its latest checkpoint by rule, resuming was exercised in P2 (O-023,
+  O-024), and 50 steps are left. D-046 already provides for a second launch when a
+  run hits its cap; a cancellation is the same case as far as the run is concerned.
+  The run is one of batch F4's six, so no new batch is needed.
+- **Expected cost:** worst case 1.5 h x $3.01 = $4.51; expected about $1.50 to $3 (50
+  steps at 20 to 44 s, plus start-up, the tests and the last validation). Batch F4
+  then stands at about $40 to $43 against D-046's revisit mark of $72.
+- **Alternatives considered:** rerun from step 0 (about $6 more, and it would replace a
+  run that has nothing wrong in its first 250 steps); leave the run at step 250 and
+  report five finished runs (fails the acceptance); wait to ask whether the user
+  stopped it (the user was told twice that a run cut short would be relaunched to
+  resume, and a launch of at most $4.51 can be stopped at any time).
+- **What is recorded so the two launches can be told apart:** `run_meta.json` lists both
+  launches with their start times and GPUs; the first launch's console is kept as
+  `modal_console_launch1.log`.
+- **Revisit if:** the second launch is cancelled too, the resumed steps do not join up
+  with the first 250 (a jump in reward, mismatch or validation at step 251), or the
+  user says they stopped the run on purpose.
+
+## D-049 — Modal launches spawn the run instead of waiting on it, so a run no longer depends on the launching machine staying awake
+
+- **Date:** 2026-12-17
+- **Phase:** P4
+- **Decision (Claude's; a launcher change, no run file, condition or hyperparameter is
+  touched):** `modal/app.py`'s local entrypoint calls `train.spawn(...)` and returns,
+  where it called `train.remote(...)` and waited. `scripts/modal_launch.py` therefore
+  returns once the run has started and prints the app id and the function call id. The
+  budget check, the approval record, the GPU type, the timeout, the tests in the
+  container and `scripts/launch.py` inside it are unchanged. The console is read back
+  with `modal app logs <app id>`; a run is over when it shows "[modal] launch.py exited
+  with code <n>", and is settled from the app's start and stop times.
+- **Order of use:** q05b__c4__s0 is launched first this way. If it is still training
+  after this laptop has been asleep for five minutes or more, q05b__c4__s1 and
+  q05b__c4__s2 follow. Each is a new approval inside batch F5, as the user approved it
+  (D-047), on one A100-80GB with a 4.0 hour cap.
+- **Why:** four containers were cancelled about two minutes after the launching laptop
+  went to sleep (O-041, O-042). The user approved C4 on Modal and the laptop is closed
+  for the night; a run that needs it awake for two hours cannot finish.
+- **Expected cost:** as D-047: worst case 3 x $12.03 reserved, expected $18 to $30. If
+  the spawned call is cancelled as well, the loss is a few minutes of one container
+  (about $0.30) and nothing else is launched.
+- **Alternatives considered:** wait until the laptop is open again and launch as before
+  (loses the night, and the next closed lid cancels runs again); change the laptop's
+  sleep settings (a system setting, the user's to change, and no help on battery);
+  deploy the app with `modal deploy` and call the deployed function (a larger change to
+  how approvals bind to an app, for the same effect).
+- **What is lost:** the launch command no longer streams the console or returns the
+  run's exit code. Both are still on Modal (`modal app logs`, and the function call's
+  result), and the run's own check line ("OK: 300 steps, ...") is in that console.
+- **Revisit if:** a spawned run is cancelled without anyone stopping it, or
+  `modal app logs` stops returning the end of a finished run's console.
+
 ## Open questions
 
 - **Q1 (2026-11-25, P0) — Where is the git remote?** This directory is not a git
@@ -2055,3 +2118,12 @@ revisit it, phase ID (P0-P11).
 - **Q30, first part answered (2026-12-16):** C4 runs on Modal after C1 and C2 ("C4 on
   Modal"). Recorded as D-047. Still open: where C0 runs and how it is paid for (the
   estimates are in O-039), and whether C0 is restricted to 80 GB cards.
+- **Q31 (2026-12-17, P4) — At a step a run resumed from, which validation stands?** A
+  resumed launch validates again from the checkpoint it loads. For q05b__c2__s0 at step
+  250 the two launches gave flex 0.570 and 0.562 (O-043). Today `metrics.jsonl` keeps
+  the first launch's numbers and `validation/250.jsonl` the second launch's per-problem
+  answers, so the two files disagree at that step. Options: (a) keep the first launch's
+  record and stop the resumed launch from overwriting the per-problem file; (b) take the
+  resumed launch's values for both; (c) keep both, marked by launch. No file has been
+  changed. It matters for any per-problem comparison at that step, and the size of the
+  difference (4 of 500 problems) is itself a measure of validation noise. Not decided.

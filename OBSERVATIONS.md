@@ -1206,3 +1206,317 @@ ends belong here too.
 - **Possible explanation:** not applicable.
 - **Follow-up:** the three runs start when the six C1 and C2 runs have finished. Their
   results go in a later observation (D-044).
+
+## O-041 — q05b__c2__s0 was cancelled on Modal at step 252 of 300, 3.0 hours into a 4.0 hour launch; the step-250 checkpoint is intact
+
+- **Date:** 2026-12-17
+- **Run id(s):** q05b__c2__s0 (fallback batch F4, approval 2a418c63aa14, Modal app
+  ap-5kIeT5BPDycO7hRnvyTT8M)
+- **What was seen:**
+  - Launched 04:02:18 UTC, training from 04:03:43 on an NVIDIA A100-SXM4-80GB host. At
+    07:03:24 UTC the container logged "Received a cancellation signal while processing
+    input" and "Runner terminated."; the local client then failed with "RemoteError:
+    Function call was cancelled by user or a failure" (exit code 1). That is 3 h 01 min
+    after launch; the launch's cap was 4.0 hours, so this is not the time cap.
+  - Nothing in this session stopped the app: the last Modal command before it was a
+    fetch of another run at 06:15 UTC. Whether it was stopped from the Modal dashboard
+    or by Modal itself cannot be told from the console.
+  - State left on the Volume: `metrics.jsonl` runs to step 252, validations 0 to 250
+    are saved, checkpoints 100, 200, 225 and 250 are there, and
+    `latest_checkpointed_iteration.txt` reads 250 (checkpoint saved 07:02:01 UTC).
+    Validation accuracy (flex) at step 250: 0.570.
+  - It was the slowest of the six runs throughout: 39.2, 38.7, 40.7, 40.2 and 43.8 s per
+    step over steps 1-50, 51-100, 101-150, 151-200 and 201-250 (mean 40.5), against
+    19.5 to 23.4 s for the other five. Its responses were also the longest: mean
+    response length 306 tokens (333 over the last 50 steps), against 203 to 285 for the
+    other five. Another run on the same host type, q05b__c1__s0, ran at 20.4 s per step.
+  - Cost: settled at 3.03 hours, $9.11. Console:
+    `results/raw/q05b__c2__s0/modal_console_launch1.log`.
+- **Possible explanation:** not known. The host type alone does not explain the speed
+  (q05b__c1__s0 and q05b__c2__s1 were on A100-SXM4 hosts too, at 20.4 and 23.0 s per
+  step), and longer responses explain only part of it (O-039's fit for C0 was about
+  0.5 s per token of mean length; here 306 against 285 tokens goes with 40.5 against
+  23.0 s). A degraded host that Modal then withdrew would fit both the slowness and the
+  cancellation, but nothing in the console confirms it.
+- **Follow-up:** relaunch to resume from step 250 (D-048). The resumed launch re-executes
+  steps 251 and 252; `runlog.read_metrics` keeps the later record of each step. Its host
+  and speed go in the batch observation.
+
+## O-042 — The three C4 launches were cancelled five minutes in; the cancellations follow this laptop going to sleep, and so did q05b__c2__s0's (corrects O-041)
+
+- **Date:** 2026-12-17
+- **Run id(s):** q05b__c4__s0, q05b__c4__s1, q05b__c4__s2 (batch F5, approvals f8f99bf75a17,
+  ada32d891950, 4643fc30128b; Modal apps ap-umlT6ffDrGppQ13lvswp7U,
+  ap-Pf9ODr26oN2Z4q5GUyYyWs, ap-BCDlhK89FDSkp03QWEqwEW); q05b__c2__s0, first launch
+- **What was seen:**
+  - The three C4 runs were launched at 07:53:52, 07:54:07 and 07:54:22 UTC, once
+    q05b__c2__s0 had finished (D-047). Each passed its tests in the container (222
+    passed, 1 skipped), all on A100-SXM4-80GB hosts. At 07:59:19, 07:59:21 and 07:59:22
+    UTC all three logged "Received a cancellation signal while processing input" and
+    the local clients failed with "RemoteError: Function call was cancelled by user or a
+    failure". q05b__c4__s1 had logged steps 1 and 2; the other two had not finished
+    step 1. No checkpoints. Settled at 0.10 hours each, $0.90 together. Consoles:
+    `results/raw/q05b__c4__s{0,1,2}/modal_console_launch1.log`.
+  - `pmset -g log` on the laptop that launched them: the lid was closed at 06:59:02 UTC
+    ("Clamshell Sleep"), with short wakes until 07:01:18 UTC. q05b__c2__s0 was
+    cancelled at 07:03:24 UTC, 2 min 6 s later. The laptop was then awake in the
+    background on mains power from 07:26:29 to 07:55:17 UTC, which is when the resumed
+    q05b__c2__s0 launch ran to its end (07:27 to 07:51) and the C4 runs were launched;
+    it went back to sleep at 07:57:12 UTC, and the three C4 runs were cancelled 2 min 7
+    to 10 s after that. The laptop has been asleep since, with wakes of a few seconds
+    every 5 to 17 minutes.
+  - The five C1 and C2 runs that finished in one launch did so by 06:15 UTC, before the
+    lid was closed. `caffeinate -i`, which every launch ran under, prevents sleep from
+    idleness but not from closing the lid.
+- **Possible explanation:** `modal/app.py` started the container with `train.remote(...)`,
+  a call that the local client waits on. Four containers in two events were cancelled
+  just over two minutes after that client fell silent, and none while it was awake, so
+  Modal appears to cancel a waited-on call when its client stops responding, also
+  under `modal run --detach`. This is inferred from the timing; Modal's own message
+  does not name a cause. It replaces O-041's guess of a failing host, for which there
+  was no evidence. What O-041 recorded about that host's speed stands and is still
+  unexplained: the same run did 26 to 27 s per step on the PCIe host after resuming,
+  with responses of the same length, against 42 s before.
+- **Follow-up:** start the container with a spawned call that no client waits on, and
+  try it on q05b__c4__s0 before launching the other two (D-049). The second launches
+  start from step 0 (there is no checkpoint); `run_meta.json` will list both launches,
+  and q05b__c4__s1's two logged steps are superseded by the new ones.
+
+## O-043 — Grid, first batch: the six C1 and C2 runs finished 300 steps; numbers recorded, no conclusions drawn
+
+- **Date:** 2026-12-17
+- **Run id(s):** q05b__c1__s0, q05b__c1__s1, q05b__c1__s2, q05b__c2__s0, q05b__c2__s1,
+  q05b__c2__s2 (fallback batch F4, D-046)
+- **Figure:** `results/figures/quicklook_2026-12-17.png` (validation accuracy and k3 KL
+  against step; mean and lowest-to-highest band over the three seeds of each condition),
+  from `results/summary.parquet`. All numbers below are from that file unless a console
+  is named.
+- **Completion:** each run's own check passed ("OK: 300 steps, every required metric
+  logged at every step, 13 validations saved per problem"), exit code 0. No non-finite
+  log ratio in any run. q05b__c2__s0 took two launches (O-041, O-042, D-048); the other
+  five took one.
+- **Validation accuracy (flex extractor, greedy, 500 test problems), by step:**
+
+  | step | c1 s0 | c1 s1 | c1 s2 | c2 s0 | c2 s1 | c2 s2 | C1 mean | C2 mean |
+  |---|---|---|---|---|---|---|---|---|
+  | 0 | 0.460 | 0.470 | 0.482 | 0.474 | 0.474 | 0.470 | 0.471 | 0.473 |
+  | 25 | 0.474 | 0.470 | 0.466 | 0.482 | 0.460 | 0.482 | 0.470 | 0.475 |
+  | 50 | 0.484 | 0.490 | 0.466 | 0.478 | 0.504 | 0.508 | 0.480 | 0.497 |
+  | 75 | 0.514 | 0.480 | 0.498 | 0.502 | 0.508 | 0.530 | 0.497 | 0.513 |
+  | 100 | 0.518 | 0.512 | 0.490 | 0.536 | 0.470 | 0.534 | 0.507 | 0.513 |
+  | 125 | 0.546 | 0.538 | 0.498 | 0.524 | 0.520 | 0.554 | 0.527 | 0.533 |
+  | 150 | 0.532 | 0.564 | 0.520 | 0.534 | 0.556 | 0.560 | 0.539 | 0.550 |
+  | 175 | 0.550 | 0.556 | 0.534 | 0.552 | 0.556 | 0.550 | 0.547 | 0.553 |
+  | 200 | 0.522 | 0.556 | 0.516 | 0.550 | 0.548 | 0.556 | 0.531 | 0.551 |
+  | 225 | 0.550 | 0.554 | 0.534 | 0.568 | 0.540 | 0.552 | 0.546 | 0.553 |
+  | 250 | 0.540 | 0.564 | 0.534 | 0.570 | 0.538 | 0.544 | 0.546 | 0.551 |
+  | 275 | 0.538 | 0.562 | 0.536 | 0.556 | 0.550 | 0.550 | 0.545 | 0.552 |
+  | 300 | 0.578 | 0.564 | 0.568 | 0.564 | 0.570 | 0.558 | 0.570 | 0.564 |
+
+  Strict accuracy is 0.002 to 0.006 at step 0; at step 25 it is 0.424 to 0.448 in C1
+  and 0.470 to 0.472 in C2. From step 50 on, strict and flex are within 0.010 of each
+  other at every validation but one (q05b__c2__s1 at step 100: strict 0.508, flex
+  0.470).
+- **Mismatch (training steps 1 to 300):**
+  - k3 KL, mean over steps: C1 7.1e-4, 6.7e-4, 7.5e-4 (seeds 0, 1, 2); C2 1.17e-5,
+    1.15e-5, 1.24e-5. Per-step range: C1 4.8e-4 to 1.65e-3; C2 7.2e-6 to 2.0e-5. Neither
+    drifts: steps 1-25 against steps 276-300 are 6.4e-4 to 6.5e-4 against 6.2e-4 to
+    8.5e-4 in C1, and 1.07e-5 against 1.10e-5 to 1.26e-5 in C2.
+  - Mean |log ratio| per token: C1 0.0090 to 0.0096; C2 0.0011 to 0.0012.
+  - Largest importance ratio in a run: C1 17.1, 25.1, 11.3; C2 1.71, 1.59, 1.43. Mean
+    p99 ratio: C1 1.11 to 1.12; C2 1.014 to 1.015.
+  - Fraction of tokens with |log ratio| > 0.1: C1 2.6% to 2.8%; C2 0.009% to 0.011%.
+- **Training reward and entropy:**
+  - Reward, mean of steps 276-300: C1 0.724, 0.710, 0.713; C2 0.724, 0.722, 0.730.
+  - Early steps differ between the conditions in all three seeds. Reward at step 10:
+    C1 0.04, 0.07, 0.06; C2 0.20, 0.22, 0.22. At step 25: C1 0.26, 0.25, 0.27; C2 0.45,
+    0.44, 0.53. Mean over steps 1-25: C1 0.127 to 0.140; C2 0.238 to 0.267. By step 100
+    both are at 0.63 to 0.69.
+  - Entropy rises and then falls in both, earlier in C2: at step 25 C1 is at 0.71 to
+    0.76 and C2 at 0.30 to 0.35; at step 50 C1 0.24 to 0.27, C2 0.11 to 0.14; from
+    step 100 every run stays between 0.06 and 0.16.
+  - Gradient norm, mean (largest): C1 0.70 to 0.77 (1.16 to 1.67); C2 0.64 to 0.83
+    (0.98 to 1.11).
+  - Mean response length: C1 235, 258, 247 tokens; C2 306, 285, 203. Share of responses
+    cut at the length limit: 0.3% in five runs, 1.4% in q05b__c2__s1 (its mean length
+    was 452 at step 100).
+- **Hosts, speed and cost:** Modal assigned A100-SXM4-80GB to c1 s0, c2 s0 (first
+  launch) and c2 s1, and A100 80GB PCIe to c1 s1, c1 s2, c2 s2 and c2 s0's second
+  launch. Seconds per step, mean: 20.4, 23.4, 22.8 (C1 seeds 0-2); 38.1, 23.0, 19.5 (C2;
+  seed 0 was at 40.5 on its first host and 26 to 27 on its second). Container hours and
+  cost: c1 s0 1.82 h $5.47; c1 s1 2.08 h $6.25; c1 s2 2.03 h $6.10; c2 s0 3.03 + 0.45 h,
+  $10.46; c2 s1 2.05 h $6.16; c2 s2 1.75 h $5.26. Batch F4: 13.21 hours, $39.70
+  (`scripts/status.py` counts 13.04 A100-hours from launch start to last metric).
+- **Things that were not expected:**
+  1. *The same checkpoint validated twice gives two numbers.* q05b__c2__s0 was validated
+     at step 250 by its first launch (A100-SXM4: flex 0.570, strict 0.572) and again
+     from the saved step-250 checkpoint by its second (A100 PCIe: flex 0.562, strict
+     0.564; `results/raw/q05b__c2__s0/modal_console.log`). `metrics.jsonl`, and so the
+     summary and the figure, hold the first value; `validation/250.jsonl` was
+     overwritten and holds the second launch's answers. Q31.
+  2. *Step-0 validation is not one number either.* The untrained model, decoded
+     greedily, scores 0.460, 0.470 and 0.482 in the three C1 runs and 0.474, 0.474 and
+     0.470 in the C2 runs. Two of the C1 values are from the same host type.
+  3. *C2's reward rises sooner than C1's* (above). The same was seen in the smoke runs
+     (O-030; in the summary, step 20 reward is 0.47 and 0.59 in the two C2 smoke runs
+     against 0.22 to 0.29 in the three C1 runs).
+  4. *Strict accuracy above flex.* The flex extractor is not a superset of the strict
+     one: strict is the higher of the two in 19 of the 78 validations (flex in 23),
+     mostly by one problem, but by 19 problems in q05b__c2__s1 at step 100 (0.508
+     against 0.470).
+  5. *q05b__c2__s1 had stretches of long responses.* In 28 steps between 13 and 106 more
+     than 2% of its responses were cut at the length limit (no other run has more than
+     3 such steps, all before step 26): up to 28% at step 69 (mean length 551 tokens)
+     and 21% at step 98 (506 tokens). Training reward stayed at 0.57 to 0.71 through
+     steps 94 to 104. Its step-100 validation, taken inside the second stretch, is its
+     lowest after step 25 and the one with the large strict-flex gap. By step 108 the
+     cut share was back to 0.2%.
+  6. *Errors printed during shutdown.* After step 300 and the last validation, five of
+     the six finished launches printed "RuntimeError: DataLoader worker (pid ...) is
+     killed by signal: Killed." and all six a wandb "BrokenPipeError" from an exit
+     hook. The run's check line and exit code 0 come after them.
+  7. *The resumed run joins up.* q05b__c2__s0 at steps 249 to 253: reward 0.79, 0.73,
+     0.73, 0.76, 0.69; k3 1.14e-5, 1.07e-5, 1.21e-5, 1.25e-5, 1.22e-5; entropy 0.071 to
+     0.076. No jump at step 251 (D-048's revisit condition).
+- **Possible explanation:**
+  - For 1 and 2: greedy decoding in 16-bit precision is not bit-reproducible across
+    hosts or batch layouts, and a near-tie early in an answer changes the answer.
+    Taken at face value, one validation point carries about 0.01 of noise that has
+    nothing to do with training; the differences between C1 and C2 in the table are of
+    that size or smaller at most steps. Not tested.
+  - For 3: C2 differs from C1 on the trainer side as well as in mismatch: fp16 forward
+    and backward passes with loss scaling (ShardedGradScaler), against bf16 in C1. This
+    batch cannot tell those apart. C4 has C1's trainer and C0 has neither engine's
+    precision, so they are the runs that can.
+  - For 5: not known; nothing else in that run's metrics moves with it (entropy 0.12
+    to 0.15, gradient norm 0.50 to 0.98, k3 9.4e-6 to 1.4e-5 over steps 84 to 112).
+  - For 6: worker processes being torn down while the container exits; not looked into.
+- **Recorded, not concluded (D-044):** the condition differences above are observations
+  from three seeds and one quick look. The pre-registered analysis has not been run.
+- **Follow-up:** Q31 (which validation value stands at a resumed step). The three C4
+  runs were relaunched at 11:49:42, 11:54:55 and 11:55:08 UTC with the spawning launcher
+  (D-049; approvals 50cbe1cac19b, f9e194f91413, f262f19a5984). q05b__c4__s0 was still
+  training five minutes after its launching client had exited. Their results go in the
+  next batch observation. C0's place is still open (Q30).
+
+## O-044 — Grid, second batch: the three C4 runs finished 300 steps; numbers recorded, no conclusions drawn
+
+- **Date:** 2026-12-17
+- **Run id(s):** q05b__c4__s0, q05b__c4__s1, q05b__c4__s2 (fallback batch F5, D-047);
+  C1 and C2 numbers from O-043 are repeated where they are set beside C4's.
+- **Figure:** `results/figures/quicklook_2026-12-17.png`, from `results/summary.parquet`.
+  The file has the same name as the one O-043 points to (one file per date) and replaces
+  it: it now draws nine finished runs. The C1 and C2 lines are drawn from the same rows
+  as before.
+- **Completion:** each run's own check passed ("OK: 300 steps, every required metric
+  logged at every step, 13 validations saved per problem"), exit code 0, no non-finite
+  log ratio. Each run took two launches: the first was cancelled five minutes in (O-042)
+  and the second started again from step 0, there being no checkpoint, and ran to the
+  end with no client attached (D-049). Nine of the grid's twelve runs are now done; the
+  three C0 runs have not started (Q30).
+- **Validation accuracy (flex extractor, greedy, 500 test problems), by step:**
+
+  | step | c4 s0 | c4 s1 | c4 s2 | C4 mean | C1 mean | C2 mean |
+  |---|---|---|---|---|---|---|
+  | 0 | 0.474 | 0.484 | 0.474 | 0.477 | 0.471 | 0.473 |
+  | 25 | 0.466 | 0.448 | 0.470 | 0.461 | 0.470 | 0.475 |
+  | 50 | 0.488 | 0.502 | 0.468 | 0.486 | 0.480 | 0.497 |
+  | 75 | 0.510 | 0.488 | 0.488 | 0.495 | 0.497 | 0.513 |
+  | 100 | 0.522 | 0.522 | 0.504 | 0.516 | 0.507 | 0.513 |
+  | 125 | 0.534 | 0.562 | 0.534 | 0.543 | 0.527 | 0.533 |
+  | 150 | 0.546 | 0.538 | 0.558 | 0.547 | 0.539 | 0.550 |
+  | 175 | 0.558 | 0.500 | 0.554 | 0.537 | 0.547 | 0.553 |
+  | 200 | 0.532 | 0.552 | 0.564 | 0.549 | 0.531 | 0.551 |
+  | 225 | 0.560 | 0.560 | 0.552 | 0.557 | 0.546 | 0.553 |
+  | 250 | 0.540 | 0.566 | 0.596 | 0.567 | 0.546 | 0.551 |
+  | 275 | 0.568 | 0.552 | 0.578 | 0.566 | 0.545 | 0.552 |
+  | 300 | 0.572 | 0.562 | 0.584 | 0.573 | 0.570 | 0.564 |
+
+  Step 300 by seed: C4 0.572, 0.562, 0.584; C1 0.578, 0.564, 0.568; C2 0.564, 0.570,
+  0.558. The three conditions' ranges overlap. Strict accuracy at step 25 is 0.438,
+  0.404, 0.456 (C1 0.424 to 0.448); from step 50 on strict and flex are within 0.008 of
+  each other in all three runs.
+- **Mismatch (training steps 1 to 300):** C4 measures as C1 does, as it should: its
+  engines and precisions are C1's.
+  - k3 KL, mean over steps: 7.2e-4, 7.5e-4, 6.6e-4 (C1 7.1e-4, 6.7e-4, 7.5e-4). Per-step
+    range 5.1e-4 to 1.1e-3. Steps 1-25 against steps 276-300: 6.5e-4 to 6.7e-4 against
+    6.7e-4 to 8.8e-4.
+  - Mean |log ratio| per token 0.0093 to 0.0099 (C1 0.0090 to 0.0096). Fraction of
+    tokens with |log ratio| > 0.1: 2.7% to 2.9% (C1 2.6% to 2.8%). Mean p99 importance
+    ratio 1.11 to 1.12 (C1 the same).
+  - Largest importance ratio in a run, before the cap: 10.1, 7.3, 12.3 (C1 17.1, 25.1,
+    11.3).
+- **What the correction did (C4 only, `rollout_corr/rollout_is_*`):** the weight is
+  min(ratio, 2) per token (D-035).
+  - Share of tokens whose ratio was above the cap: 5.0e-5, 5.0e-5, 3.5e-5 on average
+    (about 1 token in 20,000 to 29,000); the largest share in any step is 2.1e-4.
+  - Share of tokens with a ratio below 0.5 (not changed by the cap, only counted):
+    1.2e-4, 1.2e-4, 8.2e-5. The smallest weight in a run: 0.003, 0.021, 0.015.
+  - The weights over a batch: mean 1.000 (0.9996 to 1.0000 over the steps), standard
+    deviation 0.036 to 0.038, effective sample size 0.9985 to 0.9987 of the batch.
+  - Per sequence (the mean of a response's token weights): 0.988 and 1.015 on average
+    for the lowest and the highest sequence of a step; the extremes over a run are 0.82
+    and 1.18. No sequence's mean ratio, before the cap, was outside 0.5 to 2.
+  - Definitions read from verl 0.9.1, `verl/trainer/ppo/rollout_corr_helper.py`
+    (`compute_is_metrics`): the two shares are counted on the ratios before the cap;
+    mean, standard deviation, smallest weight and effective sample size are of the
+    weights as applied.
+- **Training reward and entropy:**
+  - Reward, mean of steps 276-300: 0.721, 0.712, 0.720 (C1 0.724, 0.710, 0.713; C2
+    0.724, 0.722, 0.730).
+  - Early steps follow C1, not C2. Reward at step 10: 0.04, 0.04, 0.05 (C1 0.04 to
+    0.07; C2 0.20 to 0.22). At step 25: 0.26, 0.24, 0.30 (C1 0.25 to 0.27; C2 0.44 to
+    0.53). Mean over steps 1-25: 0.116 to 0.150 (C1 0.127 to 0.140; C2 0.238 to 0.267).
+    Mean over steps 76-100: 0.629 to 0.633 (C1 0.609 to 0.631; C2 0.633 to 0.660).
+  - Entropy at step 25: 0.78, 0.79, 0.73 (C1 0.71 to 0.76); at step 50: 0.28, 0.27,
+    0.27 (C1 0.24 to 0.27). From step 100 it is between 0.07 and 0.16 in seeds 1 and 2;
+    seed 0 has one rise, to 0.15 to 0.22 at steps 116 to 119 (reward 0.61 to 0.67 at
+    those steps, response length unchanged), and is otherwise in the same range.
+  - Gradient norm, mean (largest): 0.76 (1.09), 0.78 (1.15), 0.72 (1.01).
+  - Mean response length 234, 237, 236 tokens. Share of responses cut at the length
+    limit 0.3% to 0.4%; no stretch of long responses (at most two steps above 2%, all
+    before step 27).
+- **Hosts, speed and cost:** second launches ran on A100-SXM4-80GB (seeds 0 and 1) and
+  A100 80GB PCIe (seed 2). Seconds per step, mean: 25.9, 25.8, 22.4 (C1: 20.4 on SXM4,
+  23.4 and 22.8 on PCIe). Container hours and cost of the second launches: s0 2.32 h
+  $6.98; s1 2.30 h $6.92; s2 2.00 h $6.01. With the cancelled first launches (0.10 h,
+  $0.30 each): batch F5 6.92 hours, $20.81. Fallback line after settling: $79.23
+  committed of $150 (`scripts/modal_budget.py --status`). `scripts/status.py` counts
+  19.73 A100-hours for the nine finished runs.
+- **Things that were not expected:**
+  1. *The same seed does not give the same run.* q05b__c4__s1 was started twice from
+     step 0 with the same config and seed, both times on an A100-SXM4-80GB host. The
+     first launch's four steps and the second's first four are both in
+     `results/raw/q05b__c4__s1/metrics.jsonl`: reward 0.035, 0.035, 0.033, 0.051
+     against 0.035, 0.037, 0.035, 0.033; entropy at step 1 0.624 against 0.539; mean
+     response length at step 1 330.1 against 324.5. The summary keeps the second
+     launch's records (the later record of a step replaces the earlier).
+  2. *Step-0 validation moved by six problems between launches, twice.* The untrained
+     model scored 0.472 in q05b__c4__s1's first launch and 0.484 in its second (same
+     host type), and 0.462 then 0.474 in q05b__c4__s2 (SXM4, then PCIe). Over all step-0
+     validations of the grid so far (nine finished runs and these two cancelled
+     launches) the range is 0.460 to 0.484. This adds to items 1 and 2 of O-043 and to
+     Q31.
+  3. *q05b__c4__s1 dips at step 175* (0.500, between 0.538 at step 150 and 0.552 at
+     step 200; strict 0.502). Training reward (0.57 to 0.76 over steps 168 to 182),
+     entropy, response length and the share of cut responses show nothing at those
+     steps. It is 19 problems below the step before; validations of the same weights
+     have differed by 4 to 6 problems between two launches of a run and by up to 12
+     across runs (item 2).
+  4. *q05b__c4__s2 peaks at step 250* (0.596, the highest validation in the grid so
+     far) and is at 0.584 at step 300.
+  5. The same shutdown tracebacks as in O-043 item 6 (three per run), after step 300
+     and before the run check.
+- **Possible explanation:** none offered for items 1 and 2 beyond the obvious
+  candidates, not tested: the rollout engine's sampling is not fixed by the seed across
+  launches, and greedy decoding in bf16 can break near-ties differently from one launch
+  to the next. That the cap touched about 1 token in 20,000 means C4's update differs
+  from C1's mainly through the weights below the cap (standard deviation 0.037), which
+  is small beside the difference between two launches of the same seed in item 1.
+- **Recorded, not concluded (D-044):** C4's step-300 mean is 0.573 against C1's 0.570
+  and C2's 0.564, each over three seeds, with validation noise of the size in item 2.
+  The pre-registered analysis, not this entry, decides what these numbers mean.
+- **Follow-up:** C0 (three runs) is the last of the grid; where it runs is open (Q30).
+  Q31 (which validation stands at a resumed step) is open. A measurement of validation
+  repeatability (the same checkpoint validated several times on one host) has not been
+  planned; it would need a decision.
