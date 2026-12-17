@@ -1033,3 +1033,86 @@ ends belong here too.
 - **Follow-up:** this is the study's question and the grid (three seeds, 300 steps)
   answers it. The comparison that separates mismatch from gradient precision is not in
   the current condition list: fp32 C0 differs from C1 in both.
+
+## O-035 — Colab refused an A100 for the D-041 smoke runs; they moved to Modal by the user's decision
+
+- **Date:** 2026-12-16
+- **Run id(s):** p3_smoke_c1full_qwen05b_gsm8k_s0, p3_smoke_c2full_qwen05b_gsm8k_s0,
+  p3_smoke_c4full_qwen05b_gsm8k_s0 (fallback batch F2)
+- **What was seen:** `colab new --gpu A100` was refused with `Service Unavailable`
+  (23:30:58 to 23:34:11 UTC). A second request was under way when it was cancelled at
+  23:37 UTC; no session was assigned and the balance is unchanged at 670.72 compute
+  units. Log: one line, kept in the session's scratch files only.
+- **What was decided:** while the first request was out the user wrote "if colab
+  doesn't workout feel free to use modal", and a few minutes later "just use modal now,
+  don't wait for colab". Condition (a) of D-020 (24 hours without an A100, or the quota
+  exhausted) was not met: one refusal in about seven minutes. The user waived it for
+  this batch (D-042). Reason recorded for each of the three runs: the user's waiver,
+  `user_waived_24h_rule`.
+- **Possible explanation:** Colab's A100 supply; every A100 request in this project has
+  been refused at least once before an assignment (O-006, O-012, O-014, O-019, O-033).
+- **Follow-up:** the runs' results go in the next observation. O-019's follow-up still
+  stands: if the grid is to run on Colab, A100 refusals need a standing answer, not a
+  waiver per batch.
+
+## O-036 — Smoke tests of C1, C2 and C4 at the config of D-041 (Modal, A100-80GB): all pass; mismatch as before, memory back to 14.4 GiB
+
+- **Date:** 2026-12-16
+- **Run id(s):** p3_smoke_c1full_qwen05b_gsm8k_s0 (C1, config hash 9a2d09bf..., NVIDIA
+  A100 80GB PCIe), p3_smoke_c2full_qwen05b_gsm8k_s0 (C2, 7de6a1d8..., NVIDIA
+  A100-SXM4-80GB), p3_smoke_c4full_qwen05b_gsm8k_s0 (C4, 2a8eb9d0..., NVIDIA A100 80GB
+  PCIe). Modal fallback batch F2 (D-042, O-035), seed 0, 20 steps, code 6841924 plus the
+  uncommitted changes of D-041. Files: `results/raw/<run id>/` (with
+  `modal_console.log`), plots `results/smoke/<run id>_mismatch_curve.png`.
+- **What was seen:**
+  - All three exited 0 with `OK: 20 steps, every required metric logged at every step,
+    2 validations saved per problem`. The 215 tests passed in each container first. No
+    non-finite log ratios.
+  - Mismatch, mean over the 20 steps (earlier A100 runs of the same condition in
+    brackets):
+
+    | run | mean abs log ratio | k3 KL | share > 0.1 | max importance ratio |
+    |---|---|---|---|---|
+    | C1 | 0.01448 (0.0148, 0.0149) | 6.14e-4 | 0.0353 | 2.62 |
+    | C2 | 0.001946 (0.00194, 0.00191) | 1.10e-5 | 4.8e-6 | 1.15 |
+    | C4 | 0.01506 (L4: 0.0148) | 6.37e-4 | 0.0367 | 2.60 |
+
+    With C0's 2.68e-6 (O-033, hash unchanged by D-041) the order C0 < C2 < C1 holds at
+    the current config of every condition.
+  - C4's importance weights were applied: per-token weight mean 1.000, standard
+    deviation 0.036, largest 2.0 (the cap, reached in at least one step), effective
+    sample size 0.9987 of the batch.
+  - Peak memory 14.36 GiB allocated in each run, the value of the old sizes (O-030),
+    against 11.1 GiB at half sizes.
+  - Seconds per step: C1 26.8 (sampling 9.6, scoring 4.4, update 11.5), C2 30.3, C4
+    26.5. The half-size runs took 54.6 (C1) and 52.6 (C2) and the old-size runs 39.1
+    and 36.7, but those were on a Colab A100-SXM4-40GB; these hosts are different
+    machines, so only the direction is comparable. Sampling alone, which the
+    micro-batch size does not touch, was 9.6 s here against 15 s there.
+  - Reward at step 20: C1 0.254, C4 0.264, C2 0.467; strict validation accuracy at step
+    20: 0.312, 0.350, 0.446. In line with O-034 (bf16 about 0.25, fp16 about 0.5); same
+    seed, so not independent evidence.
+- **Cost:** containers ran 14.3, 16.0 and 13.4 minutes; settled at $0.72, $0.81 and
+  $0.69, $2.22 in all. Fallback line: $15.29 committed, $134.71 left of $150.
+- **Possible explanation:** nothing unexpected; the restored sizes are the ones P1 and
+  P2 ran with.
+- **Follow-up:** every runnable condition (C0, C1, C2, C4) now has a passing 20-step
+  smoke test at its current config hash. C3 is not run in this phase (D-034). The speed
+  of C1 to C4 at the restored sizes on the Colab A100 was not re-measured; the 39 and
+  37 s per step of O-030 are the last numbers for that host.
+
+## O-037 — A C0 smoke run goes to Modal to measure its cost there, by the user's decision
+
+- **Date:** 2026-12-16
+- **Run id(s):** p3_smoke_c0modal_qwen05b_gsm8k_s0 (fallback batch F3)
+- **What was seen:** nothing new on Colab; no A100 was requested for this run. The
+  last request, earlier the same day, was refused (O-035). The grid's cost is the open
+  part of Q29: C0 is about 54 of the grid's 84 A100-hours, and its only measurement
+  (212 s per step, 34 GiB of a 40 GB card, O-033) is from a Colab A100-40GB.
+- **What was decided:** asked "Run a 20-step C0 smoke test on Modal (about $4) to
+  measure its real cost there?", the user answered "Yes, measure C0". The run is meant
+  for Modal's hardware, so condition (a) of D-020 (24 hours without a Colab A100, or the
+  quota exhausted) does not apply in the usual sense and was not met; the user's answer
+  is recorded as a waiver for this batch (D-043). Reason recorded for the run:
+  `user_waived_24h_rule`.
+- **Follow-up:** the run's results go in the next observation.

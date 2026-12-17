@@ -1,3 +1,9 @@
+# DO NOT RELAUNCH. This run was made on 2026-12-08 (UTC) with the micro-batch sizes that
+# D-039 had halved for every condition. D-041 (2026-12-16) restored the old sizes for C1 to
+# C4, so this file now resolves to the same config as p3_smoke_c1full_qwen05b_gsm8k_s0, not
+# to the one the run used. Its results stay in results/summary.parquet under the hash it
+# ran with.
+#
 # P3 smoke test: 20 steps of C1 (vLLM bf16, trainer bf16) with the micro-batch sizes halved by
 # DECISIONS.md D-039 (2048 update / 4096 scoring). Run on the same A100 as
 # p3_smoke_c0fp32_qwen05b_gsm8k_s0 for the mismatch ordering check C0 < C2 < C1 under the

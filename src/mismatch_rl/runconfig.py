@@ -57,6 +57,9 @@ ROLLOUT_ENGINES = ("vllm", "hf")
 ATTENTION = "+actor_rollout_ref.model.override_config.attn_implementation"
 REMOVE_PADDING = "actor_rollout_ref.model.use_remove_padding"
 ATTENTION_KERNELS = ("flash_attention_2", "sdpa")
+# Tokens per micro-batch in the trainer's update and in its scoring pass (D-041).
+UPDATE_TOKENS = "actor_rollout_ref.actor.ppo_max_token_len_per_gpu"
+SCORING_TOKENS = "actor_rollout_ref.rollout.log_prob_max_token_len_per_gpu"
 # Names verl accepts for each precision, mapped to one spelling.
 DTYPE_NAMES = {"bf16": "bf16", "bfloat16": "bf16", "fp16": "fp16", "float16": "fp16", "fp32": "fp32", "float32": "fp32"}
 
@@ -142,6 +145,11 @@ def condition_problems(condition: dict) -> list[str]:
         problems.append(f"with flash_attention_2, {REMOVE_PADDING} must be true: that is verl's default pairing (D-038)")
     if attention == "sdpa" and packed is not False:
         problems.append(f"with attn_implementation sdpa, {REMOVE_PADDING} must be false: sdpa cannot read packed batches (D-038)")
+    # Micro-batch sizes (D-041): memory and speed settings that C0 needs smaller than the rest.
+    for key in (UPDATE_TOKENS, SCORING_TOKENS):
+        size = verl.get(key)
+        if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
+            problems.append(f"{key} must be a positive whole number of tokens, got {size!r}")
     gpus = condition.get("requires_gpu")
     if gpus is not None and not (isinstance(gpus, list) and gpus and all(isinstance(g, str) and g.strip() for g in gpus)):
         problems.append(f"requires_gpu must be a non-empty list of GPU names, got {gpus!r}")

@@ -1539,6 +1539,136 @@ revisit it, phase ID (P0-P11).
   afford C0 at 18 A100-hours per run (Q29); or a later phase needs to separate mismatch
   from gradient precision (then a further condition, which changes CLAUDE.md's list).
 
+## D-041 — Micro-batch sizes become condition fields: half for C0, the old sizes again for C1 to C4 (changes D-039; answers part of Q29)
+
+- **Date:** 2026-12-16
+- **Phase:** P3
+- **Decision (the user's, 2026-12-16: "Yes, C0 only", to the question "Restore the old
+  micro-batch sizes for C1–C4 and keep half only for C0 (Q29 option b)?"):**
+  `actor_rollout_ref.actor.ppo_max_token_len_per_gpu` and
+  `actor_rollout_ref.rollout.log_prob_max_token_len_per_gpu` move from
+  `configs/models/qwen2.5-0.5b.yaml` into the five condition files. C0 keeps
+  **2048 / 4096**; C1, C2, C3 and C4 go back to **4096 / 8192**, the sizes of the P1 and
+  P2 runs. The condition files now set twelve fields (eight from D-031, two from D-038,
+  these two).
+- **Why:** halving the sizes for every condition (D-039) made C1 and C2 about 40% slower
+  on an A100 (55 and 53 s per step against 39 and 37, O-033) while they used 11 of
+  40 GiB. Only C0 needs the smaller sizes: fp32 logits over padded batches ran out of
+  memory at 4096 / 8192 (O-032) and fit at half (O-033).
+- **What it changes:**
+  - Nothing in what is computed, for the reason given in D-039: verl normalises the
+    policy loss over the whole batch, and the scoring pass treats each sequence on its
+    own. C0 and C1 now cut the same batch into micro-batches of different size; that
+    changes memory, speed and the order of rounding, not the loss.
+  - C0 differs from C1 in seven fields: sampler engine, rollout dtype, trainer
+    precision, attention kernel, batch layout, and the two micro-batch sizes.
+  - Config hashes. C0 is unchanged (191e4819...): its two values moved between files
+    and stayed the same, so the fp32 smoke run of 2026-12-08 (O-033) is a run of the
+    current C0. C1, C2 and C4 return to the hashes they had between D-038 and D-039
+    (9a2d09bf..., 7de6a1d8..., 2a8eb9d0...), which no run has used. The hashes of the
+    half-size runs (C1 f118eae7..., C2 90a26a52...) belong to no current config; their
+    run files (`p3_smoke_c1half`, `p3_smoke_c2half`) are marked "DO NOT RELAUNCH" and
+    their results stay in `results/summary.parquet`.
+  - `scripts/launch.py` now refuses a model file that sets either key, as it does for
+    every condition field; `runconfig` checks that both are positive whole numbers.
+  - `configs/base.yaml` is not touched.
+- **Smoke tests:** C1, C2 and C4 need a 20-step run at the restored config before any
+  full run (CLAUDE.md). Run files `p3_smoke_c1full`, `p3_smoke_c2full`,
+  `p3_smoke_c4full`; results in the observation that follows this entry (O-035).
+- **What it leaves open (the rest of Q29):** the grid still costs more than the Colab
+  balance, because of C0. From the 20-step runs: about 3.3 A100-hours per 300-step run
+  of C1, C2 or C4 and about 18 for C0; for three seeds about 30 + 54 = 84 hours, roughly
+  800 compute units against 671. Whether to buy units or cut C0's seeds or steps, and
+  whether C0 grid runs go on 80 GB cards only (D-040), is not decided.
+- **A cost of putting these sizes in the condition files:** they are token counts that
+  fit the 0.5B model. CLAUDE.md limits C0 to 0.5B, but C1 to C4 at another model size
+  would need other sizes, which one value per condition cannot express.
+- **Alternatives considered:** those listed in Q29: (a) keep D-039 and buy the extra
+  units; (c) one size for all, with verl's chunked entropy to lower C0's peak; (d) fewer
+  seeds or steps for C0.
+- **Revisit if:** a second model size is added (then the sizes need to depend on model
+  and condition together); C0 fails for memory at 2048 / 4096 in a longer run (D-040);
+  or the restored sizes fail for memory on an A100-40GB in C1 to C4 (not expected: 14.4
+  of 40 GiB in O-030).
+
+## D-042 — The three D-041 smoke runs go to Modal now: the user waives D-020's 24-hour condition for batch F2
+
+- **Date:** 2026-12-16
+- **Phase:** P3
+- **Decision (the user's: "just use modal now, don't wait for colab"):** the 20-step
+  smoke runs of C1, C2 and C4 at the config of D-041 (`p3_smoke_c1full`,
+  `p3_smoke_c2full`, `p3_smoke_c4full`, each `_qwen05b_gsm8k_s0`) run on Modal, one
+  A100-80GB each, as fallback batch F2, charged to the $150 fallback line. Colab had
+  refused an A100 once in about seven minutes (O-035), so condition (a) of D-020 was not
+  met. The user waived it for this batch; it is recorded as a waiver, not as a 24-hour
+  failure. CLAUDE.md's rule is unchanged for later batches.
+- **Expected cost** (A100-80GB with 4 cores and 40 GiB: $3.01/h): about 25 minutes per
+  run, about $1.25 each and $3.75 in all; each launch is capped at 1 hour, $3.01 worst
+  case, $9.03 reserved at most. The fallback line had $136.93 left before this batch.
+- **How it is enforced:** as for F1 (D-027). `modal/budget.yaml` lists batch F2 with the
+  reason `user_waived_24h_rule`, this decision and O-035; `scripts/modal_budget.py`
+  approves each launch before `modal/app.py` will start.
+- **Consequences:** these three runs are on an A100-80GB at Modal, not on the Colab
+  A100-SXM4-40GB of the earlier P3 A100 runs. The mismatch has not depended on the GPU
+  so far (L4 and A100 agree, O-030). Seconds per step are a weaker comparison: two
+  A100-80GB hosts differed by a factor of 1.6 in P2 (D-029). Smoke tests may use any
+  GPU (D-019).
+- **Alternatives considered:** keep asking Colab (free in money; the earlier waits for
+  an A100 in this phase were 20 to 40 minutes); a Colab L4 (allowed for smoke tests,
+  refused as often as the A100 on 2026-12-07, and not the grid's hardware).
+- **Revisit if:** the grid needs the same waiver; then the fallback rule itself should
+  change (as D-027 already says).
+
+## D-043 — One C0 smoke run on Modal to price C0 there: the user waives D-020's 24-hour condition for batch F3
+
+- **Date:** 2026-12-16
+- **Phase:** P3
+- **Decision (the user's: "Yes, measure C0"):** `p3_smoke_c0modal_qwen05b_gsm8k_s0`, 20
+  steps of C0 at its current config (hash 191e4819..., unchanged since O-033), runs on
+  Modal on one A100-80GB as fallback batch F3, charged to the $150 fallback line. No
+  Colab A100 was requested for it and condition (a) of D-020 was not met; the user
+  waived it for this batch. CLAUDE.md's rule is unchanged for later batches.
+- **Why:** the user asked why the grid should not run on Modal instead of buying Colab
+  units. C0 is most of the grid's cost, and its speed and memory are known only for a
+  Colab A100-40GB, where it ran within 1 GiB of the card's limit. The same day's Modal
+  runs of C1 were faster per step than the Colab ones (27 against 39 s, different hosts,
+  O-036), so C0's Modal cost cannot be taken from the Colab number.
+- **Expected cost:** the Colab run took 76 minutes; about $3 to $4 at $3.01/h. The
+  launch is capped at 2 hours, $6.02 worst case. The fallback line had $134.71 left.
+- **What it does not decide:** where the grid runs. Running C0's grid runs on Modal
+  would need the fallback cap raised and CLAUDE.md's Modal rule changed, which is the
+  user's decision and a further entry.
+- **Alternatives considered:** estimate from the Colab number (the hosts differ too
+  much, D-029); wait for a Colab A100 (measures the wrong hardware for this question).
+- **Revisit if:** not applicable; one run.
+
+## D-044 — For the grid (P4): no aggregate.py, and "the results doc" is a dated figure plus an OBSERVATIONS.md entry
+
+- **Date:** 2026-12-16
+- **Phase:** P4 (decided before the phase starts)
+- **Decision (the user's, in answer to two points raised about the P4 spec):**
+  1. `scripts/aggregate.py` is not created. `scripts/build_summary.py` stays the only
+     writer of `results/summary.parquet`. Wherever a spec says `aggregate.py` (P4 step 4;
+     `modal_sync.py` in P5), `build_summary.py` is called instead. It rebuilds the file
+     from `results/raw/` and must be idempotent, so that running it after every finished
+     run is safe.
+  2. "The results doc" is not a separate document. Each quicklook figure is saved to
+     `results/figures/quicklook_<YYYY-MM-DD>.png`, and each batch of finished runs gets
+     one OBSERVATIONS.md entry: the runs included, key numbers, the figure's path, and
+     anything surprising. Reward comparisons between conditions are recorded, not
+     reported as conclusions yet.
+- **Why:** one writer for the summary keeps "figures come only from
+  results/summary.parquet" checkable (CLAUDE.md); a second script appending to the same
+  file could disagree with a rebuild. The log files already are the project's record,
+  so a separate results document would duplicate them.
+- **Checked the same day:** two rebuilds of the current `results/raw/` give identical
+  tables (797 rows), equal to the file in the repository.
+- **Alternatives considered:** `aggregate.py` as a thin wrapper around
+  `build_summary.py` (not chosen: a second name for one job).
+- **Revisit if:** rebuilding from all raw logs becomes too slow to run after every run
+  (17 runs take a few seconds now), or raw logs stop being kept on the machine that
+  builds the summary.
+
 ## Open questions
 
 - **Q1 (2026-11-25, P0) — Where is the git remote?** This directory is not a git
@@ -1807,3 +1937,7 @@ revisit it, phase ID (P0-P11).
   (d) run C0 with fewer seeds or fewer steps, which changes the pre-registered design.
   Also to decide with it: whether C0 grid runs are restricted to 80 GB cards (D-040).
   Not decided; D-029's 3.0 A100-hours per run no longer holds for the current config.
+- **Q29, first part answered (2026-12-16):** option (b), the micro-batch sizes as
+  condition fields, half for C0 only. Recorded as D-041. Still open: how to pay for C0
+  (buy compute units, or fewer seeds or steps), and whether C0 grid runs are restricted
+  to 80 GB cards.

@@ -57,6 +57,23 @@ fallback:
       decision: D-027
       observation: O-019
       runs: [p2_recheck_c1_qwen05b_gsm8k_s0, p2_c1_qwen05b_gsm8k_s0]
+    # The user waived the 24-hour condition for this batch too ("just use modal now, don't
+    # wait for colab"), after Colab refused an A100 once. Three 20-step smoke runs at the
+    # config of D-041.
+    - id: F2
+      approved_on: "2026-12-16"
+      reason: user_waived_24h_rule
+      decision: D-042
+      observation: O-035
+      runs: [p3_smoke_c1full_qwen05b_gsm8k_s0, p3_smoke_c2full_qwen05b_gsm8k_s0, p3_smoke_c4full_qwen05b_gsm8k_s0]
+    # One C0 smoke run to measure C0's speed and memory on Modal's A100-80GB ("Yes, measure
+    # C0"). No Colab A100 was requested for it; the user waived the 24-hour condition.
+    - id: F3
+      approved_on: "2026-12-16"
+      reason: user_waived_24h_rule
+      decision: D-043
+      observation: O-037
+      runs: [p3_smoke_c0modal_qwen05b_gsm8k_s0]
   # - id: F1
   #   approved_on: "2026-12-01"       # the day the user approved this batch
   #   reason: colab_no_a100_24h       # or: colab_quota_exhausted

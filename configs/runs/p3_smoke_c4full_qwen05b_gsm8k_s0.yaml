@@ -1,0 +1,12 @@
+# P3 smoke test: 20 steps of C4 (C1 plus truncated importance sampling, per token, cap 2) at
+# the config of DECISIONS.md D-041. C4's only earlier smoke test (p3_smoke_c4, an L4,
+# 2026-12-02) ran before D-038 and D-039 changed its config hash; this is its first run on
+# an A100 and at its final hash.
+run_id: p3_smoke_c4full_qwen05b_gsm8k_s0
+phase: P3
+purpose: smoke
+condition: c4
+model: qwen2.5-0.5b
+seed: 0
+total_steps: 20
+hist_freq: 10

@@ -286,20 +286,41 @@ def test_conditions_differ_from_c1_only_in_their_defining_fields():
     differs = {name: sorted(k for k, v in condition(name)["verl"].items() if v != c1[k]) for name in CONDITIONS}
     assert differs == {
         # engine and precision (D-037), and what fp32 needs: sdpa attention on padded batches (D-038)
-        "c0": sorted([T, rc.ATTENTION, rc.REMOVE_PADDING, R + "dtype", R + "name"]),
+        # and smaller micro-batches, which fp32 logits over padded batches need (D-041)
+        "c0": sorted([T, rc.ATTENTION, rc.REMOVE_PADDING, rc.SCORING_TOKENS, rc.UPDATE_TOKENS, R + "dtype", R + "name"]),
         "c1": [],
         "c2": [T, R + "dtype"],
         "c3": [R + "quantization"],
         "c4": [IS + "rollout_is"],
     }
     assert set().union(*map(set, differs.values())) <= rc.condition_keys()
-    assert len(rc.condition_keys()) == 10
+    assert len(rc.condition_keys()) == 12
     # C1 to C4 keep verl's defaults for the two fields added by D-038.
     for name in ("c1", "c2", "c3", "c4"):
         v = condition(name)["verl"]
         assert v[rc.ATTENTION] == "flash_attention_2" and v[rc.REMOVE_PADDING] is True
+        # ... and the micro-batch sizes of the P1 and P2 runs (D-041).
+        assert (v[rc.UPDATE_TOKENS], v[rc.SCORING_TOKENS]) == (4096, 8192)
     v = condition("c0")["verl"]
     assert v[rc.ATTENTION] == "sdpa" and v[rc.REMOVE_PADDING] is False
+    assert (v[rc.UPDATE_TOKENS], v[rc.SCORING_TOKENS]) == (2048, 4096)
+
+
+@pytest.mark.parametrize("size", [0, -4096, 4096.0, "4096", None, True])
+def test_micro_batch_sizes_must_be_positive_whole_numbers(configs, size):
+    edit(configs / "conditions" / "c1.yaml", lambda d: d["verl"].update({rc.UPDATE_TOKENS: size}))
+    with pytest.raises(rc.ConfigError, match="positive whole number of tokens"):
+        condition("c1", configs)
+
+
+def test_the_model_file_no_longer_sets_the_micro_batch_sizes(configs):
+    """D-041: they are condition fields now; a model file that set one would be refused."""
+    model = yaml.safe_load((rc.CONFIG_DIR / "models" / "qwen2.5-0.5b.yaml").read_text())
+    assert rc.UPDATE_TOKENS not in model["verl"] and rc.SCORING_TOKENS not in model["verl"]
+    assert {rc.UPDATE_TOKENS, rc.SCORING_TOKENS} <= rc.condition_keys()
+    edit(configs / "models" / "qwen2.5-0.5b.yaml", lambda d: d["verl"].update({rc.UPDATE_TOKENS: 2048}))
+    with pytest.raises(rc.ConfigError, match="belong to a condition"):
+        condition("c1", configs)
 
 
 @pytest.mark.parametrize(
@@ -394,16 +415,29 @@ def test_a_field_added_to_one_condition_only_is_refused(configs):
 
 def test_p3_smoke_runs():
     runs = {p.stem: rc.resolve(p) for p in (rc.CONFIG_DIR / "runs").glob("p3_*.yaml")}
-    assert set(runs) == {f"p3_smoke_{c}_qwen05b_gsm8k_s0" for c in ("c0", "c0fp32", "c1", "c1a100", "c1half", "c2", "c2a100", "c2half", "c4")}
+    names = ("c0", "c0fp32", "c0modal", "c1", "c1a100", "c1half", "c1full", "c2", "c2a100", "c2half", "c2full", "c4", "c4full")
+    assert set(runs) == {f"p3_smoke_{c}_qwen05b_gsm8k_s0" for c in names}
     assert all(r["run"]["total_steps"] == 20 and r["run"]["seed"] == 0 and rc.required_gpu(r["run"]) is None for r in runs.values())
-    # Four conditions, nine files (c1half and c2half repeat c1 and c2 after D-039 halved
-    # the micro-batches for every condition): p3_smoke_c0 ran under C0's first definition (bf16) and
-    # its file now resolves to the same fp32 config as p3_smoke_c0fp32 (D-037); c1a100 and
-    # c2a100 repeat c1 and c2 on an A100 (the GPU is not part of the config).
+    # Four conditions, thirteen files. A run file is a record of a run; when the config under
+    # it changed, the run kept the hash it ran with and the file moved on:
+    #   p3_smoke_c0 ran under C0's first definition (bf16) and now resolves to the fp32
+    #   config of p3_smoke_c0fp32 (D-037);
+    #   c1a100 and c2a100 repeat c1 and c2 on an A100 (the GPU is not part of the config);
+    #   c1half and c2half ran with the micro-batches D-039 halved for every condition, and
+    #   resolve to the full sizes again since D-041 made the sizes condition fields;
+    #   c1full, c2full and c4full are the runs at the config of D-041;
+    #   c0modal repeats c0fp32 on Modal's A100-80GB (D-043).
     assert len({r["config_hash"] for r in runs.values()}) == 4
     assert runs["p3_smoke_c0_qwen05b_gsm8k_s0"]["config_hash"] == runs["p3_smoke_c0fp32_qwen05b_gsm8k_s0"]["config_hash"]
-    assert not runs["p3_smoke_c0fp32_qwen05b_gsm8k_s0"]["config_hash"].startswith("a110b803")  # the bf16 run's hash
+    # D-041 moved C0's micro-batch sizes between files without changing them: the fp32
+    # smoke run of 2026-12-08 (191e4819...) is still a run of the current C0.
+    assert runs["p3_smoke_c0fp32_qwen05b_gsm8k_s0"]["config_hash"].startswith("191e48196507")
+    assert runs["p3_smoke_c0modal_qwen05b_gsm8k_s0"]["config_hash"] == runs["p3_smoke_c0fp32_qwen05b_gsm8k_s0"]["config_hash"]
     for c in ("c1", "c2"):
-        assert runs[f"p3_smoke_{c}a100_qwen05b_gsm8k_s0"]["config_hash"] == runs[f"p3_smoke_{c}_qwen05b_gsm8k_s0"]["config_hash"]
+        for variant in ("a100", "half", "full"):
+            assert runs[f"p3_smoke_{c}{variant}_qwen05b_gsm8k_s0"]["config_hash"] == runs[f"p3_smoke_{c}_qwen05b_gsm8k_s0"]["config_hash"]
+    assert runs["p3_smoke_c4full_qwen05b_gsm8k_s0"]["config_hash"] == runs["p3_smoke_c4_qwen05b_gsm8k_s0"]["config_hash"]
+    # The half-size runs' hashes (f118eae7... for C1, 90a26a52... for C2) belong to no current config.
+    assert not {r["config_hash"][:8] for r in runs.values()} & {"f118eae7", "90a26a52"}
     # Same settings as the P2 smoke test apart from the condition (and the phase, which is not hashed).
     assert runs["p3_smoke_c1_qwen05b_gsm8k_s0"]["config_hash"] == rc.resolve(rc.CONFIG_DIR / "runs" / "p2_smoke_c1_qwen05b_gsm8k_s0.yaml")["config_hash"]

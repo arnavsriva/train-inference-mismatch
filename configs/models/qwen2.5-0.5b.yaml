@@ -6,12 +6,8 @@ hf_revision: 7ae557604adf67be50417f59c2c2f167def9a775   # the revision env_check
 
 verl:
   actor_rollout_ref.model.enable_gradient_checkpointing: false
-  # Tokens per micro-batch. Memory is dominated by the logits (152k vocabulary): 16384 and
-  # 8192 tokens in the update both ran out of memory on a 24 GB L4 (OBSERVATIONS O-008).
-  # Halved on 2026-12-07 with the user's approval, from 4096 and 8192 (DECISIONS.md D-039):
-  # C0's fp32 logits over padded micro-batches did not fit an A100-40GB at the old sizes
-  # (O-031, O-032). The same sizes for every condition. verl normalises the loss over the
-  # whole batch, so these change memory and speed, not what is computed.
-  actor_rollout_ref.actor.ppo_max_token_len_per_gpu: 2048
-  actor_rollout_ref.rollout.log_prob_max_token_len_per_gpu: 4096
+  # The tokens per micro-batch (ppo_max_token_len_per_gpu, log_prob_max_token_len_per_gpu)
+  # were set here until 2026-12-16. They are condition fields now (DECISIONS.md D-041):
+  # 4096 / 8192 for C1 to C4, 2048 / 4096 for C0. A second model size will need its own
+  # sizes, which the condition files cannot hold as they are; see D-041.
   actor_rollout_ref.rollout.gpu_memory_utilization: 0.4

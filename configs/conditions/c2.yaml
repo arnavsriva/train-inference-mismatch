@@ -35,6 +35,13 @@ verl:
   +actor_rollout_ref.model.override_config.attn_implementation: flash_attention_2
   actor_rollout_ref.model.use_remove_padding: true
 
+  # Tokens per micro-batch in the trainer's update and in its scoring pass (D-041). Memory
+  # and speed only: verl normalises the loss over the whole batch, so the sizes do not
+  # change what is computed. These are the sizes of the P1 and P2 runs; C0 alone uses half.
+  # Limits: 8192 in the update ran out of memory on a 24 GB L4 (OBSERVATIONS O-008).
+  actor_rollout_ref.actor.ppo_max_token_len_per_gpu: 4096
+  actor_rollout_ref.rollout.log_prob_max_token_len_per_gpu: 8192
+
   # Correction for the mismatch: none.
   algorithm.rollout_correction.rollout_is: null
   algorithm.rollout_correction.rollout_is_threshold: 2.0
