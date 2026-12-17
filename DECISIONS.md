@@ -1834,6 +1834,136 @@ revisit it, phase ID (P0-P11).
 - **Revisit if:** a spawned run is cancelled without anyone stopping it, or
   `modal app logs` stops returning the end of a finished run's console.
 
+## D-050 — The grid's C0 runs go to Modal as batch F6; the $150 cap is unchanged, so only seed 0 starts now
+
+- **Date:** 2026-12-17
+- **Phase:** P4
+- **Decision (the user's: "run on modal"):** q05b__c0__s0, q05b__c0__s1 and
+  q05b__c0__s2 run on Modal, each on one A100-80GB, as fallback batch F6. Asked "Where
+  should the three C0 grid runs go?", with "Try Colab" and "Raise Modal cap" as the
+  answers offered, the user wrote "run on modal". No Colab A100 was requested for them;
+  the user waived the 24-hour condition for this batch. CLAUDE.md's rule is unchanged
+  for later batches.
+- **What the answer does not settle (Claude's reading):** the answer names the platform
+  and no amount, so the fallback cap stays at $150 until the user names a new one (Q32).
+  `scripts/modal_budget.py` therefore decides how many runs start: $70.77 is uncommitted
+  and one C0 run reserves $48.11, so seed 0 starts now and seeds 1 and 2 are refused
+  until the cap changes.
+- **How (Claude's choices):** one container, capped at 16.0 hours (worst case 16.0 x
+  $3.007 = $48.11), launched with the spawning launcher of D-049, checkpoints on the Modal
+  Volume every 25 steps. 16 hours covers the estimate of O-039 (12.7 hours, 15 if
+  responses stay long) with an hour to spare. A run that reaches the cap is cut by Modal
+  and resumes from its last checkpoint in a new launch with a new approval.
+- **Why:** C0 is the last condition of the grid's order (D-045) and the nine other runs
+  are done. Colab refused an A100 at every request on 2026-12-16 (O-035, O-038). The
+  20-step C0 smoke run on this card passed (O-039), with the config the grid run uses.
+- **Expected cost:** $38 to $45 for seed 0 (O-039). All three seeds: $115 to $135
+  expected, $144.33 reserved at 16 hours each; with $79.23 already committed that is
+  $194 to $214 expected and $223.56 reserved, against the cap of $150.
+- **Alternatives considered:** raise the cap without asking, reading "run on modal" as
+  the "Raise Modal cap" answer (not done: no amount was named, and the cap is CLAUDE.md's
+  rule); wait and start nothing until the cap is settled (seed 0 fits today and takes
+  13 hours or more, so waiting only delays it); cap each run at 11.7 hours so two fit
+  (below the estimated run time, so both would be cut before step 300 and need money
+  the cap does not have).
+- **Revisit if:** the host is slow enough that seed 0 cannot finish in 16 hours (more
+  than about 185 s per step on average); the user sets a new cap or sends seeds 1 and 2
+  elsewhere; C0's mismatch is not at the level of O-039 (k3 KL about 1e-11).
+
+## D-051 — The fallback cap rises from $150 to $250 so that all three C0 seeds can run on Modal (answers Q32)
+
+- **Date:** 2026-12-17
+- **Phase:** P4
+- **Decision (the user's: "Raise to $250"):** the fallback line's cap in
+  `modal/budget.yaml` is $250, up from the $150 of D-020. Asked "Raise the Modal
+  fallback cap from $150 to $250 so the other two C0 runs can start?", with "Use Colab
+  instead" as the other answer, the user answered "Raise to $250". Everything else in
+  D-020 stands: the conditions, batch approval, the A100-80GB, and the check by
+  `scripts/modal_budget.py` before every launch. The main line's $30 cap is unchanged.
+- **What changed with it (Claude's edits):** `modal/budget.yaml` (the cap), the sentence
+  in CLAUDE.md that names the cap ($150 to $250, nothing else in that file), the same
+  figure in README.md, and the assertion in `tests/test_modal_budget.py` that pins the
+  repository's cap. Entries written before today keep "$150"; it was the cap when they
+  were written.
+- **How (Claude's choices):** q05b__c0__s1 and q05b__c0__s2 start now, side by side with
+  q05b__c0__s0, each capped at 18.0 hours rather than 16.0: seed 0's host runs about 20%
+  slower than the estimate assumed and is projected to end within minutes of its
+  16-hour limit (O-046), and a cut-and-resume costs a second start-up and leaves two
+  validations of the resumed step (Q31). Worst case 18.0 x $3.007 = $54.12 each.
+- **Why:** three C0 seeds are the grid's no-mismatch reference (acceptance for P4 is 12
+  runs); they do not fit under $150 (D-050), and the user chose Modal over Colab for
+  them.
+- **Expected cost:** $38 to $48 per run. The line stands at $127.34 committed with seed
+  0's reservation; with two more reservations, $235.58, leaving $14.42 until runs
+  settle. Expected after all three settle: $195 to $225.
+- **Alternatives considered:** Colab for seeds 1 and 2 (offered, not chosen); a cap of
+  $225, which covers three 16-hour reservations with $1.44 to spare and no relaunch;
+  16-hour limits for seeds 1 and 2 (reserves $12 less, but risks the cut described
+  above).
+- **Revisit if:** a C0 run needs a relaunch that does not fit in what is left; a run's
+  host is slower than about 205 s per step on average (it would not finish in 18
+  hours); the line's actual spend passes $230.
+
+## D-052 — One validation stands per (run, step), the original launch's; a resumed launch's repeat is a resume check kept out of the results (answers Q31)
+
+- **Date:** 2026-12-17
+- **Phase:** P4
+- **Decision (the user's, in full):** "First launch's validation stands. In
+  results/summary.parquet and every analysis, keep exactly one validation row per
+  (run_id, step): the one from the original launch. On resume, still run validation at
+  the resume step, but write it to results/resume_checks.parquet (run_id, step,
+  first_val_acc_flex, resumed_val_acc_flex, same for strict, and the max abs difference
+  in mismatch metrics if computed), not to the main results. build_summary.py must
+  ignore these rows. Log each resume in OBSERVATIONS.md with the step, the reason (e.g.
+  16-hour limit) and the two validation values. If they differ by more than 0.01 in
+  val_acc_flex, flag it and check that the resume restores optimizer, LR scheduler,
+  dataloader position and RNG state before continuing."
+- **How it is built (Claude's choices):**
+  - *In the run.* The trainer hook treats a launch's first validation as a resume check
+    when it is of the weights the launch loaded and `metrics.jsonl` already holds a
+    validation of that step. The check goes to `<run>/resume_checks.jsonl`; its
+    per-problem dump goes to `<run>/validation_resume/launch_<n>/<step>.jsonl`;
+    `metrics.jsonl` and `validation/<step>.jsonl` are not touched. The metrics handed
+    back to verl's trackers (wandb, console) carry the prefix `resume_check/`.
+  - *The table.* `scripts/build_resume_checks.py` writes `results/resume_checks.parquet`
+    from the raw run folders, as `build_summary.py` writes the summary. Columns: the ones
+    named above, plus `launch`, `abs_diff_val_acc_flex`, `flagged`, `restore_ok`, `source`
+    and `per_problem_file`. `max_abs_diff_mismatch` is always empty: mismatch is measured
+    on training rollouts, and a validation samples none.
+  - *The summary.* `build_summary.py` reads `metrics.jsonl` only, skips any record of kind
+    `resume_check`, and stops if a run has two validation rows for one step.
+  - *A launch that starts again from step 0* (no checkpoint yet) validates the same
+    untrained weights, so it is treated the same way: the first launch's step-0 validation
+    stands. Training steps keep their last record as before: the steps a resume
+    re-executes belong to the run that went on.
+  - *The flag.* Above 0.01 the trainer prints `[resume-check] FLAGGED` and checks the
+    checkpoint it loaded: model, optimizer, LR scheduler and RNG states (in verl's extra
+    state) and the dataloader position (`data.pt`) must each be in the checkpoint and
+    among the contents verl loads. If one is missing the run stops with an error; if all
+    are there it goes on, and the flag stays in the table for the observation entry. At
+    step 0 there is no checkpoint and nothing to restore.
+  - *Runs logged before this decision* are read from what they left: a second step-0
+    record in `metrics.jsonl`, or a `validation/<step>.jsonl` that no longer matches the
+    validation standing at its step. Five checks result (O-048).
+- **What the restore check does not cover:** the rollout engine's sampling seed. It is
+  not in a checkpoint; its per-batch count starts again in every launch, for vLLM and for
+  C0's sampler alike (`src/mismatch_rl/hf_sampler.py`, D-014). A resumed run therefore
+  continues with restored weights, optimizer, scheduler, trainer RNG and data order, but
+  not with the sampling stream the original launch would have used.
+- **Why:** two validations of the same weights have differed by 4 to 6 problems of 500
+  (O-043, O-044), and before this the accuracy row and the per-problem file of a resumed
+  step came from different launches (Q31).
+- **Alternatives considered:** the resumed launch's values for both files; keeping both,
+  marked by launch (the other two options of Q31; not chosen by the user). For the build:
+  writing the repeat into `metrics.jsonl` under another kind and filtering it in
+  `build_summary.py` (a filter that has to hold in every reader, against a separate file
+  that no reader of the results opens); stopping every flagged run (a run flagged for
+  validation noise alone would stop unattended with its checkpoint intact and nothing to
+  fix).
+- **Revisit if:** flags turn out to follow validation noise and not restore failures
+  (Q34); a per-problem analysis needs one of the overwritten files (Q33); verl's
+  checkpoint layout changes with an upgrade.
+
 ## Open questions
 
 - **Q1 (2026-11-25, P0) — Where is the git remote?** This directory is not a git
@@ -2127,3 +2257,36 @@ revisit it, phase ID (P0-P11).
   resumed launch's values for both; (c) keep both, marked by launch. No file has been
   changed. It matters for any per-problem comparison at that step, and the size of the
   difference (4 of 500 problems) is itself a measure of validation noise. Not decided.
+- **Q30, second part answered (2026-12-17):** C0 runs on Modal ("run on modal"), as
+  batch F6. Recorded as D-050. On Modal's fallback line the card is the A100-80GB, so the
+  80 GB question does not arise there. Still open: how the second and third seeds are
+  paid for (Q32).
+- **Q32 (2026-12-17, P4) — What is the fallback cap for the C0 batch?** The line has
+  $79.23 committed of $150. Seed 0 of C0 is running with $48.11 reserved, which leaves
+  $22.66; seeds 1 and 2 need $48.11 each at a 16-hour cap ($38 to $45 each expected,
+  O-039). All three fit by reservation under a cap of $225, with $1.44 to spare; $250
+  leaves room for one relaunch after a cancellation or a slow host. Other ways out:
+  seeds 1 and 2 on Colab (about 144 compute units each of the 670.72 balance, if an A100
+  is assigned), or fewer C0 seeds, which changes the pre-registered design. A change of
+  cap is also a change to the sentence in CLAUDE.md that names $150. Not decided.
+- **Q32, answered (2026-12-17):** the cap is $250 ("Raise to $250"). Recorded as D-051.
+- **Q31, answered (2026-12-17):** the first launch's validation stands; the resumed
+  launch's goes to `results/resume_checks.parquet`. Recorded as D-052.
+- **Q33 (2026-12-17, P4) — Five validation steps have the accuracy of the original launch
+  but the per-problem answers of a later one. What should a per-problem analysis do
+  there?** Before D-052 a resumed launch overwrote `validation/<step>.jsonl`. This
+  happened at p2_c1_qwen05b_gsm8k_s0 steps 50 and 275, q05b__c2__s0 step 250, and step 0
+  of q05b__c4__s1 and q05b__c4__s2; the original launches' per-problem answers are gone
+  (the Volume held one file per step). The summary keeps the original accuracies under
+  D-052, so at those five steps the two differ by 4 to 6 problems. The bootstrap of D-021
+  resamples validation problems. Options: (a) leave those steps out of per-problem
+  analyses; (b) use the later launch's per-problem answers there and say so; (c) for
+  those five steps only, let the later launch's accuracy stand too, so that row and file
+  agree. No grid step other than these is affected, and runs launched from now on keep
+  both files. Not decided.
+- **Q34 (2026-12-17, P4) — Is 0.01 the right size for the flag?** The five checks so far
+  differ by 0.008, 0.010, 0.010, 0.012 and 0.012. The two above 0.01 are at step 0, where
+  no checkpoint is involved: the same pretrained weights, validated in two launches,
+  differed by six problems. So a flag at 0.01 will fire on validation noise about as
+  often as not for vLLM conditions. Whether C0's validation (HF `generate`, fp32) repeats
+  more closely is not known yet. Nothing changes until the user says so. Not decided.

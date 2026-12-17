@@ -94,6 +94,47 @@ def test_read_metrics_keeps_the_last_record_per_step(tmp_path):
     assert records[2]["critic/score/mean"] == 0.9
 
 
+def test_the_original_step_0_validation_stands_when_a_later_launch_repeats_it(tmp_path):
+    # D-052. Runs logged before it hold a second step-0 record from the launch that started again.
+    log = RunLogger(tmp_path, "run_a")
+    log.log_validation_only(0, {"val_acc_flex": 0.472, "val_acc_strict": 0.004})
+    log.log_step(1, full_step() | {"critic/score/mean": 0.1}, is_val_step=False)
+    log.log_validation_only(0, {"val_acc_flex": 0.484, "val_acc_strict": 0.002})
+    log.log_step(1, full_step() | {"critic/score/mean": 0.7}, is_val_step=False)
+    records = read_metrics(tmp_path / "metrics.jsonl")
+    assert [(r["kind"], r["step"]) for r in records] == [("val_only", 0), ("train", 1)]
+    assert records[0]["val_acc_flex"] == 0.472  # the original launch's validation
+    assert records[1]["critic/score/mean"] == 0.7  # the steps of the launch that went on
+    assert runlog.standing_validation(tmp_path / "metrics.jsonl", 0)["val_acc_flex"] == 0.472
+    assert runlog.standing_validation(tmp_path / "metrics.jsonl", 1) is None  # step 1 was not a validation step
+    assert runlog.standing_validation(tmp_path / "absent.jsonl", 0) is None
+
+
+def test_a_resume_check_is_flagged_only_above_0_01():
+    values = runlog.resume_check_values({"val_acc_flex": 0.570, "val_acc_strict": 0.572}, {"val_acc_flex": 0.562, "val_acc_strict": 0.564})
+    assert values["first_val_acc_flex"] == 0.570 and values["resumed_val_acc_flex"] == 0.562
+    assert values["first_val_acc_strict"] == 0.572 and values["resumed_val_acc_strict"] == 0.564
+    assert math.isclose(values["abs_diff_val_acc_flex"], 0.008) and values["flagged"] is False
+    assert runlog.resume_check_values({"val_acc_flex": 0.570}, {"val_acc_flex": 0.560})["flagged"] is False  # exactly 0.01
+    assert runlog.resume_check_values({"val_acc_flex": 0.472}, {"val_acc_flex": 0.484})["flagged"] is True
+    assert runlog.resume_check_values({"val_acc_flex": 0.472}, {})["flagged"] is False  # nothing to compare
+
+
+def test_a_resume_check_is_written_beside_the_metrics_never_into_them(tmp_path):
+    log = RunLogger(tmp_path, "run_a")
+    log.log_step(250, full_step() | {"val_acc_flex": 0.570, "val_acc_strict": 0.572}, is_val_step=True)
+    before = (tmp_path / "metrics.jsonl").read_text()
+    first = runlog.standing_validation(tmp_path / "metrics.jsonl", 250)
+    restore = {"model": True, "optimizer": True, "lr_scheduler": True, "rng": True, "dataloader": True}
+    record = log.log_resume_check(250, 2, first, {"val_acc_flex": 0.562, "val_acc_strict": 0.564}, restore)
+    assert (tmp_path / "metrics.jsonl").read_text() == before
+    assert record["flagged"] is False and record["launch"] == 2
+    (saved,) = runlog.read_resume_checks(tmp_path)
+    assert saved["kind"] == "resume_check" and saved["step"] == 250 and saved["restore"] == restore
+    assert saved["first_val_acc_flex"] == 0.570 and saved["resumed_val_acc_flex"] == 0.562
+    assert runlog.read_resume_checks(tmp_path / "no_such_run") == []
+
+
 def test_histogram_is_saved_as_parquet(tmp_path):
     pd = pytest.importorskip("pandas")
     pytest.importorskip("pyarrow")

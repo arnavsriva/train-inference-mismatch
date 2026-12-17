@@ -125,8 +125,8 @@ def test_repo_budget_file_is_well_formed():
     assert budget["total_cap_usd"] > 0
     for gpu in budget["rates"]["gpu_per_second"]:
         assert mb.hourly_rate(budget, gpu) > 0
-    # D-020: the fallback line has its own $150 cap and uses the A100 80GB, never an H100.
-    assert budget["fallback"]["cap_usd"] == 150.0 and budget["fallback"]["gpu"] == "A100-80GB"
+    # D-020: the fallback line has its own cap ($250 since D-051) and uses the A100 80GB, never an H100.
+    assert budget["fallback"]["cap_usd"] == 250.0 and budget["fallback"]["gpu"] == "A100-80GB"
     assert budget["fallback"]["gpu"] in budget["rates"]["gpu_per_second"]
     for batch in budget["fallback"]["batches"] or []:
         assert batch["approved_on"] and batch["reason"] in mb.FALLBACK_REASONS and batch["observation"] and batch["runs"]

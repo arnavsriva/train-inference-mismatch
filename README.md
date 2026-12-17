@@ -26,7 +26,7 @@ src/mismatch_rl/      library code (metrics, trainer hook, run logging, config r
                       learning-curve fit)
 scripts/              env_check.py, launch.py, wandb_sync.py, build_summary.py, plot_mismatch.py,
                       plot_training.py, modal_budget.py, modal_launch.py, modal_fetch.py,
-                      make_grid.py, status.py, quicklook.py
+                      make_grid.py, status.py, quicklook.py, build_resume_checks.py
 notebooks/            colab_runner.ipynb
 modal/                Modal app, budget rules and spending ledger
 results/              env_report.json, summary.parquet; results/raw/ is not in git
@@ -134,6 +134,14 @@ python scripts/plot_training.py --run-id <run_id>     # summary -> results/check
 
 Figures are made from `results/summary.parquet` only, and only `build_summary.py` writes it.
 
+One validation stands per (run, step): the original launch's (DECISIONS.md D-052). A launch
+that resumes validates its checkpoint again; that repeat is a resume check, written to the
+run's `resume_checks.jsonl` and `validation_resume/`, never to `metrics.jsonl` or
+`validation/`, and collected by `python scripts/build_resume_checks.py` into
+`results/resume_checks.parquet`. A repeat more than 0.01 from the original in `val_acc_flex`
+is flagged, and the run stops there unless the checkpoint restored model, optimizer, LR
+scheduler, RNG and dataloader position.
+
 ## The grid (P4)
 
 Twelve runs: C0, C1, C2, C4 x seeds 0, 1, 2 x 300 steps, ids `q05b__<condition>__s<seed>`.
@@ -184,7 +192,7 @@ python scripts/modal_fetch.py <run_id>          # copy the logs back into result
 The launcher refuses unless `scripts/modal_budget.py` approves: the run must belong on
 Modal and its worst-case cost must fit in the cap of its budget line in `modal/budget.yaml`.
 There are two lines. The main line ($30) is for multi-GPU runs, FP8 (C3) and the listed
-exceptions, which include C3's matched C1 baseline on an H100. The fallback line ($150) is
+exceptions, which include C3's matched C1 baseline on an H100. The fallback line ($250) is
 for single-GPU runs moved from Colab: only after Colab has failed to assign an A100 for 24
 hours or its quota is exhausted, only in a batch the user approved, only on an A100 80GB,
 and only once the reason is logged in OBSERVATIONS.md. Details are in `modal/README.md`

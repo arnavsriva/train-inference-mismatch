@@ -9,6 +9,10 @@ this file only (CLAUDE.md), and this script is the only thing that writes it.
 
 Runs already in the output file whose raw logs are not under --raw-dir are kept as they
 are, so the summary can be extended from a machine that holds only the new runs.
+
+One validation per (run_id, step): the original launch's (DECISIONS.md D-052). A validation
+repeated by a later launch is a resume check; it lives in <run>/resume_checks.jsonl and
+results/resume_checks.parquet (scripts/build_resume_checks.py) and never enters this file.
 """
 
 from __future__ import annotations
@@ -24,7 +28,7 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 
 import pandas as pd  # noqa: E402
 
-from mismatch_rl.runlog import METRICS_FILE, read_metrics  # noqa: E402
+from mismatch_rl.runlog import METRICS_FILE, VAL_ACC_FLEX, read_metrics  # noqa: E402
 
 META_COLUMNS = ["run_id", "phase", "purpose", "condition", "model", "seed", "total_steps", "config_hash", "git_commit", "git_dirty", "gpu"]
 INDEX_COLUMNS = ["run_id", "step", "kind"]
@@ -53,11 +57,16 @@ def load_run(run_dir: Path) -> pd.DataFrame | None:
     }
     rows = []
     for record in read_metrics(metrics_path):
+        if record.get("kind") == "resume_check":
+            continue  # never written to metrics.jsonl; refused here all the same (D-052)
         row = dict(info)
         row["step"], row["kind"] = record["step"], record.get("kind", "train")
         # Metric columns are numeric; anything else (a stray string) is left out.
         row.update({k: float(v) for k, v in record.items() if isinstance(v, int | float) and k not in ("step",)})
         rows.append(row)
+    validated = [row["step"] for row in rows if row.get(VAL_ACC_FLEX) is not None]
+    if len(validated) != len(set(validated)):
+        raise SystemExit(f"{run_dir}: more than one validation row for a step: {sorted(s for s in set(validated) if validated.count(s) > 1)}")
     return pd.DataFrame(rows) if rows else None
 
 

@@ -3,7 +3,8 @@
 
     python scripts/modal_fetch.py <run_id> [--only metrics.jsonl]
 
-Fetches run_meta.json, metrics.jsonl, train.log, histograms/, validation/, hydra/ and wandb/. Safe to
+Fetches run_meta.json, metrics.jsonl, train.log, histograms/, validation/, hydra/ and wandb/, and
+for a run launched more than once resume_checks.jsonl and validation_resume/ (D-052). Safe to
 run while the run is still going: Modal commits the Volume every few seconds.
 """
 
@@ -21,7 +22,12 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 from modal_launch import modal_command  # noqa: E402
 
 VOLUME = "mismatch-rl"
-PARTS = ("run_meta.json", "metrics.jsonl", "train.log", "histograms", "validation", "hydra", "wandb")
+# The last two exist only for a run that was launched more than once (D-052).
+PARTS = (
+    "run_meta.json", "metrics.jsonl", "train.log", "histograms", "validation", "hydra", "wandb",
+    "resume_checks.jsonl", "validation_resume",
+)  # fmt: skip
+OPTIONAL_PARTS = ("resume_checks.jsonl", "validation_resume")
 
 
 def main() -> int:
@@ -39,7 +45,7 @@ def main() -> int:
         # A directory is downloaded into the destination under its own name.
         target = dest / part if "." in part else dest
         r = subprocess.run([*modal, "volume", "get", "--force", VOLUME, remote, str(target)], capture_output=True, text=True)
-        if r.returncode != 0:
+        if r.returncode != 0 and part not in OPTIONAL_PARTS:
             missing.append(part)
     print(f"fetched into {dest}" + (f"; not on the Volume (yet): {missing}" if missing else ""))
     return 0 if "metrics.jsonl" not in missing else 1

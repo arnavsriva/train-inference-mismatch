@@ -58,3 +58,39 @@ def prune_checkpoints(folder: str | os.PathLike, keep_last: int = 2, keep_every:
     for step in removed:
         shutil.rmtree(Path(folder) / f"global_step_{step}", ignore_errors=True)
     return removed
+
+
+# What a resume has to bring back, and the part of verl's `checkpoint.load_contents` that
+# loads it (verl 0.9.1, fsdp_checkpoint_manager.load_checkpoint; the dataloader state is
+# loaded by the trainer itself whenever data.pt exists).
+RESTORED_PARTS = {"model": "model", "optimizer": "optimizer", "lr_scheduler": "extra", "rng": "extra", "dataloader": None}
+
+
+def restore_report(step_dir: str | os.PathLike, load_contents: list[str] | tuple[str, ...]) -> dict[str, bool]:
+    """For each part of RESTORED_PARTS: is it in the checkpoint, and does verl load it?
+
+    Read from the checkpoint folder `global_step_<n>`: the actor's model, optimizer and
+    extra-state files (the extra state holds the LR scheduler and the RNG states of torch,
+    numpy and Python), and data.pt, the train dataloader's position. A part is True when
+    its file holds it and `load_contents` names the content verl loads it with.
+
+    Not covered: the rollout engine's sampling seed, which is not in a checkpoint. Its
+    per-batch count starts again in every launch (DECISIONS.md D-014).
+    """
+    step_dir = Path(step_dir)
+    actor = step_dir / "actor"
+    held = {
+        "model": any(actor.glob("model_world_size_*_rank_*.pt")),
+        "optimizer": any(actor.glob("optim_world_size_*_rank_*.pt")),
+        "lr_scheduler": False,
+        "rng": False,
+        "dataloader": (step_dir / "data.pt").is_file(),
+    }
+    extra_files = sorted(actor.glob("extra_state_world_size_*_rank_*.pt"))
+    if extra_files:
+        import torch
+
+        states = [torch.load(path, weights_only=False, map_location="cpu") for path in extra_files]
+        held["lr_scheduler"] = all(state.get("lr_scheduler") is not None for state in states)
+        held["rng"] = all(bool(state.get("rng")) for state in states)
+    return {part: held[part] and (content is None or content in load_contents) for part, content in RESTORED_PARTS.items()}

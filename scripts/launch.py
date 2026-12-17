@@ -94,7 +94,7 @@ def unsynced_wandb_dirs(run_dir: Path) -> list[Path]:
     return [d for d in segments if not any(d.glob("*.synced"))]
 
 
-def child_env(run_dir: Path, run_id: str, hist_freq: int, wandb: dict) -> dict:
+def child_env(run_dir: Path, run_id: str, hist_freq: int, wandb: dict, launch: int = 1) -> dict:
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(REPO_ROOT / "src"), env.get("PYTHONPATH")]))
     # Tools installed next to the interpreter (ninja) must be on PATH for vLLM (DECISIONS.md D-007).
@@ -105,6 +105,7 @@ def child_env(run_dir: Path, run_id: str, hist_freq: int, wandb: dict) -> dict:
     env["MISMATCH_RUN_DIR"] = str(run_dir)
     env["MISMATCH_RUN_ID"] = run_id
     env["MISMATCH_HIST_FREQ"] = str(hist_freq)
+    env["MISMATCH_LAUNCH"] = str(launch)  # names the resume check of a later launch (D-052)
     # wandb (DECISIONS.md D-015). verl passes project and name itself (trainer.project_name,
     # trainer.experiment_name = run_id); group, tags and the run id go through the environment.
     # The wandb run id is the run id, so a relaunch after a disconnect continues the same
@@ -269,7 +270,7 @@ def main() -> int:
         process = subprocess.Popen(
             command,
             cwd=REPO_ROOT,
-            env=child_env(run_dir, run_id, run["hist_freq"], resolved["wandb"]),
+            env=child_env(run_dir, run_id, run["hist_freq"], resolved["wandb"], launch=len(meta["launches"])),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,

@@ -1520,3 +1520,143 @@ ends belong here too.
   Q31 (which validation stands at a resumed step) is open. A measurement of validation
   repeatability (the same checkpoint validated several times on one host) has not been
   planned; it would need a decision.
+
+## O-045 — The grid's C0 runs go to Modal, by the user's decision; the cap lets only seed 0 start
+
+- **Date:** 2026-12-17
+- **Run id(s):** q05b__c0__s0, q05b__c0__s1, q05b__c0__s2 (fallback batch F6)
+- **What was seen:** nothing new on Colab; no A100 was requested for these runs. Every
+  request on 2026-12-16 was refused (O-035, O-038). The nine C1, C2 and C4 grid runs
+  finished on Modal's A100-80GB (O-043, O-044). The fallback line stands at $79.23
+  committed of $150, $70.77 uncommitted (`scripts/modal_budget.py --status`).
+- **What was decided:** asked "Where should the three C0 grid runs go?", with "Try
+  Colab" and "Raise Modal cap" as the answers offered, the user answered "run on modal".
+  Condition (a) of D-020 (24 hours without a Colab A100, or the quota exhausted) was not
+  met; the user waived it for this batch (D-050). Reason recorded for each run:
+  `user_waived_24h_rule`. The answer names no new cap, so the cap is unchanged: one C0
+  run reserves $48.11 at a 16-hour limit, so q05b__c0__s0 starts and the other two wait
+  for the user's answer to Q32.
+- **Possible explanation:** not applicable.
+- **Follow-up:** q05b__c0__s0's launch, host and first steps go in the next entry; the
+  batch's results in a later one (D-044).
+
+## O-046 — q05b__c0__s0 started on Modal on an A100-SXM4 host: 226 to 230 s per step at first, about 20% slower than the C0 smoke run; the 16-hour limit will be close
+
+- **Date:** 2026-12-17
+- **Run id(s):** q05b__c0__s0 (C0, seed 0, 300 steps; fallback batch F6, approval
+  52117d0db0e3, app ap-E2YtNjeZAcunRlU5uW7Udj, function call
+  fc-01MA2MK8SRN8PYBV0A4Q22PXG3). Launched 18:35:23 UTC from commit e1caa99 with
+  DECISIONS.md, OBSERVATIONS.md and modal/budget.yaml modified (D-050, O-045, Q32, batch
+  F6). Console read with `modal app logs`; it will be saved with the run's files when
+  the run ends.
+- **What was seen:**
+  - 222 tests passed in the container (1 skipped). GPU: NVIDIA A100-SXM4-80GB. The
+    launching client exited at 18:35:35 UTC and the run went on (D-049).
+  - Step-0 validation logged at 18:41:50 UTC. Step 1: 225.5 s (sampling 116.5 s), mean
+    response length 302 tokens, reward 0.037. Step 2: 229.8 s (sampling 122.5 s), 318
+    tokens, reward 0.047.
+  - Mismatch at steps 1 and 2: mean |log ratio| 2.5e-6, k3 KL 1.3e-11: the level of the
+    C0 smoke runs (O-033, O-039).
+  - The C0 smoke run on an A100 80GB PCIe host took 179 to 204 s per step at 276 to 341
+    tokens, with sampling at 80.5 s on average (O-039). At these lengths its fit (35 s +
+    0.49 s per token) gives 183 to 191 s, so this host is about 20% slower, and the
+    difference is in sampling (HF `generate`), as between Colab and Modal in O-039.
+  - A second C0 launch is refused by the budget check, as expected: "worst case $48.11
+    (16.0 h x $3.01/h) exceeds what is left of the $150.00 fallback cap: $22.66".
+- **Projection (estimate, not measured):** if the 20% holds once responses shorten to
+  220 to 235 tokens, steps will take about 175 to 180 s: 300 steps in about 15.3 hours,
+  and with 13 validations and start-up about 15.8 to 16 hours. The limit is 16.0 hours,
+  so the run may be cut by Modal in its last 25 steps.
+- **Possible explanation:** C0 samples with HF `generate` in fp32, which is bound by the
+  host's CPU as well as its GPU (O-039); the SXM4 hosts were also the slower ones for
+  some C1, C2 and C4 runs (O-043, O-044).
+- **Follow-up:** the run is left on this host. If Modal cuts it at 16 hours, it resumes
+  from its last checkpoint (every 25 steps) in a second launch, which needs at most
+  about 2 hours ($6) and fits in the $22.66 left; that would be a new approval and a
+  new entry. Stopping it now to try for a PCIe host was considered and not done: a
+  second draw may give the same host type, and the cut costs at most 25 steps.
+
+## O-047 — q05b__c0__s1 and q05b__c0__s2 started on Modal after the cap was raised; the three C0 runs' first steps take 187 to 252 s, and host type does not order them
+
+- **Date:** 2026-12-17
+- **Run id(s):** q05b__c0__s1 (approval d3cb9a50ddf8, app ap-6ShZqvzVUbS11MvoNTTZoE,
+  function call fc-01MA2NRN9GZJ7YTG614J9JC3K7, launched 18:55:48 UTC), q05b__c0__s2
+  (approval 74720e351507, app ap-DyLoeoLbfGM05tMCNM6D1X, function call
+  fc-01MA2NS1RAGHWH3QJKETR0VN4W, launched 18:56:01 UTC), and q05b__c0__s0 (O-046).
+  Fallback batch F6, reason `user_waived_24h_rule` (O-045); cap $250 (D-051). Seeds 1
+  and 2 have an 18.0-hour limit, worst case $54.12 each; seed 0 keeps its 16.0 hours.
+  Launched from commit e1caa99 with CLAUDE.md, DECISIONS.md, OBSERVATIONS.md, README.md,
+  modal/budget.yaml, modal/ledger.jsonl and tests/test_modal_budget.py modified.
+- **What was seen (consoles read with `modal app logs` at 19:06 UTC):**
+  - 222 tests passed (1 skipped) in each container. Hosts: seed 1 NVIDIA A100-SXM4-80GB,
+    seed 2 NVIDIA A100 80GB PCIe (seed 0: A100-SXM4-80GB).
+  - Seed 1, step 1: 186.7 s (sampling 80.2 s) at 328 tokens per response; reward 0.033;
+    k3 KL 1.3e-11.
+  - Seed 2, step 1: 207.5 s (sampling 100.4 s) at 312 tokens; reward 0.035; k3 KL
+    1.3e-11.
+  - Seed 0, steps 4 to 6: 234.2, 251.7, 233.6 s (sampling 124 to 139 s) at 310 to 326
+    tokens; reward 0.07, 0.12, 0.18; k3 KL 1.4e-11 to 1.6e-11.
+  - So the two SXM4 hosts are the fastest and the slowest of the three (sampling 80 s
+    and 117 to 139 s), with the PCIe host between them. The step time outside sampling
+    is 105 to 113 s on all three.
+  - The fallback line after the three reservations: $235.58 committed of $250.
+- **Possible explanation:** not tested. Sampling in C0 is HF `generate`, which depends on
+  the host's CPU; Modal's GPU label does not say which CPU a container gets, or how
+  loaded the machine is. O-046's "this host type is slower" does not hold as a rule.
+- **Follow-up:** seed 0, at 234 s or more per step while responses are long, is likely
+  to reach its 16-hour limit before step 300 (O-046); it would then resume from its
+  last checkpoint under a new approval, for which $14.42 is uncommitted. Seeds 1 and 2
+  are inside their 18 hours at these speeds. Results go in the batch's observation when
+  the runs end (D-044).
+
+## O-048 — Resume checks under D-052: five past repeats, 0.008 to 0.012 apart; the two flagged ones are at step 0, where nothing is restored
+
+- **Date:** 2026-12-17
+- **Run id(s):** p2_c1_qwen05b_gsm8k_s0, q05b__c2__s0, q05b__c4__s1, q05b__c4__s2 (and
+  q05b__c4__s0, which has no check).
+- **Table:** `results/resume_checks.parquet`, written by `scripts/build_resume_checks.py`
+  from `results/raw/`. First value: the original launch's validation, which stands.
+  Second: the later launch's repeat of the same weights.
+
+  | run | step | reason for the new launch | flex, first | flex, repeat | strict, first | strict, repeat | difference in flex | flag |
+  |---|---|---|---|---|---|---|---|---|
+  | p2_c1_qwen05b_gsm8k_s0 | 50 | stopped on purpose after step 57, to test resuming (O-023) | 0.476 | 0.486 | 0.472 | 0.482 | 0.010 | no |
+  | p2_c1_qwen05b_gsm8k_s0 | 275 | 2.5-hour container limit after step 288, then a relaunch after the Volume question of O-023 (O-024) | 0.594 | 0.584 | 0.596 | 0.586 | 0.010 | no |
+  | q05b__c2__s0 | 250 | cancelled when the launching laptop slept, at step 252 (O-041, O-042) | 0.570 | 0.562 | 0.572 | 0.564 | 0.008 | no |
+  | q05b__c4__s1 | 0 | cancelled when the laptop slept, at step 4; no checkpoint, started again (O-042) | 0.472 | 0.484 | 0.004 | 0.002 | 0.012 | **yes** |
+  | q05b__c4__s2 | 0 | the same, before step 1 (O-042) | 0.462 | 0.474 | 0.002 | 0.004 | 0.012 | **yes** |
+
+  Step 275 of the P2 run was repeated twice. The row is launch 4's, read from the
+  per-problem file it left; launch 3's repeat (0.588 / 0.590, O-023) is only in that
+  entry. q05b__c4__s0's first launch was cancelled before its step-0 validation was
+  logged, so there is nothing to compare.
+- **What changed in the results:** two rows of `results/summary.parquet`. Step 0 of
+  q05b__c4__s1 is now 0.472 (flex) and 0.004 (strict), not 0.484 and 0.002; step 0 of
+  q05b__c4__s2 is 0.462 and 0.002, not 0.474 and 0.004. The old and new summaries were
+  compared row by row: nothing else differs, and no (run, step) has two validation rows.
+  C4's step-0 mean in O-044's table (0.477) becomes 0.469.
+  `results/figures/quicklook_2026-12-17.png` was redrawn from the new summary. The
+  step-0 range over all validations in the grid is unchanged (0.460 to 0.484, O-044);
+  over the standing rows of the nine finished runs it is 0.460 to 0.482.
+- **The two flags, checked as D-052 asks:** both are launches that started again from
+  step 0. There was no checkpoint (the first launches were cancelled at step 4 and before
+  step 1; the first checkpoint is written at step 25), and the second launches' consoles
+  have no `Resuming from` or `Loaded ...` line. Optimizer, LR scheduler and dataloader
+  start fresh in such a launch, as they should, and the model is the pretrained one in
+  both. So there is no restore to fault: the same weights, validated greedily in two
+  launches, scored six problems apart, on the same host type for q05b__c4__s1 (O-044).
+  The runs had already finished when this rule was made.
+- **The resume from a checkpoint, checked the same way though not flagged:** the console
+  of q05b__c2__s0's second launch shows `Resuming from .../global_step_250`, then `Loaded
+  model`, `Loaded optimizer`, `Loaded rng` and `Loaded lr_scheduler` from that folder, and
+  no `No dataloader state found` warning (verl loads `data.pt` whenever it exists). Steps
+  251 on joined without a jump (O-043).
+- **Not restored by any resume, by design:** the rollout engine's sampling seed count
+  starts again in each launch (D-014, D-052).
+- **Possible explanation:** validation repeatability, not the resume. All five repeats
+  are 4 to 6 problems of 500 from the original, in both directions, with or without a
+  checkpoint in between.
+- **Follow-up:** Q33 (the five steps whose per-problem file is the later launch's) and
+  Q34 (the size of the flag). q05b__c0__s0 is likely to reach its 16-hour limit (O-047);
+  its relaunch will be the first resume under the new code, and its check goes in an
+  entry of its own with the step, the reason and both values.

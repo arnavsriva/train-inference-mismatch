@@ -6,7 +6,13 @@ Layout of a run directory ($RESULTS_DIR/raw/<run_id>/):
     metrics.jsonl                     one line per training step (and one for step 0 validation)
     histograms/step_000100.parquet    per-token log-ratio histogram, every `hist_freq` steps
     validation/<step>.jsonl           verl's dump of every validation problem: prompt, answer, score
+    resume_checks.jsonl               one line per validation repeated by a later launch (D-052)
+    validation_resume/launch_<n>/     that launch's per-problem dump of the repeated validation
     checkpoints/                      verl's checkpoints
+
+One validation stands per step: the original launch's (DECISIONS.md D-052). A launch that
+resumes from a checkpoint, or starts again from step 0, validates the same weights a second
+time; that result is a resume check, kept out of metrics.jsonl and out of validation/.
 
 A step that lacks a required metric raises MissingMetricsError: missing metrics mean a
 failed run (CLAUDE.md), and failing at the step is better than finding out afterwards.
@@ -27,6 +33,11 @@ HIST_DIR = "histograms"
 # Per-problem validation outcomes. The pre-registered bootstrap resamples validation
 # problems (DECISIONS.md D-021), so the accuracy alone is not enough.
 VALIDATION_DIR = "validation"
+# Validations repeated by a later launch (D-052): not results, a check on the resume.
+RESUME_CHECKS_FILE = "resume_checks.jsonl"
+RESUME_VALIDATION_DIR = "validation_resume"
+# A repeated validation further than this from the original, in val_acc_flex, is flagged.
+RESUME_FLAG_ABOVE = 0.01
 
 # Required at every training step. Names on the right are verl 0.9.1's.
 REQUIRED_EVERY_STEP: tuple[str, ...] = (
@@ -123,6 +134,21 @@ class RunLogger:
         record.update({str(k): _jsonable(v) for k, v in metrics.items()})
         self._append(record)
 
+    def log_resume_check(self, step: int, launch: int | None, first: dict, resumed: dict, restore: dict | None) -> dict:
+        """Append one resume check: the validation a later launch repeated at `step`.
+
+        `first` is the standing record of that step, `resumed` this launch's validation
+        metrics, `restore` what the checkpoint restored (None when there was no checkpoint).
+        """
+        record = {"run_id": self.run_id, "step": int(step), "kind": "resume_check", "time": time.time(), "launch": launch}
+        record.update(resume_check_values(first, resumed))
+        record["restore"] = restore
+        with open(self.run_dir / RESUME_CHECKS_FILE, "a") as f:
+            f.write(json.dumps(record, allow_nan=False) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        return record
+
     def save_histogram(self, step: int, rows: list[dict]) -> Path:
         import pandas as pd
 
@@ -134,15 +160,54 @@ class RunLogger:
         return path
 
 
-def read_metrics(path: str | os.PathLike) -> list[dict]:
-    """Read metrics.jsonl, keeping the last record for each (kind, step).
+def resume_check_values(first: dict, resumed: dict) -> dict:
+    """The two validations of one step side by side, their difference and the flag."""
+    values = {}
+    for name in (VAL_ACC_FLEX, VAL_ACC_STRICT):
+        values[f"first_{name}"] = _jsonable(first.get(name))
+        values[f"resumed_{name}"] = _jsonable(resumed.get(name))
+    a, b = values[f"first_{VAL_ACC_FLEX}"], values[f"resumed_{VAL_ACC_FLEX}"]
+    diff = abs(a - b) if a is not None and b is not None else None
+    values["abs_diff_val_acc_flex"] = diff
+    # 1e-9: 0.570 - 0.560 must not be flagged for being 0.010000000000000009.
+    values["flagged"] = diff is not None and diff > RESUME_FLAG_ABOVE + 1e-9
+    return values
 
-    A resumed run re-executes the steps after its last checkpoint and appends them again.
+
+def read_metrics(path: str | os.PathLike) -> list[dict]:
+    """Read metrics.jsonl: one record per (kind, step).
+
+    Training steps keep their last record: a resumed run re-executes the steps after its
+    last checkpoint and appends them again, and the later ones are the run that went on.
+    The step-0 validation keeps its first record: a launch that starts again from step 0
+    validates the same untrained weights, and the original launch's validation stands
+    (D-052). Since D-052 a later launch no longer writes that record at all; this rule
+    covers the runs logged before it.
     """
-    latest: dict[tuple[str, int], dict] = {}
+    kept: dict[tuple[str, int], dict] = {}
     with open(path) as f:
         for line in f:
             if line.strip():
                 record = json.loads(line)
-                latest[(record.get("kind", "train"), record["step"])] = record
-    return [latest[key] for key in sorted(latest, key=lambda k: (k[1], k[0] != "val_only"))]
+                key = (record.get("kind", "train"), record["step"])
+                if key[0] == "val_only" and key in kept:
+                    continue
+                kept[key] = record
+    return [kept[key] for key in sorted(kept, key=lambda k: (k[1], k[0] != "val_only"))]
+
+
+def standing_validation(path: str | os.PathLike, step: int) -> dict | None:
+    """The validation that stands at `step` in metrics.jsonl, or None if there is none."""
+    if not Path(path).exists():
+        return None
+    for record in read_metrics(path):
+        if record["step"] == step and record.get(VAL_ACC_FLEX) is not None:
+            return record
+    return None
+
+
+def read_resume_checks(run_dir: str | os.PathLike) -> list[dict]:
+    path = Path(run_dir) / RESUME_CHECKS_FILE
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]

@@ -35,7 +35,7 @@ C4 C1 + truncated importance sampling
   Nothing else goes to Modal, with one fallback: single-GPU runs may go to Modal
   only if (a) Colab has failed to assign an A100 for 24 hours or the Colab quota
   is exhausted, AND (b) I approve each batch. Fallback runs use Modal A100-80GB
-  (not H100), count against a separate $150 cap enforced by
+  (not H100), count against a separate $250 cap enforced by
   scripts/modal_budget.py, and each one is logged with its reason in
   OBSERVATIONS.md.
 - Never launch on Modal without scripts/modal_budget.py approving the cost.

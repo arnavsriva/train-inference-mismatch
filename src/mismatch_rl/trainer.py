@@ -12,20 +12,26 @@ Settings come from the environment, set by scripts/launch.py:
     MISMATCH_RUN_DIR    run directory (required)
     MISMATCH_RUN_ID     run id (required)
     MISMATCH_HIST_FREQ  save a log-ratio histogram every this many steps (default 100)
+    MISMATCH_LAUNCH     which launch of the run this is, counted from 1 (names resume checks)
+
+A launch that resumes validates its checkpoint before training, as verl does. The original
+launch already validated those weights, and that validation stands (DECISIONS.md D-052):
+the repeat is written as a resume check and never to metrics.jsonl or validation/.
 """
 
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import torch
 import transfer_queue as tq
 from verl.trainer.ppo.v1.trainer_sync import PPOTrainerSync
 
-from mismatch_rl.checkpoints import prune_checkpoints
+from mismatch_rl.checkpoints import prune_checkpoints, restore_report
 from mismatch_rl.metrics import compute_mismatch_metrics, log_ratio_histogram, token_log_ratios
 from mismatch_rl.reward import named_validation_metrics
-from mismatch_rl.runlog import RunLogger
+from mismatch_rl.runlog import RESUME_FLAG_ABOVE, RESUME_VALIDATION_DIR, RunLogger, standing_validation
 
 PREFIX = "mismatch"
 _FIELDS = ["rollout_log_probs", "old_log_probs", "response_mask"]
@@ -36,6 +42,10 @@ HF_ROLLOUT_NAME = "hf"
 
 
 class MismatchTrainerSync(PPOTrainerSync):
+    # The step this launch loaded (0: the pretrained weights), and whether it has validated yet.
+    _loaded_step: int | None = None
+    _validated_once = False
+
     def __init__(self, config):
         super().__init__(config)
         if self.parameter_sync_step != 1:
@@ -99,7 +109,20 @@ class MismatchTrainerSync(PPOTrainerSync):
             print(f"[mismatch] step {self.global_steps}: saved log-ratio histogram to {path}", flush=True)
         return batch
 
+    def _load_checkpoint(self):
+        super()._load_checkpoint()
+        self._loaded_step = self.global_steps
+
     def _validate(self):
+        # This launch's first validation, taken of the weights it loaded: if an earlier
+        # launch validated them already, this one is a resume check (D-052).
+        first = None
+        if not self._validated_once and self.global_steps == self._loaded_step:
+            first = standing_validation(self._run_log.metrics_path, self.global_steps)
+        self._validated_once = True
+        if first is not None:
+            return self._validate_as_resume_check(first)
+
         val_metrics = super()._validate()
         if val_metrics:
             val_metrics.update(named_validation_metrics(val_metrics))
@@ -107,6 +130,47 @@ class MismatchTrainerSync(PPOTrainerSync):
             # verl logs the pre-training validation on its own, outside the step loop.
             self._run_log.log_validation_only(0, val_metrics)
         return val_metrics
+
+    def _validate_as_resume_check(self, first: dict) -> dict:
+        """Validate the loaded weights again, beside the original launch's validation.
+
+        Nothing of it goes to metrics.jsonl or validation/: the per-problem dump is sent to
+        validation_resume/launch_<n>/, the accuracies to resume_checks.jsonl, and the
+        metrics handed back to verl's trackers carry the prefix `resume_check/`.
+        """
+        from omegaconf import OmegaConf
+
+        step = self.global_steps
+        launch = int(os.environ.get("MISMATCH_LAUNCH", "0")) or None
+        folder = self._run_log.run_dir / RESUME_VALIDATION_DIR / f"launch_{launch or 'unknown'}"
+        original_dir = self.config.trainer.get("validation_data_dir", None)
+        OmegaConf.update(self.config, "trainer.validation_data_dir", str(folder), force_add=True)
+        try:
+            val_metrics = super()._validate() or {}
+        finally:
+            # The dump was handed its path when it was queued, so this cannot redirect it back.
+            OmegaConf.update(self.config, "trainer.validation_data_dir", original_dir, force_add=True)
+
+        restore = None
+        if step > 0:
+            loads = list(self.config.actor_rollout_ref.actor.checkpoint.get("load_contents", []))
+            restore = restore_report(Path(self.config.trainer.default_local_dir) / f"global_step_{step}", loads)
+        record = self._run_log.log_resume_check(step, launch, first, named_validation_metrics(val_metrics), restore)
+        print(
+            f"[resume-check] step {step}, launch {launch}: val_acc_flex {record['first_val_acc_flex']} in the original "
+            f"launch, {record['resumed_val_acc_flex']} now; val_acc_strict {record['first_val_acc_strict']}, "
+            f"{record['resumed_val_acc_strict']}. The original stands. Restored from the checkpoint: {restore}",
+            flush=True,
+        )
+        if record["flagged"]:
+            print(f"[resume-check] FLAGGED: val_acc_flex differs by more than {RESUME_FLAG_ABOVE}", flush=True)
+            missing = [part for part, ok in (restore or {}).items() if not ok]
+            if missing:
+                raise RuntimeError(
+                    f"resume check at step {step} is flagged and the checkpoint did not restore {missing}; "
+                    "not continuing (DECISIONS.md D-052)"
+                )
+        return {f"resume_check/{key}": value for key, value in val_metrics.items()}
 
     def _save_checkpoint(self):
         super()._save_checkpoint()
