@@ -1,0 +1,10 @@
+# Grid run (P4): 300 steps of C0 (HF sampling, fp32 on both sides: the no-mismatch reference),
+# seed 1. Number 11 of 12 in the launch order. Written by scripts/make_grid.py;
+# change the grid there, not here. A grid run starts only on an A100 (D-019).
+run_id: q05b__c0__s1
+phase: P4
+purpose: grid
+condition: c0
+model: qwen2.5-0.5b
+seed: 1
+total_steps: 300

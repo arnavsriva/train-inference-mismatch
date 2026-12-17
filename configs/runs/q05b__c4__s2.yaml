@@ -1,0 +1,10 @@
+# Grid run (P4): 300 steps of C4 (C1 plus truncated importance sampling, per token, cap 2),
+# seed 2. Number 9 of 12 in the launch order. Written by scripts/make_grid.py;
+# change the grid there, not here. A grid run starts only on an A100 (D-019).
+run_id: q05b__c4__s2
+phase: P4
+purpose: grid
+condition: c4
+model: qwen2.5-0.5b
+seed: 2
+total_steps: 300

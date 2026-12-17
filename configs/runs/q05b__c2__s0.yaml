@@ -1,0 +1,10 @@
+# Grid run (P4): 300 steps of C2 (vLLM fp16, trainer fp16),
+# seed 0. Number 2 of 12 in the launch order. Written by scripts/make_grid.py;
+# change the grid there, not here. A grid run starts only on an A100 (D-019).
+run_id: q05b__c2__s0
+phase: P4
+purpose: grid
+condition: c2
+model: qwen2.5-0.5b
+seed: 0
+total_steps: 300

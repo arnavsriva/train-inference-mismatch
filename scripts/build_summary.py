@@ -26,7 +26,7 @@ import pandas as pd  # noqa: E402
 
 from mismatch_rl.runlog import METRICS_FILE, read_metrics  # noqa: E402
 
-META_COLUMNS = ["run_id", "phase", "purpose", "condition", "model", "seed", "config_hash", "git_commit", "git_dirty", "gpu"]
+META_COLUMNS = ["run_id", "phase", "purpose", "condition", "model", "seed", "total_steps", "config_hash", "git_commit", "git_dirty", "gpu"]
 INDEX_COLUMNS = ["run_id", "step", "kind"]
 
 
@@ -43,6 +43,7 @@ def load_run(run_dir: Path) -> pd.DataFrame | None:
         "condition": meta.get("condition"),
         "model": meta.get("model", {}).get("id"),
         "seed": meta.get("seed"),
+        "total_steps": meta.get("total_steps"),  # the run's planned length: a run is finished when it logged this step
         "config_hash": meta.get("config_hash"),
         "git_commit": first["git"]["commit"],
         "git_dirty": any(launch["git"]["dirty"] for launch in meta["launches"]),

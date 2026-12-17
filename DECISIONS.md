@@ -1669,6 +1669,44 @@ revisit it, phase ID (P0-P11).
   (17 runs take a few seconds now), or raw logs stop being kept on the machine that
   builds the summary.
 
+## D-045 — The grid's tooling: run files, launch order, what "done" and "A100-hours" mean, and the quicklook figure
+
+- **Date:** 2026-12-16
+- **Phase:** P4
+- **Decision (Claude's choices where the P4 spec left them open):**
+  - `scripts/make_grid.py` writes the 12 run files `q05b__<condition>__s<seed>.yaml`
+    (phase P4, purpose `grid`, 300 steps, histogram every 100 steps as in P2). It never
+    overwrites a file whose contents differ, since a run may have used it. The grid is
+    defined once, in `src/mismatch_rl/grid.py`.
+  - **Launch order:** C1 s0, C2 s0, C1 s1, C2 s1, C1 s2, C2 s2, then C4 s0 to s2, then C0
+    s0 to s2. The spec says "C1 and C2 for all seeds first"; alternating the two means
+    every finished pair is a complete C1-against-C2 comparison for one seed.
+  - **`scripts/status.py`, "done":** the run has logged its last planned training step
+    and the validation at that step. Anything less with a metrics file is "partial".
+  - **"A100-hours used":** for each launch, the time from its start (`run_meta.json`)
+    to the last metric it logged, summed over the launches on an A100. This counts
+    start-up, model load and the steps a resume repeats; it leaves out the shutdown after
+    the last metric (about a minute) and launches that died before logging anything.
+    Hours on any other GPU are shown beside it, not added in.
+  - **`results/summary.parquet` gains a column, `total_steps`** (the run's planned
+    length, from `run_meta.json`), so that a figure script can tell a finished run from
+    a partial one using the summary alone. `build_summary.py` is still the only writer
+    (D-044); the existing rows are rebuilt with the column filled.
+  - **`scripts/quicklook.py`:** two panels on one step axis, validation accuracy (flex,
+    the primary metric, D-023) and the k3 KL on a log scale (the conditions span seven
+    decades). One line per condition, the mean over its finished grid runs, with a band
+    from the lowest to the highest seed; a condition with one finished run has no band.
+    Colours are fixed per condition (C1 blue, C2 orange, C0 aqua, C4 yellow; checked for
+    colour-blind separation on the chart background) and each line is named at its end.
+- **Why:** each is the smallest reading of the spec that can be checked by a test
+  (`tests/test_grid.py`).
+- **Alternatives considered:** C1 for all seeds, then C2 (a failure in C2 would show
+  three runs later); "done" by step count alone (would pass a run that died in its last
+  validation); hours from Colab's or Modal's billing (not available in the raw logs, and
+  not per run on Colab); partial runs in the quicklook (the spec says finished runs).
+- **Revisit if:** the grid changes (more seeds, another model size), or billing hours
+  turn out to differ from logged hours by more than start-up and shutdown explain.
+
 ## Open questions
 
 - **Q1 (2026-11-25, P0) — Where is the git remote?** This directory is not a git

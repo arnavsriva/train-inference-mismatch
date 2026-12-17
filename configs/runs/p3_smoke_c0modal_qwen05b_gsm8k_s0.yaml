@@ -1,0 +1,12 @@
+# P3 smoke test: 20 steps of C0 (HF sampling, fp32 on both sides) on Modal, one A100-80GB
+# (fallback batch F3, DECISIONS.md D-043). Same config as p3_smoke_c0fp32_qwen05b_gsm8k_s0,
+# which ran on a Colab A100-40GB (O-033). Purpose: measure C0's speed and peak memory on
+# the 80 GB hardware Modal offers, to price C0's grid runs there (Q29).
+run_id: p3_smoke_c0modal_qwen05b_gsm8k_s0
+phase: P3
+purpose: smoke
+condition: c0
+model: qwen2.5-0.5b
+seed: 0
+total_steps: 20
+hist_freq: 10

@@ -25,7 +25,8 @@ configs/runs/         one YAML per run: id, phase, condition, model, seed, steps
 src/mismatch_rl/      library code (metrics, trainer hook, run logging, config resolution,
                       learning-curve fit)
 scripts/              env_check.py, launch.py, wandb_sync.py, build_summary.py, plot_mismatch.py,
-                      plot_training.py, modal_budget.py, modal_launch.py, modal_fetch.py
+                      plot_training.py, modal_budget.py, modal_launch.py, modal_fetch.py,
+                      make_grid.py, status.py, quicklook.py
 notebooks/            colab_runner.ipynb
 modal/                Modal app, budget rules and spending ledger
 results/              env_report.json, summary.parquet; results/raw/ is not in git
@@ -132,6 +133,25 @@ python scripts/plot_training.py --run-id <run_id>     # summary -> results/check
 ```
 
 Figures are made from `results/summary.parquet` only, and only `build_summary.py` writes it.
+
+## The grid (P4)
+
+Twelve runs: C0, C1, C2, C4 x seeds 0, 1, 2 x 300 steps, ids `q05b__<condition>__s<seed>`.
+
+```bash
+python scripts/make_grid.py        # write the 12 run files (or confirm them) and print the launch order
+python scripts/status.py           # one row per run: done / partial / not started, last step, val accuracy, A100-hours
+python scripts/build_summary.py    # after each finished run: rebuild results/summary.parquet from results/raw/
+python scripts/quicklook.py        # summary -> results/figures/quicklook_<date>.png
+```
+
+Launch order: C1 and C2 for all seeds first (alternating, so each seed's pair completes
+together), then C4, then C0. `status.py` reads the raw logs, so a run made elsewhere is
+fetched first. `quicklook.py` draws finished runs only: validation accuracy and the k3 KL
+against the step, one line per condition (mean over seeds) with a band from the lowest to
+the highest seed. Each batch of finished runs gets a quicklook figure and an
+OBSERVATIONS.md entry (DECISIONS.md D-044); differences between conditions are recorded
+there, not concluded from.
 
 ## Analysis (pre-registered)
 
