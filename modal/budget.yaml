@@ -74,6 +74,23 @@ fallback:
       decision: D-043
       observation: O-037
       runs: [p3_smoke_c0modal_qwen05b_gsm8k_s0]
+    # The grid's C1 and C2 runs. Colab refused an A100 six times in 30 minutes; the user
+    # waived the 24-hour condition for this batch ("if colab keeps refusing, use modal for
+    # C1 and C2").
+    - id: F4
+      approved_on: "2026-12-16"
+      reason: user_waived_24h_rule
+      decision: D-046
+      observation: O-038
+      runs: [q05b__c1__s0, q05b__c2__s0, q05b__c1__s1, q05b__c2__s1, q05b__c1__s2, q05b__c2__s2]
+    # The grid's C4 runs, after C1 and C2. No Colab A100 was requested for them; the user
+    # waived the 24-hour condition for this batch ("C4 on Modal").
+    - id: F5
+      approved_on: "2026-12-16"
+      reason: user_waived_24h_rule
+      decision: D-047
+      observation: O-040
+      runs: [q05b__c4__s0, q05b__c4__s1, q05b__c4__s2]
   # - id: F1
   #   approved_on: "2026-12-01"       # the day the user approved this batch
   #   reason: colab_no_a100_24h       # or: colab_quota_exhausted

@@ -1707,6 +1707,70 @@ revisit it, phase ID (P0-P11).
 - **Revisit if:** the grid changes (more seeds, another model size), or billing hours
   turn out to differ from logged hours by more than start-up and shutdown explain.
 
+## D-046 — The grid's C1 and C2 runs go to Modal: the user waives D-020's 24-hour condition for batch F4
+
+- **Date:** 2026-12-16
+- **Phase:** P4
+- **Decision (the user's: "if colab keeps refusing, use modal for C1 and C2"):** the six
+  runs q05b__c1__s{0,1,2} and q05b__c2__s{0,1,2} run on Modal, each on one A100-80GB, as
+  fallback batch F4, charged to the $150 fallback line. Colab refused an A100 six times
+  in 30 minutes (O-038); the 24-hour condition of D-020 was not met and the user waived
+  it for this batch. CLAUDE.md's rule is unchanged for later batches; C4 and C0 are not
+  part of this batch.
+- **How (Claude's choices):**
+  - Each run is its own container, so the six run side by side. The seed-0 pair starts
+    first; the other four start once that pair has passed its tests in the container and
+    logged training steps. The launch order of D-045 is kept as the order of starting.
+  - Each launch is capped at 4.0 hours. The P2 run of the same length needed about 3.3
+    hours of container time on the slower A100-SXM4 hosts (238 steps in a 2.5 hour
+    launch, O-023) and about 2 on the faster PCIe ones. A run that hits the cap resumes
+    from its last checkpoint in a new launch, with a new approval.
+  - Checkpoints stay on the Modal Volume `mismatch-rl` (D-024), four per finished run.
+  - The code is uploaded from the working tree at commit d250291 plus uncommitted
+    changes to DECISIONS.md, OBSERVATIONS.md, modal/budget.yaml, modal/ledger.jsonl and
+    tests/test_grid.py (a test that skips where the notebook is absent, as in the Modal
+    image). None of them is read by a run; each run records the commit, the dirty flag
+    and the list of changed files.
+- **Expected cost:** worst case 6 x 4.0 h x $3.01 = $72.24 reserved, which takes the
+  fallback line from $21.30 to $93.54 committed of $150 (the $21.30 includes $6.01
+  reserved for the C0 measurement, not yet settled). Expected actual cost: about 2 to
+  3.3 hours per run, $36 to $60 for the six.
+- **Why:** the user's decision. C1 against C2 is the core comparison, and Colab has not
+  assigned an A100 in seven requests today.
+- **What it means for the comparison:** C1 and C2 now run on the same platform and card
+  size as each other. Modal's A100-80GB hosts come in two models (SXM4 and PCIe) that
+  differed in speed by nearly 2x in P2 (O-023); the model is recorded in every run and
+  cannot be chosen. Mismatch levels did not depend on the GPU in the smoke runs (L4,
+  A100-40GB, A100-80GB: O-030, O-036).
+- **Alternatives considered:** keep asking Colab (seven refusals today, and every
+  earlier attempt but one); run them one after another in one container (no cheaper,
+  six times slower, and one failure would hold up the rest).
+- **Revisit if:** the first pair fails or diverges, or the batch's actual cost passes
+  $72.
+
+## D-047 — The grid's C4 runs go to Modal after C1 and C2: the user waives D-020's 24-hour condition for batch F5
+
+- **Date:** 2026-12-16
+- **Phase:** P4
+- **Decision (the user's: "C4 on Modal"):** q05b__c4__s0, q05b__c4__s1 and q05b__c4__s2
+  run on Modal, each on one A100-80GB, as fallback batch F5, charged to the $150
+  fallback line. They start once the six C1 and C2 runs (batch F4) have finished, as
+  the question put it and as the grid's order has it. No Colab A100 was requested for
+  them; the user waived the 24-hour condition for this batch. CLAUDE.md's rule is
+  unchanged for later batches, and C0 is not part of this one.
+- **How (Claude's choices):** as for F4 (D-046): one container per run, side by side,
+  each capped at 4.0 hours, checkpoints on the Modal Volume.
+- **Why:** C4 is C1 plus the correction and is compared with C1, so it runs on the same
+  platform and card size as C1. Colab refused an A100 at all seven requests today.
+- **Expected cost:** worst case 3 x 4.0 h x $3.01 = $36.09 reserved; expected actual
+  $18 to $30 (C4 ran at C1's speed in the smoke runs, O-036). With F4 expected at $36
+  to $60, the fallback line would stand at about $73 to $109 of $150 after both.
+- **Alternatives considered:** ask Colab first (the other answer offered; not chosen);
+  start C4 now beside C1 and C2 (the budget allows it, but the question asked was "once
+  C1 and C2 finish", and a problem in the C1 runs would also be a problem for C4).
+- **Revisit if:** a C1 run fails or diverges before C4 starts, or the two batches
+  together would pass $110.
+
 ## Open questions
 
 - **Q1 (2026-11-25, P0) — Where is the git remote?** This directory is not a git
@@ -1979,3 +2043,15 @@ revisit it, phase ID (P0-P11).
   condition fields, half for C0 only. Recorded as D-041. Still open: how to pay for C0
   (buy compute units, or fewer seeds or steps), and whether C0 grid runs are restricted
   to 80 GB cards.
+- **Q30 (2026-12-16, P4) — C1 and C2 of the grid run on Modal (D-046); where do C4 and
+  C0 run?** C4 is compared with C1, so the same platform would keep that comparison
+  clean: three C4 runs on Modal are about $20 to $30 more, which the fallback line can
+  carry after this batch, but each batch needs the user's approval and CLAUDE.md's
+  fallback rule assumes Colab is tried first. C0 on Modal does not fit: about 18
+  A100-hours per run on the Colab measurement (O-033), about $160 for three seeds,
+  against a $150 cap of which at least $36 goes to this batch; the C0 measurement on
+  Modal (D-043) will give the real number. Also still open from Q29: how to pay for C0,
+  and whether C0 is restricted to 80 GB cards. Not decided.
+- **Q30, first part answered (2026-12-16):** C4 runs on Modal after C1 and C2 ("C4 on
+  Modal"). Recorded as D-047. Still open: where C0 runs and how it is paid for (the
+  estimates are in O-039), and whether C0 is restricted to 80 GB cards.

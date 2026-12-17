@@ -1116,3 +1116,93 @@ ends belong here too.
   is recorded as a waiver for this batch (D-043). Reason recorded for the run:
   `user_waived_24h_rule`.
 - **Follow-up:** the run's results go in the next observation.
+
+## O-038 — Colab refused an A100 six times in 30 minutes for the grid's C1 and C2 runs; they move to Modal by the user's decision
+
+- **Date:** 2026-12-16
+- **Run id(s):** q05b__c1__s0, q05b__c2__s0, q05b__c1__s1, q05b__c2__s1, q05b__c1__s2,
+  q05b__c2__s2 (fallback batch F4)
+- **What was seen:** `colab new --gpu A100` was refused six times in a row with
+  `Service Unavailable`, each request taking about 3 minutes: 03:31:07 to 03:34:19,
+  03:36:19 to 03:39:32, 03:41:32 to 03:44:45, 03:46:45 to 03:49:58, 03:51:58 to
+  03:55:10 and 03:57:10 to 04:00:23 UTC on 2026-12-17 (the evening of 2026-12-16 local
+  time). The request before those, 23:30:58 to 23:34:11 UTC, was refused too (O-035).
+  No session was assigned at any point; the balance stayed at 670.72 compute units. The
+  request loop was stopped after the sixth refusal. No L4 was requested: a grid run may
+  not use one.
+- **What was decided:** asked to start the six runs on Colab, the user answered "Start
+  C1 and C2", and during the refusals added "if colab keeps refusing, use modal for C1
+  and C2". Six refusals over 30 minutes is my reading of "keeps refusing". Condition
+  (a) of D-020 (24 hours without a Colab A100, or the quota exhausted) was not met; the
+  user waived it for this batch (D-046). Reason recorded for each run:
+  `user_waived_24h_rule`.
+- **Possible explanation:** not known. Colab has refused an A100 at every attempt in
+  this project since 2026-11-25 except one (the A100-40GB of O-033): O-006, O-012,
+  O-014, O-019, O-025, O-035 and this entry.
+- **Follow-up:** the runs' results go in later observations, one per batch of finished
+  runs (D-044). Where C4 and C0 run is Q30 in DECISIONS.md.
+
+## O-039 — C0 smoke run on Modal's A100-80GB: 180 s per step, 15% faster than on the Colab A100-40GB; same memory, same mismatch
+
+- **Date:** 2026-12-16
+- **Run id(s):** p3_smoke_c0modal_qwen05b_gsm8k_s0 (C0, seed 0, 20 steps, Modal, NVIDIA
+  A100 80GB PCIe, config hash `191e48196507`, the same as p3_smoke_c0fp32 of O-033;
+  fallback batch F3, approval 384e4455a7ad). Raw logs:
+  `results/raw/p3_smoke_c0modal_qwen05b_gsm8k_s0/` (with `modal_console.log`). Plots:
+  `results/smoke/p3_smoke_c0modal_qwen05b_gsm8k_s0_mismatch_curve.png` and
+  `..._training_curve.png`.
+- **What was seen:** `OK: 20 steps, every required metric logged at every step, 2
+  validations saved per problem`, `[modal] launch.py exited with code 0`; 215 tests
+  passed in the container first.
+  - **Speed:** 180.1 s per step on average (sampling 80.5, the trainer's scoring pass
+    28.8, the update 69.6), against 211.8 s on the Colab A100-40GB (sampling 109.6,
+    O-033). The difference is almost all in sampling; scoring and the update are within
+    2 s of the Colab run.
+  - **Speed follows response length:** steps 1 to 14 took 179 to 204 s at 276 to 341
+    tokens per response; steps 17 to 20 took 131 to 158 s at 213 to 246 tokens. A
+    straight-line fit over the 20 steps gives 35 s + 0.49 s per token of mean response
+    length: about 143 s per step at 220 tokens, the length C1 settled at in P2 (O-023).
+  - **Memory:** peak 34.0 GiB allocated, 39.3 GiB reserved, on an 81.9 GiB card; the
+    same 34.0 GiB as on the 40 GB card (O-033), where it left under 1 GiB spare.
+  - **Mismatch:** mean |log ratio| 2.3e-6 to 3.2e-6 per token (mean 2.7e-6), k3 KL
+    1.2e-11 to 2.0e-11, largest importance ratio 1 + 1.5e-4, no token with |log ratio|
+    above 0.1. The same as on Colab.
+  - **Training:** reward 0.043 at step 1 to 0.572 at step 20 (0.600 in the Colab run);
+    validation flex 0.468 at step 0 and 0.456 at step 20, strict 0.002 to 0.452.
+  - **Shutdown noise:** after the OK line the console shows `DataLoader worker ... is
+    killed by signal: Killed` and a wandb teardown traceback from the Ray worker. The
+    C1 smoke run of O-036 printed the same kind of tracebacks at shutdown and also
+    exited with code 0.
+  - **Cost:** 1.14 hours from launch to exit, $3.43 (settled).
+- **What a 300-step C0 run would cost on Modal (estimate, not measured):** about 20
+  steps at 180 s and 280 at about 145 s is 12.4 hours; with 13 validations and start-up
+  about 12.7 hours, $38 per run and $115 for three seeds. If responses stay long, 15
+  hours and $45 per run, $135 for three. This is for the PCIe host; Modal also assigns
+  A100-SXM4 hosts, where C1 ran up to 1.8 times slower in P2 (O-023), and C0 has not
+  been measured on one. The fallback line has $59 uncommitted while batch F4's
+  worst-case reservations stand, and an estimated $71 to $95 once that batch settles:
+  three C0 seeds do not fit under the $150 cap.
+- **The same estimate for Colab:** 212 s per step measured, about 15 hours per run with
+  the same shortening, about 144 compute units per run and 430 for three seeds, against
+  a balance of 670.72 that the C1 and C2 runs are no longer using.
+- **Possible explanation:** sampling in C0 is HF `generate` in fp32, limited by the
+  host's CPU as well as the GPU; the two machines differ in both. The 80 GB card does
+  not speed C0 up by itself, because the micro-batch sizes are fixed by the condition
+  (D-041).
+- **Follow-up:** where C0's grid runs go is Q30 (with the rest of Q29) in DECISIONS.md.
+
+## O-040 — The grid's C4 runs go to Modal after C1 and C2, by the user's decision
+
+- **Date:** 2026-12-16
+- **Run id(s):** q05b__c4__s0, q05b__c4__s1, q05b__c4__s2 (fallback batch F5)
+- **What was seen:** nothing new on Colab; no A100 was requested for these runs. The
+  last seven requests, the same day, were refused (O-035, O-038), and the six C1 and C2
+  grid runs are training on Modal's A100-80GB (batch F4).
+- **What was decided:** asked "Run the three C4 grid runs on Modal as well, once C1 and
+  C2 finish?", with "Try Colab first" as the other answer, the user answered "C4 on
+  Modal". Condition (a) of D-020 (24 hours without a Colab A100, or the quota
+  exhausted) was not met; the user waived it for this batch (D-047). Reason recorded for
+  each run: `user_waived_24h_rule`.
+- **Possible explanation:** not applicable.
+- **Follow-up:** the three runs start when the six C1 and C2 runs have finished. Their
+  results go in a later observation (D-044).

@@ -191,7 +191,10 @@ def test_quicklook_draws_only_finished_grid_runs(tmp_path):
 
 
 def test_the_colab_notebook_rebuilds_the_summary_after_each_run_and_skips_finished_runs():
-    notebook = json.loads((rc.REPO_ROOT / "notebooks" / "colab_runner.ipynb").read_text())
+    path = rc.REPO_ROOT / "notebooks" / "colab_runner.ipynb"
+    if not path.exists():
+        pytest.skip("the notebook is not copied into the Modal image")
+    notebook = json.loads(path.read_text())
     code = ["".join(cell["source"]) for cell in notebook["cells"] if cell["cell_type"] == "code"]
     for source in code:
         compile(source, "cell", "exec")
