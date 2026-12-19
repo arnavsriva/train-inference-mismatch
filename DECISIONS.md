@@ -2505,6 +2505,234 @@ revisit it, phase ID (P0-P11).
   step-0 responses that hit the limit in the grid were credited once in all before this
   rule); the one known wrong credit turns out to have company.
 
+## D-059 — P5: the Modal path is audited against the P5 list and its gaps are closed: 8-hour containers that resume by themselves, a dollar limit per launch, Modal's bill in the ledger, modal_sync.py
+
+- **Date:** 2026-12-19
+- **Phase:** P5
+- **Context:** the user: "Start P5. The Modal path already exists from the C0 fallback
+  runs, so first audit it against the P5 spec in the playbook and list what is done,
+  partial or missing (GPU specs H100:1/2/4, Volume layout, 8-hour timeout + auto-resume,
+  budget guard, ledger, modal_sync.py -> build_summary.py). Fix only the gaps." The
+  playbook is not in the repository and its P5 section was never pasted into a session,
+  so the audit is against the six items the message names, not against the playbook's
+  text (Q38).
+- **Audit, before this entry's changes:**
+
+  | Item | State | What was there | What was missing |
+  |---|---|---|---|
+  | GPU specs H100:1/2/4 | partial | `modal/app.py` asks Modal for `<gpu>:<n>`, `n` from the run's own config; the guard prices `n` GPUs; C3 and the `c1h100` baseline are held to the H100 | the container's cores and memory did not grow with `n`; `launch.py` refused any machine with more than one GPU; no model file asks for 2 or 4 GPUs, so nothing has run on more than one; the H100's price was out of date |
+  | Volume layout | done as built | `results/raw/<run_id>/` (logs, validation text, checkpoints), `hf/`, `data/` on the Volume `mismatch-rl` | nothing found; not compared with the playbook's layout (Q38) |
+  | 8-hour timeout + auto-resume | missing | the timeout was whatever `--max-hours` said (up to 24); a run resumed only when the same config was launched again by hand, each time with a new approval | a limit per container; resuming without a person |
+  | Budget guard | partial | nothing starts without an approval; the worst case must fit the line's cap; two lines; GPU rules per run | no `--max-usd`; prices read on 2026-11-25 and since changed |
+  | Ledger | partial | `modal/ledger.jsonl` (the name since D-017; D-020 already noted the message's `modal_ledger.csv`), append only: approved, launched, settled | "actual" cost was hours typed in by hand x the rate at approval, not Modal's bill; no record tied a launch to its Modal app, so the bill could not be read per launch |
+  | modal_sync.py -> build_summary.py | missing | `modal_fetch.py` copied one run's logs; settling and rebuilding the summary were separate steps by hand | the script |
+
+- **Decision (Claude's, within "fix only the gaps"; each can be overruled):**
+  1. **One launch, several containers.** `--max-hours` is what a launch may use in all,
+     counted on the wall clock from its first container's start. A container runs for at
+     most `attempt_hours: 8` (`modal/budget.yaml`; `--attempt-hours` can lower it for a
+     launch, never raise it). Modal's own timeout for the container is 8 hours (or the
+     launch's hours, if fewer). Five minutes before it, `modal/app.py` stops the run and
+     raises on purpose; the function has `retries`, so Modal starts the same call in a
+     new container, where `launch.py` resumes from the latest checkpoint as it always
+     has (`trainer.resume_mode: auto`; the repeated validation goes to the resume
+     checks, D-052, D-055). A container that Modal preempts or that is stopped with
+     `modal container stop` is replaced by Modal itself. No container starts, and none
+     runs on, once the approved hours are used. A run that fails by itself returns its
+     exit code and is not started again. Retries: one per container the hours can need,
+     plus one. At most ten containers per launch. The limit of 24 hours per launch is
+     unchanged.
+  2. **What each container leaves.** `results/raw/<run_id>/modal_attempts.jsonl` gets a
+     start and an end record per container (approval, attempt number, Modal task id,
+     time, how it ended: finished, failed, tests_failed, attempt_limit, interrupted,
+     approval_hours_used, no_hours_left). `approvals/<approval_id>.json` on the Volume
+     holds the first start and the count. The test suite runs in the first container
+     only.
+  3. **`--max-usd`** on `modal_launch.py` and `modal_budget.py`: the launch is refused
+     if its worst case, hourly rate x `--max-hours`, is above it. It is a second limit,
+     not a way round the cap.
+  4. **Modal's bill is the cost.** A launch now writes a `started` record with its
+     Modal app id. `scripts/modal_sync.py` settles an ended launch with the hours in its
+     attempt records and then appends a `billed` record with what `modal billing report`
+     says for that app. For a settled launch the latest `billed` amount is what counts
+     against the cap; hours x rate is kept beside it. Until a launch is settled its
+     worst case counts, whatever has been billed so far.
+  5. **The past launches are reconciled once per line.** The 27 launches before today
+     have no app id. Modal's bill for the apps named `mismatch-rl` is $216.08 against
+     $203.12 in the ledger (O-057). One `reconciled` record per line carries the
+     difference: main +$0.04 (the P1 check, the only A100-40GB app), fallback +$12.92
+     (the other 26 apps, 26 launches). The lines now stand at $2.39 of $30 and $213.69
+     of $250. The 26 are not matched to runs one by one: several were launched within
+     seconds of each other and ran about as long.
+  6. **Prices.** `modal/budget.yaml` now holds the prices `modal billing rates` gives
+     today: A100-80GB $2.69 an hour (was $2.50), H100 $4.29 (was $3.95), A100-40GB
+     $2.19 (was $2.10), L4 $0.74 (was $0.80). With 4 cores and 40 GiB a container costs
+     $3.20 an hour on an A100-80GB and $4.80 on an H100. Earlier ledger records keep
+     the rate they were approved at.
+  7. **Container size per GPU.** `resources` in `budget.yaml` is per GPU: H100:2 gets 8
+     cores and 80 GiB ($9.60 an hour), H100:4 16 cores and 160 GiB ($19.20). `launch.py`
+     accepts as many GPUs as the run's config asks for, all of one type. Untested: no
+     model file asks for more than one.
+  8. **`scripts/modal_sync.py [<run_id> ...]`**: fetch, settle, bill, then
+     `regrade_validation.py` and `build_summary.py` (D-044: the summary has one writer;
+     the re-grade comes first because `build_summary.py` refuses a stale problems
+     table). `modal_fetch.py` and `modal_budget.py --settle` remain.
+- **Why:** the six H100 runs of P5 and anything longer need a path that does not
+  depend on a person noticing that a container has ended (O-041, O-042: four grid
+  launches were cancelled when the launching laptop slept, before D-049). The cap is only as good as the
+  cost it counts: by hours x an old price the fallback line read $200.77 when Modal had
+  billed $213.69.
+- **Alternatives considered:** leaving the timeout to `--max-hours` and relying on
+  Modal's retry after a timeout (the run would lose up to 25 steps of work at a hard
+  kill and could not write its end record; kept as the backstop); a supervising
+  function that calls the trainer in a loop (a second container to pay for and to keep
+  alive); matching the 26 past apps to runs by launch time (ambiguous for launches made
+  within the same minute); taking prices from `modal billing rates` at each approval
+  (an approval would then depend on a network call; the bill settles it instead);
+  renaming the ledger to `modal_ledger.csv` (it is append-only history under its
+  present name; not done).
+- **Not verified yet:** everything in 1 and 2 on Modal itself. The time arithmetic,
+  the guard and the sync are unit-tested (`tests/test_modal_budget.py`,
+  `tests/test_modal_sync.py`); `modal/app.py` has run only as far as compiling. The C3
+  smoke test of P5 is the test (Q41 on what it can show).
+- **Revisit if:** the playbook's P5 section says otherwise on any item (Q38); the smoke
+  test shows that a stopped container is not replaced, or that a retried call reuses a
+  container whose GPU the stopped run still holds; a run needs more than 24 hours or
+  more than ten containers; Modal's hourly report turns out to lag by more than a few
+  hours.
+
+## D-060 — The playbook's compute rules and P5 spec, as the user gave them; $1,900 of Modal credit remains; the audit of D-059 is re-read against the spec
+
+- **Date:** 2026-12-19
+- **Phase:** P5
+- **Decision (the user's; answers Q38 and Q39).** The user pasted the playbook's
+  sections ("current, including later decisions") and the credit:
+  - **Compute rules.** "One rule: if a job fits on one GPU and doesn't need FP8, it runs
+    on Colab; otherwise Modal. Exception (Q12, updated): single-GPU fallback to Modal
+    A100-80GB only when Colab fails, cap $250 total; $121.54 already spent on the C0
+    batch." Planned Modal workloads, with the original estimates: 0.5B C3 x 3 seeds on
+    H100:1, about $50; 0.5B C1-H100 baseline x 3 seeds on H100:1, about $50; the 1.5B
+    grid, C1 to C4 x 3 seeds on H100:2, 12 runs, about $760 (about 16 H100-hours each);
+    the 7B confirmation, C1 against C2 x 1 seed on H100:4, 2 runs, about $475 (about 60
+    H100-hours each); reruns and failed jobs from a buffer. "Price assumption: ~$3.95
+    per H100-hour; replace with measured cost." "If over budget, cut in this order: 1)
+    1.5B C3 to 2 seeds 2) shorten both 7B runs (fewer steps, still C1 vs C2). Never cut
+    the core C1/C2/C4 comparison at 1.5B below 3 seeds." "Every launch goes through
+    modal_budget.py; stop and ask me if cumulative spend passes 85% of remaining
+    credit."
+  - **P5 spec.** "1. modal/app.py: image from requirements.txt; train(config_path) with
+    GPU spec H100:1 / H100:2 / H100:4 (and A100-80GB for fallback); Modal Volume for HF
+    cache, checkpoints, results; HF and wandb secrets; 8-hour timeout per call;
+    auto-resume from latest checkpoint; no warm containers. 2. Reuse scripts/launch.py
+    unchanged; tag rows platform=modal + GPU type. 3. scripts/modal_budget.py: estimate
+    dollars from measured seconds-per-step, GPU count and price; refuse above --max-usd;
+    ledger in results/modal_ledger.csv (separate line for the fallback cap). 4.
+    scripts/modal_sync.py: download results to results/raw/, then run build_summary.py
+    (the only writer of summary.parquet). Resumed-launch validation goes to
+    val_resumed/, never overwriting originals. 5. First Modal job: C3 at 0.5B on
+    H100:1, 20-step smoke test. Acceptance: smoke test runs, resumes after forced stop,
+    appears in the ledger with real cost, and the guard refuses an over-budget launch."
+  - **Credit.** "remaining credit - $1900", as of 2026-12-19. 85% of it is $1,615.
+- **The spec against what stands after D-059:**
+
+  | Spec | State | Note |
+  |---|---|---|
+  | 1. Image from requirements.txt; GPU spec; Volume for cache, checkpoints, results | done | |
+  | 1. HF and wandb secrets | partial | the app attaches `wandb`; the workspace also has `huggingface-secret`, which the app does not attach (the Qwen models are public, so nothing has needed it) |
+  | 1. 8-hour timeout per call; auto-resume | written, not yet run on Modal | D-059 |
+  | 1. No warm containers | done | the function keeps no idle containers; each launch is its own short-lived app |
+  | 2. launch.py unchanged | done again | D-059's item 7 changed its GPU-count check; that change is withdrawn here and the file is as committed. A run on more than one GPU will need it, with the first model file that asks for two |
+  | 2. Rows tagged platform=modal and GPU type | partial | the summary has `gpu`; it has no `platform` column (`run_meta.json` records the platform per launch) |
+  | 3. Estimate from measured seconds per step, GPU count and price | missing | the guard prices `--max-hours` at the hourly rate; it does not take a measured speed |
+  | 3. Refuse above --max-usd | done | D-059 |
+  | 3. Ledger in results/modal_ledger.csv, fallback on its own line | differs | the ledger is `modal/ledger.jsonl` (D-017), with the fallback line separate (D-020) |
+  | 4. modal_sync.py, then build_summary.py; val_resumed/ | done | D-059, D-055 |
+  | 5. C3 smoke test on H100:1, and the acceptance | not run | waits for the user's approval of the budget (Q40, Q41) |
+
+- **Measured so far** (seconds per step, 0.5B on an A100-80GB, mean over three seeds x
+  300 steps, `perf/time_per_step` in the summary): C1 22.2, C2 26.9, C4 24.7, C0 136.8;
+  a C1 run is 1.85 hours of steps. Nothing is measured on an H100, at 1.5B or at 7B.
+- **Projection against $1,900** (per H100-hour: $4.29 for the GPU, $4.80 with the
+  container's 4 cores and 40 GiB per GPU; the playbook assumed $3.95):
+
+  | Workload | GPU | Runs | H100-hours (playbook) | At $3.95 | At $4.80 |
+  |---|---|---|---|---|---|
+  | 0.5B C3 | H100:1 | 3 | 12.7 | $50 | $61 |
+  | 0.5B C1-H100 | H100:1 | 3 | 12.7 | $50 | $61 |
+  | 1.5B grid, C1 to C4 | H100:2 | 12 | 192 | $758 | $921 |
+  | 7B, C1 and C2 | H100:4 | 2 | 120 | $474 | $576 |
+  | All | | 20 | 337.3 | $1,332 | $1,619 |
+
+  With about $70 for the smoke tests CLAUDE.md requires before each kind of full run
+  (a guess), the plan is about $1,690: inside the $1,900, 89% of it, and about $75 past
+  the 85% line of $1,615, with about $210 left for reruns. Cut 1 (1.5B C3 to 2 seeds)
+  saves $77 and brings it to about $1,612. Each tenth cut from the two 7B runs saves
+  $58. The 0.5B rows are likely high: at the A100's measured speed a C1 run is under 2
+  hours where the playbook's figure allows 4.2, which would make the six runs about $60
+  rather than $122.
+- **Not counted:** up to $36.31 still open on the fallback line, which draws on the same
+  credit; Volume storage, so far wholly covered by Modal's free storage. A 0.5B
+  checkpoint is 6.5 GB (2.5 GB of weights, 4.0 GB of optimizer state) and a finished
+  run keeps four; by parameter count that is about 20 GB a checkpoint at 1.5B and about
+  100 GB at 7B, so the planned runs would keep about 1.8 TB, $160 a month at $0.09 a
+  GiB if Modal charges for it.
+- **Why logged:** the rules were not in the repository; every later budget decision
+  refers to them.
+- **Alternatives considered:** none; these are the user's rules.
+- **Revisit if:** the smoke tests give measured seconds per step (the projection is
+  then redone from them, as the playbook says); the playbook changes.
+
+## D-061 — The user approves the staged Modal budget: main cap $130 for the 0.5B work on the H100, the 85% credit stop in the guard, smoke tests may checkpoint every 5 steps, and the P5 spec's four gaps are closed (answers Q40, Q41, Q42)
+
+- **Date:** 2026-12-19
+- **Phase:** P5
+- **Decision (the user's: "Approve").** Asked "Do you approve raising the main-line cap
+  to $130, adding the $1,615 stop to the guard, letting smoke runs checkpoint every 5
+  steps, and closing the four spec gaps as proposed?", the user answered "Approve".
+  1. **Main line: $130**, up from the $30 of D-017 (`total_cap_usd` in
+     `modal/budget.yaml`). It is for the 0.5B work on the H100: two smoke tests, C3 x 3
+     and C1-H100 x 3 reserved at 3 hours each ($86.40), and one rerun. The caps for the
+     1.5B grid and the 7B runs are not set; they are proposed to the user once their
+     smoke tests have given a measured speed.
+  2. **The 85% stop is in the guard.** `modal/budget.yaml` holds the credit as the user
+     gave it ($1,900 on 2026-12-19) and the fraction (0.85). `modal_budget.py` refuses a
+     launch if what both lines have committed since then, plus the launch's worst case,
+     would pass $1,615, and says "stop and ask the user". `--status` shows the figure.
+  3. **Cuts, in the playbook's order, as conditions.** The third seed of 1.5B C3 is
+     launched last of the 1.5B grid and only if the projection from measured speeds
+     stays under $1,615. Shortening the 7B runs is decided after the 7B smoke test. The
+     C1, C2 and C4 runs at 1.5B stay at three seeds.
+  4. **A smoke test may set its own checkpoint interval.** New run-file key `save_freq`,
+     accepted only with `purpose: smoke`; it overrides `trainer.save_freq` for that
+     run and is part of its config hash. `configs/base.yaml` is not changed and every
+     other run checkpoints every 25 steps as before. `p5_smoke_c3_qwen05b_gsm8k_s0`
+     sets 5, so that a stop part of the way through finds a checkpoint. CLAUDE.md's
+     sentence "Every run checkpoints every 25 steps" is not edited by Claude; this
+     entry is the exception's record.
+  5. **The spec's gaps (Q42).** (a) `results/modal_ledger.csv` is written by
+     `modal_budget.py` from `modal/ledger.jsonl` whenever the ledger changes: one row
+     per launch with its budget line, hours, hours x rate, Modal's bill and the cost
+     that counts, and one row per reconciliation. The JSON lines remain the record.
+     (b) `--sec-per-step` on `modal_budget.py` and `modal_launch.py`: the launch is
+     estimated as (the run's steps x seconds per step + `overhead_hours`, 0.25) x the
+     hourly rate; `--max-usd` is then checked against the estimate, and a launch whose
+     estimate does not fit in `--max-hours` is refused. Without it `--max-usd` is
+     checked against the worst case. The reservation against the cap is the worst case
+     either way. (c) The summary has a `platform` column (modal, colab or local, from
+     each launch's record in `run_meta.json`) beside `gpu`. (d) `modal/app.py`
+     attaches the workspace's `huggingface-secret` beside `wandb`, if it exists.
+     `scripts/launch.py` is as committed (D-060).
+- **Why:** the plan fits the credit but sits on the 85% line (D-060), so the stop has
+  to be something the code enforces and the larger commitments have to wait for
+  measured speeds. A 20-step run that saves only at step 20 cannot show a resume (Q41).
+- **Alternatives considered:** one cap for the whole plan now (about $1,690 on
+  estimates nobody has measured); cutting 1.5B C3 to two seeds outright (the measured
+  speeds may make it unnecessary); a 50-step smoke test instead of the new key; moving
+  the ledger to a CSV file (it would lose the append-only event history).
+- **Revisit if:** the 0.5B work needs more than $130; the user reads a different
+  credit figure on the dashboard (the guard's figure is then replaced, with a decision
+  entry); a smoke test's speed changes the projection.
+
 ## Open questions
 
 - **Q1 (2026-11-25, P0) — Where is the git remote?** This directory is not a git
@@ -2937,3 +3165,75 @@ revisit it, phase ID (P0-P11).
   the token limit and marks no answer scores 0 under flex; a response marks an answer
   if it contains `####`, `\boxed{`, "answer is" or "answer:", or "Output:". 672 grid
   responses fall under the rule, 10 of which had been credited (O-056).
+- **Q38 (2026-12-19, P5) — The playbook is not in the repository.** The P5 message
+  refers to "the P5 spec in the playbook" and to the order of cuts in its "Compute
+  rules". Neither has been pasted into a session and no file in the repository holds
+  them; each earlier phase's spec arrived pasted in the message that started it. The
+  audit of D-059 is therefore against the six items the message names. Needed from the
+  user: the P5 section, the "Compute rules" section, and what the 1.5B grid and the two
+  7B runs are (conditions, seeds, steps, number of GPUs each). Until then no cut is
+  proposed: any order would be Claude's, not the playbook's.
+- **Q39 (2026-12-19, P5) — How much Modal credit is left?** The CLI reports what was
+  used, not what remains: credits applied were $151.95 in September, $84.20 in October,
+  $13.51 in November and $211.59 in December so far, $461.25 in all, of which this
+  project's apps are $216.08 (O-057). The balance is on the dashboard, which needs the
+  user's sign-in.
+- **Q40 (2026-12-19, P5) — The main line's cap is $30 and $27.61 of it is left; the six
+  0.5B runs on the H100 do not fit.** At $4.80 an hour, C3 x 3 and C1-H100 x 3 are
+  expected at $38 to $65 together (1.3 to 2.5 hours a run, a guess until the smoke test
+  gives the H100's speed) and reserve $86.40 if each is launched with 3 hours. The
+  20-step smoke test alone fits ($4.80 reserved). A new cap needs the user's figure and
+  a decision entry, as D-051 was for the fallback line.
+- **Q41 (2026-12-19, P5) — A 20-step run has no checkpoint part of the way through, so
+  stopping it mid-way shows a restart, not a resume.** `configs/base.yaml` is frozen
+  with a checkpoint every 25 steps (CLAUDE.md), and verl also saves at the last step: a
+  20-step run saves once, at step 20. Stopped at step 10, the replacement container
+  starts again from step 0. That does test that Modal replaces the container and that
+  the hours and the ledger come out right, but not that training continues from a
+  checkpoint. Options: (a) let a run file with `purpose: smoke` set its own checkpoint
+  interval (5 for this run), which is a new run-file key and an exception to "every run
+  checkpoints every 25 steps" for smoke tests only; (b) make the test 50 steps and stop
+  it after step 25 (about 2.5 times the cost, no rule changed, but not the "20-step"
+  test asked for); (c) keep 20 steps as they are and accept that only the restart is
+  shown. Claude's recommendation: (a).
+- **Q38, answered (2026-12-19):** the user pasted the playbook's "Compute rules" and P5
+  spec. Recorded in D-060, with the audit re-read against the spec.
+- **Q39, answered (2026-12-19):** $1,900 of Modal credit remains (the user). Recorded in
+  D-060.
+- **Q40, more data (2026-12-19):** against $1,900 the whole plan is about $1,690 at
+  today's price and the playbook's hours (D-060): inside the credit, past the 85% line
+  of $1,615. Proposed to the user, not decided: (1) the main line's cap goes from $30
+  to $130 for the 0.5B work on the H100 (two smoke tests, six runs reserved at 3 hours
+  each, one rerun); the caps for 1.5B and 7B are set when their smoke tests have given
+  a measured speed; (2) the guard holds the credit ($1,900 on 2026-12-19) and refuses a
+  launch that would take cumulative spend past $1,615, so that the stop is in code;
+  (3) cut 1 as a condition: the third seed of 1.5B C3 is launched last, and only if the
+  projection from measured speeds stays under $1,615; cut 2 is decided after the 7B
+  smoke test.
+- **Q42 (2026-12-19, P5) — Three points where what exists differs from the P5 spec
+  (D-060).** (a) The ledger is `modal/ledger.jsonl`; the spec names
+  `results/modal_ledger.csv`. Proposed: the JSON lines stay the record, and
+  `modal_budget.py` writes `results/modal_ledger.csv` from them, one row per launch
+  with its budget line. (b) The guard does not estimate from measured seconds per step.
+  Proposed: `--sec-per-step`, giving steps x seconds x price as the estimate that
+  `--max-usd` is checked against, with the reservation still `--max-hours`. (c) The
+  summary has no `platform` column and the app does not attach the HF secret. Proposed:
+  add both. None is done yet.
+- **Q40, Q41 and Q42, answered (2026-12-19):** the user: "Approve". Main cap $130 for
+  the 0.5B work on the H100; the 85% stop in the guard; smoke tests may checkpoint
+  every 5 steps; the spec's gaps closed as proposed. Recorded in D-061.
+- **Q43 (2026-12-19, P5) — Where should a resumed launch's validation go when the resume
+  step is not a validation step?** Seen in the forced-stop smoke test (O-058): resumed
+  from step 10, the run validated at step 10 and wrote `validation/10.jsonl`, since
+  D-052 sends a repeat to `val_resumed/` only when an original validation stands at
+  that step. It can happen only where checkpoints are more frequent than validations:
+  smoke tests with `save_freq` (D-061). The grid checkpoints and validates on the same
+  steps. The spec says "Resumed-launch validation goes to val_resumed/". Options: (a)
+  send every validation a resumed launch makes of its loaded weights to `val_resumed/`,
+  with a resume check that has no first value; (b) leave it, as it concerns smoke
+  tests only. Not decided; the trainer is unchanged.
+- **Q44 (2026-12-19, P5) — Should the 8-hour limit be exercised before a run depends on
+  it?** The 1.5B runs are planned at about 8 wall-clock hours each (D-060), so some
+  will reach it. A smoke run launched with `--attempt-hours 0.25` would reach its
+  limit after about ten minutes and show the retry; about $2 on an H100. Not run:
+  the user asked for the forced stop.

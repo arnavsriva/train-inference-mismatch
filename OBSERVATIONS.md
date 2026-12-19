@@ -2377,3 +2377,133 @@ ends belong here too.
 - **Follow-up:** none for the grid. For a new model, the first observation gives the
   truncation rate, how many of those mark no answer, and how many of them the
   whole-response reading would have credited.
+
+## O-057 — Modal's bill against the ledger: $216.08 billed for this project against $203.12 recorded; the A100 and H100 prices rose between 2026-12-01 and 2026-12-16
+
+- **Date:** 2026-12-19
+- **Phase:** P5
+- **Run id(s):** all 27 Modal launches so far (p1_check, p2_recheck, p2_c1, the P3 smoke
+  runs on Modal, q05b__c0/c1/c2/c4__s0 to s2)
+- **What was seen:** `modal billing report --start 2026-11-01 --end 2026-12-01
+  --show-resources --json` and the same from 2026-12-01, read 2026-12-19, summed over
+  the 27 apps named `mismatch-rl`; `modal billing summary` per month; `modal billing
+  rates`. Hours are read from the memory charge (40 GiB at $0.008 a GiB-hour).
+
+  | Day | Apps' GPU | Billed hours | GPU, $ an hour | GPU $ | CPU $ | Memory $ | Total $ |
+  |---|---|---|---|---|---|---|---|
+  | 2026-11-25 | A100-40GB | 0.90 | 2.10 | 1.89 | 0.21 | 0.29 | 2.39 |
+  | 2026-11-27 | A100-80GB | 0.73 | 2.50 | 1.82 | 0.16 | 0.23 | 2.22 |
+  | 2026-12-01 | A100-80GB | 3.58 | 2.50 | 8.95 | 0.78 | 1.15 | 10.87 |
+  | 2026-12-16 | A100-80GB | 0.80 | 2.69 | 2.16 | 0.18 | 0.26 | 2.59 |
+  | 2026-12-17 | A100-80GB | 36.77 | 2.69 | 98.92 | 7.72 | 11.77 | 118.40 |
+  | 2026-12-18 | A100-80GB | 24.87 | 2.69 | 66.90 | 4.75 | 7.96 | 79.61 |
+  | All | | 67.65 | | 180.63 | 13.80 | 21.65 | 216.08 |
+
+  - **Against the ledger.** The ledger held $203.12 for the same 27 launches (main
+    $2.35, fallback $200.77), 66.78 + 0.9 hours entered by hand. Modal billed $12.96
+    more, 6.4%: main $2.39, fallback $213.69.
+  - **Prices.** `modal/budget.yaml` had the prices read from modal.com/pricing on
+    2026-11-25: A100-80GB $2.50 an hour, H100 $3.95. The bill shows $2.50 on 2026-12-01
+    and $2.69 from 2026-12-16. `modal billing rates` today: A100-80GB $2.69, A100-40GB
+    $2.19, H100 $4.29, L4 $0.74, CPU $0.0473 a core, memory $0.008 a GiB. Every grid
+    run was approved and settled at the old A100 price: $3.01 an hour for the container
+    where Modal charged $3.20.
+  - **After reconciling** (D-059): main $2.39 of $30, $27.61 left; fallback $213.69 of
+    $250, $36.31 left.
+  - **The workspace beyond this project.** Credits applied by Modal: $151.95 in
+    September, $84.20 in October, $13.51 in November, $211.59 in December so far. In
+    November and December other apps in the workspace account for $8.92 (two L4
+    benchmarks on 2026-11-01, one H100 notebook on 2026-11-26, two small ones). Volume
+    storage is metered at $29.50 for November and $23.02 for December so far, for the
+    whole workspace, and is wholly offset by Modal's free storage; nothing has been
+    billed in money. The balance of credit is not in the CLI (Q39).
+  - **What a run keeps on the Volume.** `q05b__c1__s0` holds four checkpoints (steps
+    100, 200, 275, 300; D-024) and its logs.
+- **Possible explanation:** most of the difference is the price (7.6% on the A100-80GB,
+  on about $168 of GPU time since 2026-12-16, is about $12); the rest is hours rounded
+  by hand to two decimals and the time a container spends before and after the run.
+- **Follow-up:** D-059: prices updated, each launch tied to its Modal app, Modal's bill
+  recorded per launch from now on. Storage: a 7B run's checkpoints would be far larger
+  than these; to be measured before such a run is planned.
+
+## O-058 — P5 smoke test: C3 runs on the pinned stack on one H100; a stopped container is replaced and the run resumes from its checkpoint; three launches, $4.45 billed
+
+- **Date:** 2026-12-19
+- **Phase:** P5
+- **Run id(s):** p5_smoke_c3_qwen05b_gsm8k_s0, p5_smoke_c3stop_qwen05b_gsm8k_s0 (the same
+  configuration, hash 388390af5e27; 20 steps of C3, seed 0, a checkpoint every 5 steps,
+  D-061). Main line, Modal H100:1, `--max-hours 1.0 --max-usd 5`.
+- **What was seen** (logs in `results/raw/<run_id>/`; `modal_attempts.jsonl` there;
+  `modal/ledger.jsonl`; `modal billing report --start 2026-12-19 -r h`):
+
+  | Launch | Run | Containers | What happened | Hours | Hours x rate | Billed by Modal |
+  |---|---|---|---|---|---|---|
+  | 97415b3fd019 | p5_smoke_c3 | 1 | the test suite failed in the container after 41 seconds; the run was not started | 0.011 | $0.05 | $0.15 |
+  | 8a7a402e7f96 | p5_smoke_c3 | 1 | 20 steps, finished; not stopped (see below) | 0.308 | $1.48 | $1.68 |
+  | 2df99aaab4ef | p5_smoke_c3stop | 2 | stopped after the step-10 checkpoint; resumed by itself; finished | 0.530 | $2.54 | $2.62 |
+
+  - **The first launch** failed one test, `test_the_repo_table_is_the_repo_ledger`
+    (new today): it read `results/modal_ledger.csv`, which is not part of the image.
+    320 other tests passed there. The test now skips where the ledger is absent. The
+    run was not started, as the app is written to do.
+  - **The second launch was meant to be stopped and was not.** `modal container stop`
+    asks for confirmation and aborted without a terminal ("Rerun with --yes"). The run
+    went through all 20 steps in one container: the first complete run of C3.
+  - **The third launch is the forced stop.** A second run file with the same
+    configuration (the first run was finished, so launching it again would have had
+    nothing to resume). The step-10 checkpoint was saved at 09:43:33 UTC; `modal
+    container stop --yes ta-01MA6T007VFZHNPJ9ESQ2WRQ5R` at 09:44:18; the container
+    recorded `interrupted` at 09:44:25; Modal started the same call in a new container
+    (ta-01MA6V0M3GDC5RZMM07NPW2BJR, another region) at 09:44:44, with 2,522 of the
+    3,600 approved seconds left by its own count; `launch.py` found `global_step_10`
+    and verl loaded model, optimizer and RNG state from it at 09:52:55; steps 11 to 20
+    ran; finished 09:58:34, exit code 0. `metrics.jsonl` has steps 1 to 20 once each and
+    `run_meta.json` two launches. Nobody relaunched anything.
+  - **C3 itself (recorded, no comparison drawn).** vLLM started with `--quantization
+    fp8` (E4M3, dynamic activations, 128 x 128 weight blocks) and took the trainer's
+    weights at every step. Unstopped run, mean over the 20 steps: |log ratio| 0.0816,
+    k3 KL 0.0158, share of tokens with |log ratio| > 0.1 0.231, largest importance ratio
+    14.0 on average (37.6 at most); reward 0.041 to 0.264; validation strict 0.012 at
+    step 0 and 0.320 at step 20 (flex 0.412 and 0.386). The stopped run: |log ratio|
+    0.0762 over steps 1 to 10 and 0.0850 over 11 to 20 (unstopped: 0.0770 and 0.0863);
+    strict 0.018 and 0.302 (flex 0.448 and 0.358). For scale, the 20-step C1 smoke run
+    on an A100 (p3_smoke_c1full) had |log ratio| 0.0145, k3 KL 0.0006 and a share of
+    0.035. Every required metric was logged at every step in both runs.
+  - **The two runs are not step-for-step identical** though seed and configuration
+    are: rewards differ by up to 0.029 over steps 1 to 10, and the step-0 validation,
+    greedy on the same pretrained weights, gives strict 0.012 and 0.018, flex 0.412
+    and 0.448.
+  - **Speed.** Unstopped run: 25.2 seconds a step over the 20 steps, 22.6 without the
+    four steps that saved a checkpoint (33.8 to 38.6 seconds each). The stopped run's
+    first container was slower, 35.3 seconds a step over steps 1 to 10; its second,
+    26.2 over 11 to 20. A container spent about 8 to 12 minutes before its first
+    training step (start, tests in the first one, model load, vLLM, the validation).
+    The C1 smoke run on an A100 took 26.8 seconds a step; the first 20 steps are the
+    slowest of a run (the C1 grid runs averaged 22.2 over 300).
+  - **Cost.** Modal billed $4.45 for the three launches against $4.07 by hours x the
+    rate in `budget.yaml`, 9% more. Main line: $6.84 of $130. Since the credit was read:
+    $4.45 of the $1,615 at which to stop and ask.
+  - **The guard.** `modal_budget.py` refused the same launch with `--max-usd 4`
+    ("worst case $4.80 (1.0 h x $4.80/h) is above --max-usd $4.00") and, estimated
+    from the measured 25.2 seconds a step, with `--max-usd 1` ("estimated $1.87 ... is
+    above --max-usd $1.00"); it approved the estimate under `--max-usd 2`. These were
+    checks without `--record`: nothing was written or launched.
+  - **A validation with no home.** The resumed container validated the weights it
+    loaded, at step 10, as verl does on a resume. Step 10 is not a validation step, so
+    there was no original to compare with and the trainer treated it as an ordinary
+    validation: its text is in `validation/10.jsonl` (strict 0.040), no resume check was
+    written, and no row of `metrics.jsonl` or of the summary carries it. Nothing was
+    overwritten. `validation_problems.parquet` holds its 500 rows (Q43).
+- **Possible explanation:** the difference between the two runs: FP8 with on-the-fly
+  activation quantisation in vLLM on two different H100 hosts (three regions across
+  the three containers), and sampling in vLLM is not bit-reproducible across hosts
+  in the other conditions either (the grid's step-0 values differ between launches,
+  D-055); not looked into further. The bill above hours x rate: a container is
+  billed from before the app's first record to after its last.
+- **Not shown:** the 8-hour limit itself. No container reached a time limit, so the
+  path where the run is stopped from inside and the call retried has not run on Modal;
+  only the stopped-container path has. The 85% stop is unit-tested only.
+- **Follow-up:** the six 0.5B runs on the H100 can be estimated from 23 to 25 seconds a
+  step: about 2.2 to 2.4 hours and $10.50 to $11.50 a run, $63 to $69 for six, inside
+  the $123.16 left on the main line. C1 on the H100 has not been run; CLAUDE.md asks
+  for its own smoke test first. Q43.

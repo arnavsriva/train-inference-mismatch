@@ -441,3 +441,27 @@ def test_p3_smoke_runs():
     assert not {r["config_hash"][:8] for r in runs.values()} & {"f118eae7", "90a26a52"}
     # Same settings as the P2 smoke test apart from the condition (and the phase, which is not hashed).
     assert runs["p3_smoke_c1_qwen05b_gsm8k_s0"]["config_hash"] == rc.resolve(rc.CONFIG_DIR / "runs" / "p2_smoke_c1_qwen05b_gsm8k_s0.yaml")["config_hash"]
+
+
+def test_only_a_smoke_test_may_set_its_checkpoint_interval(tmp_path):
+    """D-061: every run checkpoints as base.yaml says (25 steps); a smoke test may say otherwise."""
+    smoke = rc.resolve(rc.CONFIG_DIR / "runs" / "p5_smoke_c3_qwen05b_gsm8k_s0.yaml")
+    assert smoke["verl"]["trainer.save_freq"] == 5 and smoke["condition"]["id"] == "C3"
+    assert smoke["verl"]["trainer.test_freq"] == 25 and smoke["run"]["total_steps"] == 20
+    grid = rc.resolve(rc.CONFIG_DIR / "runs" / "q05b__c1__s0.yaml")
+    assert grid["verl"]["trainer.save_freq"] == 25
+
+    def run_file(**keys):
+        run = {"run_id": "x", "phase": "P5", "condition": "c1", "model": "qwen2.5-0.5b", "seed": 0, "total_steps": 20, **keys}
+        path = tmp_path / "x.yaml"
+        path.write_text("".join(f"{k}: {v}\n" for k, v in run.items()))
+        return path
+
+    with pytest.raises(rc.ConfigError, match="save_freq is for smoke tests only"):
+        rc.resolve(run_file(purpose="grid", save_freq=5))
+    with pytest.raises(rc.ConfigError, match="save_freq is for smoke tests only"):
+        rc.resolve(run_file(save_freq=5))  # no purpose: held to the grid's rules
+    with pytest.raises(rc.ConfigError, match="whole number of steps"):
+        rc.resolve(run_file(purpose="smoke", save_freq=0))
+    # The interval is part of what the run is: its hash differs from the same run without it.
+    assert rc.resolve(run_file(purpose="smoke", save_freq=5))["config_hash"] != rc.resolve(run_file(purpose="smoke"))["config_hash"]

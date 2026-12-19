@@ -1,0 +1,172 @@
+#!/usr/bin/env python
+"""Bring a Modal run home: logs, ledger, summary.
+
+    python scripts/modal_sync.py [<run_id> ...] [--no-summary]
+
+For each run (default: every run with a launch that is not settled yet, or whose bill may
+still be incomplete):
+  1. copies its logs from the Volume into results/raw/<run_id>/ (scripts/modal_fetch.py);
+  2. settles each of its launches that has ended, with the hours its containers ran
+     (results/raw/<run_id>/modal_attempts.jsonl, written by modal/app.py);
+  3. records what Modal billed for each launch's app (`modal billing report`), which is
+     the cost that counts against the cap from then on (scripts/modal_budget.py).
+Then it re-grades the validation text and rebuilds results/summary.parquet
+(scripts/regrade_validation.py, scripts/build_summary.py; DECISIONS.md D-044: the
+summary has one writer, and rebuilding it is safe to repeat).
+
+Modal reports cost for whole hours only, so a bill read within an hour or two of a run's
+end can be short. Run this again later: a bill that has grown is recorded again and the
+latest record counts. Launches made before app ids were recorded (before D-059) have no
+bill of their own; their budget lines were reconciled with Modal's bill once.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+import modal_budget  # noqa: E402
+import modal_fetch  # noqa: E402
+from modal_launch import modal_command  # noqa: E402
+
+HOURLY_REPORT_DAYS = 7  # Modal's limit for an hourly report; a daily one may span 31 days
+DAILY_REPORT_DAYS = 31
+# A bill read sooner than this after a launch ended may still be missing its last hours.
+BILL_SETTLES_AFTER = dt.timedelta(hours=3)
+
+
+def billing_rows(start: dt.date, hourly: bool) -> list[dict]:
+    """Modal's billing report from `start` to now: one row per app, interval and resource."""
+    command = [*modal_command(), "billing", "report", "--start", start.isoformat(), "--json"]
+    if hourly:
+        command += ["--resolution", "h"]
+    out = subprocess.run(command, capture_output=True, text=True, cwd=REPO_ROOT)
+    if out.returncode != 0:
+        raise SystemExit(f"`modal billing report` failed: {(out.stderr or out.stdout).strip()[-400:]}")
+    return json.loads(out.stdout)
+
+
+def billed_by_app(rows: list[dict]) -> dict[str, float]:
+    """USD per app id, summed over every interval and resource of a billing report."""
+    totals: dict[str, float] = {}
+    for row in rows:
+        totals[row["object_id"]] = totals.get(row["object_id"], 0.0) + float(row["cost"])
+    return totals
+
+
+def report_for(since: dt.date, today: dt.date) -> dict[str, float]:
+    """USD per app for launches made on or after `since`, at the finest resolution Modal allows."""
+    age = (today - since).days
+    if age < HOURLY_REPORT_DAYS:
+        return billed_by_app(billing_rows(since, hourly=True))
+    if age < DAILY_REPORT_DAYS:
+        return billed_by_app(billing_rows(since, hourly=False))
+    raise SystemExit(f"a launch from {since} is older than Modal's {DAILY_REPORT_DAYS}-day report; read its bill on the dashboard")
+
+
+def read_attempts(run_id: str) -> list[dict]:
+    path = modal_fetch.run_dir(run_id) / "modal_attempts.jsonl"
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+def open_approvals(ledger: list[dict], now: dt.datetime) -> list[dict]:
+    """Approvals that were launched and still need something: settling, or a (fuller) bill."""
+    launched = {r["approval_id"] for r in ledger if r["event"] == "launched"}
+    settled = {r["approval_id"]: r for r in ledger if r["event"] == "settled"}
+    todo = []
+    for approval in (r for r in ledger if r["event"] == "approved" and r["approval_id"] in launched):
+        aid = approval["approval_id"]
+        if aid not in settled:
+            todo.append(approval)
+        elif modal_budget.app_of(aid, ledger):
+            bills = [r for r in ledger if r["event"] == "billed" and r["approval_id"] == aid]
+            complete_after = dt.datetime.fromisoformat(settled[aid]["time_utc"]) + BILL_SETTLES_AFTER
+            if not bills or (dt.datetime.fromisoformat(bills[-1]["time_utc"]) < complete_after <= now):
+                todo.append(approval)
+    return todo
+
+
+def settle_from_attempts(approval: dict, attempts: list[dict], force: bool = False) -> str:
+    """Settle one launch from its attempt records, if they say it has ended. Returns what happened."""
+    aid = approval["approval_id"]
+    summary = modal_budget.attempts_summary(attempts, aid)
+    if summary is None:
+        return "no attempt record on the Volume (yet)"
+    if summary["ended"] not in modal_budget.ATTEMPT_FINAL and not force:
+        state = f"attempt {summary['attempts']} " + ("is running or was cut off" if summary["ended"] is None else f"ended ({summary['ended']}) and resumes")
+        return f"not settled: {state}; pass --settle-unfinished once the app has stopped"
+    hours = round(summary["hours"], 3)
+    record = modal_budget.settle(aid, hours, attempts=summary["attempts"], ended=summary["ended"], hours_from="modal_attempts.jsonl")
+    return f"settled: {hours} h in {summary['attempts']} container(s), ended {summary['ended']}; hours x rate ${record['actual_usd']:.2f}"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("run_ids", nargs="*", help="default: every run with a launch that is not settled or not fully billed")
+    parser.add_argument("--no-fetch", action="store_true", help="use the logs already in results/raw/")
+    parser.add_argument("--no-summary", action="store_true", help="do not re-grade and rebuild results/summary.parquet")
+    parser.add_argument("--settle-unfinished", action="store_true", help="settle a launch whose last container left no final record (the app must have stopped)")
+    args = parser.parse_args()
+
+    now = modal_budget.now()
+    ledger = modal_budget.read_ledger()
+    todo = [a for a in open_approvals(ledger, now) if not args.run_ids or a["run_id"] in args.run_ids]
+    run_ids = args.run_ids or sorted({a["run_id"] for a in todo})
+    if not run_ids:
+        print("nothing to sync: every launch in the ledger is settled and billed")
+    for run_id in run_ids:
+        if not args.no_fetch:
+            missing = modal_fetch.fetch(run_id)
+            print(f"{run_id}: fetched into {modal_fetch.run_dir(run_id)}" + (f"; not on the Volume (yet): {missing}" if missing else ""))
+        attempts = read_attempts(run_id)
+        for approval in (a for a in todo if a["run_id"] == run_id):
+            if not any(r["event"] == "settled" and r["approval_id"] == approval["approval_id"] for r in modal_budget.read_ledger()):
+                print(f"  {approval['approval_id']}  {settle_from_attempts(approval, attempts, args.settle_unfinished)}")
+
+    ledger = modal_budget.read_ledger()
+    settled = {r["approval_id"] for r in ledger if r["event"] == "settled"}
+    to_bill = [a for a in todo if a["approval_id"] in settled and modal_budget.app_of(a["approval_id"], ledger)]
+    if to_bill:
+        since = min(dt.datetime.fromisoformat(a["time_utc"]).date() for a in to_bill)
+        bill = report_for(since, now.date())
+        for approval in to_bill:
+            aid, app_id = approval["approval_id"], modal_budget.app_of(approval["approval_id"], ledger)
+            if app_id not in bill:
+                print(f"  {aid}  Modal's report has no cost for {app_id} yet; run this again in an hour or two")
+                continue
+            # Read after the bill is complete: recorded even if unchanged, which closes the launch.
+            settled_at = next(r["time_utc"] for r in ledger if r["event"] == "settled" and r["approval_id"] == aid)
+            complete = now >= dt.datetime.fromisoformat(settled_at) + BILL_SETTLES_AFTER
+            record = modal_budget.record_billed(aid, bill[app_id], confirm=complete)
+            print(f"  {aid}  Modal billed ${bill[app_id]:.2f} for {app_id}" + ("" if record else " (already recorded)"))
+    for approval in todo:
+        if modal_budget.app_of(approval["approval_id"], ledger) is None and approval["approval_id"] in settled:
+            print(f"  {approval['approval_id']}  launched before app ids were recorded: no bill of its own")
+
+    ledger = modal_budget.read_ledger()
+    for approval in todo:
+        usd, source = modal_budget.cost_of(approval, ledger)
+        print(f"ledger: {approval['run_id']} {approval['approval_id']} on {approval['n_gpus']} x {approval['gpu']}: ${usd:.2f} ({source})")
+
+    if args.no_summary:
+        return 0
+    for script in ("regrade_validation.py", "build_summary.py"):
+        print(f"$ python scripts/{script}", flush=True)
+        code = subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / script)], cwd=REPO_ROOT).returncode
+        if code != 0:
+            print(f"FAILED: scripts/{script} exited with code {code}")
+            return code
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

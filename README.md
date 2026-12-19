@@ -25,7 +25,7 @@ configs/runs/         one YAML per run: id, phase, condition, model, seed, steps
 src/mismatch_rl/      library code (metrics, trainer hook, run logging, config resolution,
                       learning-curve fit)
 scripts/              env_check.py, launch.py, wandb_sync.py, build_summary.py, plot_mismatch.py,
-                      plot_training.py, modal_budget.py, modal_launch.py, modal_fetch.py,
+                      plot_training.py, modal_budget.py, modal_launch.py, modal_fetch.py, modal_sync.py,
                       make_grid.py, status.py, quicklook.py, build_resume_checks.py
 notebooks/            colab_runner.ipynb
 modal/                Modal app, budget rules and spending ledger
@@ -79,7 +79,8 @@ seed, and none changes without a new decision entry.
 GPU type (D-019): grid runs use an A100, the 80GB model where there is one. The launcher
 refuses to start a run on any other GPU unless the run is a smoke test (`purpose: smoke`,
 which may use an L4) or its YAML names the GPU type with `allow_gpu` (C3 and its matched C1
-baseline set `allow_gpu: H100`). The GPU each run used is a column of the summary.
+baseline set `allow_gpu: H100`). The GPU each run used and the platform it ran on (`gpu`, `platform`: modal, colab or local)
+are columns of the summary.
 
 Outputs go to `$RESULTS_DIR/raw/<run_id>/` (default `results/raw/`, not in git):
 
@@ -210,13 +211,17 @@ the launcher stops with an error.
 ## Running on Modal
 
 ```bash
-python scripts/modal_launch.py --config configs/runs/<run_id>.yaml --gpu A100-40GB --max-hours 2.5
-python scripts/modal_fetch.py <run_id>          # copy the logs back into results/raw/
+python scripts/modal_launch.py --config configs/runs/<run_id>.yaml --gpu H100 --max-hours 2.5 --max-usd 12
+python scripts/modal_sync.py <run_id>           # logs back, ledger settled with Modal's bill, summary rebuilt
 ```
 
 The launcher refuses unless `scripts/modal_budget.py` approves: the run must belong on
-Modal and its worst-case cost must fit in the cap of its budget line in `modal/budget.yaml`.
-There are two lines. The main line ($30) is for multi-GPU runs, FP8 (C3) and the listed
+Modal, and its worst-case cost must be within `--max-usd` and fit in the cap of its budget
+line in `modal/budget.yaml`. It also refuses a launch that would take spending past 85% of
+the Modal credit recorded there. A container runs for at most 8 hours; a longer run, or one
+whose container is stopped, resumes in a new container from its latest checkpoint. The
+ledger is `modal/ledger.jsonl`; `results/modal_ledger.csv` is the same as a table.
+There are two lines. The main line ($130) is for multi-GPU runs, FP8 (C3) and the listed
 exceptions, which include C3's matched C1 baseline on an H100. The fallback line ($250) is
 for single-GPU runs moved from Colab: only after Colab has failed to assign an A100 for 24
 hours or its quota is exhausted, only in a batch the user approved, only on an A100 80GB,
@@ -226,5 +231,5 @@ and DECISIONS.md D-017, D-019 and D-020.
 ## Rules
 
 `CLAUDE.md` is the source of truth. In short: one YAML per run; a 20-step smoke test before
-any full run; checkpoint every 25 steps; missing metrics mean a failed run; figures come
+any full run; checkpoint every 25 steps (a smoke test's run file may set `save_freq`, D-061); missing metrics mean a failed run; figures come
 only from `results/summary.parquet`; results are never edited by hand.

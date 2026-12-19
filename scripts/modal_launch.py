@@ -1,18 +1,26 @@
 #!/usr/bin/env python
 """Launch one run on Modal, after the budget check approves its cost.
 
-    python scripts/modal_launch.py --config configs/runs/<run_id>.yaml --gpu A100-40GB --max-hours 2.5
+    python scripts/modal_launch.py --config configs/runs/<run_id>.yaml --gpu H100 --max-hours 2.5 [--max-usd 12]
 
 Steps: scripts/modal_budget.py approves and records the launch (or refuses, and nothing
 starts); then `modal run --detach modal/app.py` starts the container with exactly the
-approved GPU type and timeout. The container's function is spawned, so this command
-returns as soon as the run has started and the run continues whatever happens to this
-machine (DECISIONS.md D-049). It prints the app id (ap-...) and the function call id
-(fc-...). Follow or re-read the console with `modal app logs <ap-...>`; the run is over
-when that shows "[modal] launch.py exited with code <n>".
+approved GPU type, GPU count and hours. The container's function is spawned, so this
+command returns as soon as the run has started and the run continues whatever happens to
+this machine (DECISIONS.md D-049). It prints the app id (ap-...) and the function call id
+(fc-...), which are also written to the ledger. Follow or re-read the console with
+`modal app logs <ap-...>`; the run is over when that shows "[modal] attempt <n> ended:
+finished" (or failed).
 
-Fetch results afterwards with scripts/modal_fetch.py <run_id>, and settle the ledger with
-scripts/modal_budget.py --settle <approval_id> --actual-hours <h>.
+--max-hours is what the launch may use in all. A container runs for at most 8 hours of it
+(--attempt-hours lowers that); then the run resumes in a new container by itself
+(modal/app.py, DECISIONS.md D-059). --max-usd refuses the launch if its cost is above that
+many dollars: with --sec-per-step (a measured speed) the cost is the estimate, the run's
+steps x seconds per step plus overhead, at the hourly rate; without it, the worst case,
+hourly rate x --max-hours.
+
+Afterwards scripts/modal_sync.py <run_id> fetches the logs, settles the ledger with the
+hours used and Modal's bill, and rebuilds results/summary.parquet.
 """
 
 from __future__ import annotations
@@ -47,17 +55,23 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--gpu", required=True)
-    parser.add_argument("--max-hours", required=True, type=float)
+    parser.add_argument("--max-hours", required=True, type=float, help="hours the launch may use in all")
+    parser.add_argument("--max-usd", type=float, help="refuse if the cost (the estimate with --sec-per-step, else the worst case) is above this many dollars")
+    parser.add_argument("--sec-per-step", type=float, help="measured seconds per training step, to estimate the launch from")
+    parser.add_argument("--attempt-hours", type=float, help="hours per container before the run resumes in a new one (default 8)")
     args = parser.parse_args()
 
     try:
-        record = modal_budget.approve(args.config, args.gpu, args.max_hours)
+        record = modal_budget.approve(
+            args.config, args.gpu, args.max_hours, max_usd=args.max_usd, attempt_hours=args.attempt_hours, sec_per_step=args.sec_per_step
+        )
     except modal_budget.BudgetRefused as e:
         print(f"REFUSED: {e}")
         return 1
     print(
         f"APPROVED {record['approval_id']}: {record['run_id']} on {record['n_gpus']} x {record['gpu']}, "
-        f"${record['hourly_usd']:.2f}/h, timeout {record['max_hours']} h, worst case ${record['worst_case_usd']:.2f} "
+        f"${record['hourly_usd']:.2f}/h, at most {record['max_hours']} h in containers of {record['attempt_hours']:g} h, "
+        f"worst case ${record['worst_case_usd']:.2f} "
         f"({record['budget_line']} line: cap ${record['cap_usd']:.2f}, committed before ${record['committed_before_usd']:.2f})"
     )
     env = dict(os.environ, MISMATCH_MODAL_APPROVAL=record["approval_id"])

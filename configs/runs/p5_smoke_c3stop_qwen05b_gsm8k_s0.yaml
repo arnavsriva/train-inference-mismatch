@@ -1,0 +1,14 @@
+# P5 smoke test, second run: the same 20 steps of C3 on one H100 on Modal as
+# p5_smoke_c3_qwen05b_gsm8k_s0 (same config hash), this time with the container stopped
+# after the step-10 checkpoint. The first run ran through unstopped: the stop command
+# was refused for want of a confirmation flag (OBSERVATIONS.md O-058).
+run_id: p5_smoke_c3stop_qwen05b_gsm8k_s0
+phase: P5
+purpose: smoke
+condition: c3
+model: qwen2.5-0.5b
+seed: 0
+total_steps: 20
+hist_freq: 10
+# Smoke tests only (D-061): a checkpoint every 5 steps, so that the stop finds one to resume from.
+save_freq: 5

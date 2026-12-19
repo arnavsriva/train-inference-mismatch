@@ -32,7 +32,10 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONFIG_DIR = REPO_ROOT / "configs"
 
-RUN_KEYS = {"run_id", "phase", "purpose", "condition", "model", "seed", "total_steps", "hist_freq", "allow_gpu"}
+RUN_KEYS = {"run_id", "phase", "purpose", "condition", "model", "seed", "total_steps", "hist_freq", "allow_gpu", "save_freq"}
+# A smoke test may checkpoint more often than base.yaml's every 25 steps, so that a 20-step
+# run has something to resume from (DECISIONS.md D-061). No other run may set it.
+SAVE_FREQ_KEY = "trainer.save_freq"
 REQUIRED_RUN_KEYS = {"run_id", "phase", "condition", "model", "seed", "total_steps"}
 DEFAULT_HIST_FREQ = 100
 
@@ -214,6 +217,11 @@ def resolve(run_path: Path, config_dir: Path = CONFIG_DIR) -> dict:
         raise ConfigError(f"{run_path}: missing keys: {sorted(missing)}")
     if "allow_gpu" in run and not (isinstance(run["allow_gpu"], str) and run["allow_gpu"].strip()):
         raise ConfigError(f"{run_path}: allow_gpu must be a GPU type such as H100, got {run['allow_gpu']!r}")
+    if "save_freq" in run:
+        if run.get("purpose") not in ANY_GPU_PURPOSES:
+            raise ConfigError(f"{run_path}: save_freq is for smoke tests only; every other run checkpoints as base.yaml says (D-061)")
+        if not (isinstance(run["save_freq"], int) and not isinstance(run["save_freq"], bool) and run["save_freq"] >= 1):
+            raise ConfigError(f"{run_path}: save_freq must be a whole number of steps, got {run['save_freq']!r}")
     if Path(run_path).stem != run["run_id"]:
         raise ConfigError(f"{run_path}: file name must match run_id {run['run_id']!r}")
     return resolve_run(run, config_dir)
@@ -246,6 +254,8 @@ def resolve_run(run: dict, config_dir: Path = CONFIG_DIR) -> dict:
     if problems := off_policy_problems(verl):
         raise ConfigError("mismatch must be the only off-policy source (D-013): " + "; ".join(problems))
     verl.update({key: run["seed"] for key in SEED_KEYS})
+    if "save_freq" in run:
+        verl[SAVE_FREQ_KEY] = run["save_freq"]
 
     task = dict(base.get("task") or {})
     if task.get("val_ids"):

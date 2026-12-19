@@ -1,0 +1,14 @@
+# P5 smoke test: 20 steps of C3 (vLLM FP8 rollouts, trainer bf16) on one H100 on Modal.
+# The first run of C3 on the pinned stack (DECISIONS.md D-034 left FP8 with weight sync
+# unverified), and the test of the Modal path of D-059: the container is stopped part of
+# the way through and the run must come back by itself in a new one.
+run_id: p5_smoke_c3_qwen05b_gsm8k_s0
+phase: P5
+purpose: smoke
+condition: c3
+model: qwen2.5-0.5b
+seed: 0
+total_steps: 20
+hist_freq: 10
+# Smoke tests only (D-061): a checkpoint every 5 steps, so that the stop finds one to resume from.
+save_freq: 5

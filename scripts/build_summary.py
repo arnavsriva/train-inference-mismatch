@@ -47,7 +47,7 @@ from mismatch_rl.runlog import METRICS_FILE, VAL_ACC_FLEX, read_metrics  # noqa:
 VAL_ACC_STRICT, VAL_ACC_FLEX_V1, VAL_TEXT_SOURCE = "val_acc_strict", "val_acc_flex_v1", "val_text_source"
 VAL_TRUNCATED_FRAC = "val_truncated_frac"
 TEXT_COLUMNS = [VAL_TEXT_SOURCE]  # not numbers
-META_COLUMNS = ["run_id", "phase", "purpose", "condition", "model", "seed", "total_steps", "config_hash", "git_commit", "git_dirty", "gpu"]
+META_COLUMNS = ["run_id", "phase", "purpose", "condition", "model", "seed", "total_steps", "config_hash", "git_commit", "git_dirty", "gpu", "platform"]
 INDEX_COLUMNS = ["run_id", "step", "kind"]
 
 
@@ -98,6 +98,12 @@ def apply_regrade(rows: list[dict], run_dir: Path, problems: pd.DataFrame) -> li
     return told
 
 
+def platform_of(launch: dict) -> str:
+    """Where one launch ran, from what scripts/launch.py recorded: modal, colab or local."""
+    platform = launch.get("platform") or {}
+    return "modal" if platform.get("modal") else "colab" if platform.get("colab_release") else "local"
+
+
 def run_rows(run_dir: Path) -> list[dict] | None:
     """One row per logged record of a run, as the run logged it; None if the run has no logs."""
     metrics_path, meta_path = run_dir / METRICS_FILE, run_dir / "run_meta.json"
@@ -119,6 +125,7 @@ def run_rows(run_dir: Path) -> list[dict] | None:
         # Every GPU the run used, in launch order: one name unless a relaunch landed on
         # other hardware. GPU type is on every row (DECISIONS.md D-019).
         "gpu": " + ".join(dict.fromkeys(g["name"] for launch in meta["launches"] for g in launch.get("gpu") or [])) or None,
+        "platform": " + ".join(dict.fromkeys(platform_of(launch) for launch in meta["launches"])) or None,
     }
     rows = []
     for record in read_metrics(metrics_path):

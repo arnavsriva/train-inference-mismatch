@@ -57,7 +57,9 @@ def ledger(tmp_path, monkeypatch):
 def test_hourly_rate_is_gpu_plus_cpu_plus_memory():
     # 0.000583*3600 + 4*0.0000131*3600 + 40*0.00000222*3600
     assert mb.hourly_rate(BUDGET, "A100-40GB") == pytest.approx(2.0988 + 0.18864 + 0.31968)
-    assert mb.hourly_rate(BUDGET, "L4", n_gpus=2) == pytest.approx(2 * 0.7992 + 0.18864 + 0.31968)
+    # The container's cores and memory are per GPU (D-059): two GPUs, twice of each.
+    assert mb.hourly_rate(BUDGET, "L4", n_gpus=2) == pytest.approx(2 * (0.7992 + 0.18864 + 0.31968))
+    assert mb.container_size(BUDGET, 1) == (4, 40) and mb.container_size(BUDGET, 4) == (16, 160)
     with pytest.raises(mb.BudgetRefused, match="no price"):
         mb.hourly_rate(BUDGET, "B200")
 
@@ -212,3 +214,200 @@ def test_c3_goes_to_an_h100_only():
     assert mb.belongs_on_modal(c3, BUDGET, "H100") == ("FP8 rollouts (condition C3)", "main")
     with pytest.raises(mb.BudgetRefused, match="H100 only"):
         mb.belongs_on_modal(c3, BUDGET, "A100-80GB")
+
+
+# --- A dollar limit per launch, containers of at most 8 hours, and Modal's bill (D-059) ---
+
+
+def test_a_launch_above_max_usd_is_refused():
+    # 2.5 h on an A100 40GB is $6.52 at the worst.
+    with pytest.raises(mb.BudgetRefused, match=r"worst case \$6.52 .* is above --max-usd \$5.00"):
+        mb.evaluate(CHECK, "A100-40GB", 2.5, budget=BUDGET, ledger=[], max_usd=5.0)
+    r = mb.evaluate(CHECK, "A100-40GB", 2.5, budget=BUDGET, ledger=[], max_usd=7.0)
+    assert r["max_usd"] == 7.0 and r["worst_case_usd"] == pytest.approx(6.52, abs=0.01)
+    assert mb.evaluate(CHECK, "A100-40GB", 2.5, budget=BUDGET, ledger=[])["max_usd"] is None
+
+
+def test_max_usd_does_not_lift_the_cap():
+    spent = [{"event": "approved", "approval_id": "a", "worst_case_usd": 25.0}]
+    with pytest.raises(mb.BudgetRefused, match="exceeds what is left"):
+        mb.evaluate(CHECK, "A100-40GB", 2.5, budget=BUDGET, ledger=spent, max_usd=100.0)
+
+
+def test_a_container_runs_for_at_most_eight_hours():
+    r = mb.evaluate(CHECK, "A100-40GB", 2.5, budget=BUDGET, ledger=[])
+    assert r["attempt_hours"] == 8.0
+    assert mb.container_timeout_seconds(2.5, 8.0) == 9000  # a short launch: its own hours
+    assert mb.container_timeout_seconds(20.0, 8.0) == 8 * 3600
+    assert [mb.attempts_needed(h, 8.0) for h in (0.5, 8.0, 8.1, 16.0, 24.0)] == [1, 1, 2, 2, 3]
+    # A shorter container can be asked for, a longer one cannot; nor more than ten containers.
+    assert mb.evaluate(CHECK, "A100-40GB", 1.0, budget=BUDGET, ledger=[], attempt_hours=0.25)["attempt_hours"] == 0.25
+    with pytest.raises(mb.BudgetRefused, match="--attempt-hours must be between 0 and 8"):
+        mb.evaluate(CHECK, "A100-40GB", 2.5, budget=BUDGET, ledger=[], attempt_hours=9.0)
+    with pytest.raises(mb.BudgetRefused, match="the limit is 10"):
+        mb.evaluate(CHECK, "A100-40GB", 2.5, budget=BUDGET, ledger=[], attempt_hours=0.2)
+    assert mb.evaluate(CHECK, "A100-40GB", 2.5, budget={**BUDGET, "attempt_hours": 2}, ledger=[])["attempt_hours"] == 2.0
+
+
+def test_the_hours_of_a_launch_count_from_its_first_container():
+    start = mb.dt.datetime(2026, 12, 19, 12, 0, tzinfo=mb.dt.timezone.utc)
+    hours = lambda h: mb.dt.timedelta(hours=h)  # noqa: E731
+    # 20 approved hours, containers of 8: the first runs to 5 minutes before its timeout and is resumed.
+    first = mb.attempt_plan(20.0, 8.0, start, start)
+    assert first["run_seconds"] == 8 * 3600 - 300 and not first["ends_the_approval"]
+    second = mb.attempt_plan(20.0, 8.0, start, start + hours(8))
+    assert second["run_seconds"] == 8 * 3600 - 300 and not second["ends_the_approval"]
+    # The third has 4 hours left: it stops a minute before they end and is not resumed.
+    third = mb.attempt_plan(20.0, 8.0, start, start + hours(16))
+    assert third["run_seconds"] == 4 * 3600 - 60 and third["ends_the_approval"]
+    # Nothing left: do not start.
+    assert mb.attempt_plan(20.0, 8.0, start, start + hours(20))["run_seconds"] == 0
+    assert mb.attempt_plan(20.0, 8.0, start, start + hours(30))["run_seconds"] == 0
+    # A launch shorter than one container: its own hours, less the minute.
+    assert mb.attempt_plan(1.0, 8.0, start, start) == {"seconds_left": 3600.0, "run_seconds": 3540.0, "ends_the_approval": True}
+
+
+def attempt(event, n, minute, approval="a", **fields):
+    return {"event": event, "approval_id": approval, "attempt": n, "time_utc": f"2026-12-19T12:{minute:02d}:00+00:00", **fields}
+
+
+def test_attempt_records_give_the_hours_and_how_the_launch_ended():
+    records = [
+        attempt("start", 1, 0), attempt("end", 1, 12, reason="interrupted", exit_code=None),
+        attempt("start", 2, 13), attempt("end", 2, 30, reason="finished", exit_code=0),
+        attempt("start", 1, 40, approval="b"),
+    ]  # fmt: skip
+    assert mb.attempts_summary(records, "a") == {"attempts": 2, "hours": 0.5, "ended": "finished", "exit_code": 0}
+    assert mb.attempts_summary(records, "b") == {"attempts": 1, "hours": 0.0, "ended": None, "exit_code": None}
+    assert mb.attempts_summary(records, "c") is None
+    assert "finished" in mb.ATTEMPT_FINAL and "interrupted" in mb.ATTEMPT_RESUMES and "attempt_limit" in mb.ATTEMPT_RESUMES
+
+
+def test_modals_bill_replaces_hours_times_rate_once_the_launch_is_settled(ledger):
+    record = mb.approve(CHECK, "A100-40GB", 2.5)
+    aid = record["approval_id"]
+    mb.claim(aid)
+    with pytest.raises(mb.BudgetRefused, match="no Modal app id"):
+        mb.record_billed(aid, 3.0)
+    mb.record_started(aid, "ap-123", "fc-456")
+    assert mb.app_of(aid, mb.read_ledger()) == "ap-123"
+    # A bill read while the launch is still running does not free its reservation.
+    mb.record_billed(aid, 1.0)
+    assert mb.cost_of(record, mb.read_ledger()) == (record["worst_case_usd"], "worst case")
+    settled = mb.settle(aid, 1.0, attempts=2, ended="finished")
+    assert settled["attempts"] == 2 and mb.cost_of(record, mb.read_ledger()) == (1.0, "billed")
+    # The bill grows as Modal's report catches up: the latest record counts; a repeat writes nothing.
+    assert mb.record_billed(aid, 2.874)["billed_usd"] == 2.87
+    assert mb.record_billed(aid, 2.87) is None
+    assert mb.committed(mb.read_ledger()) == 2.87
+    assert [r["event"] for r in mb.read_ledger()] == ["approved", "launched", "started", "billed", "settled", "billed"]
+
+
+def test_a_line_is_reconciled_with_modals_bill_for_launches_without_an_app_id(ledger):
+    old = mb.approve(CHECK, "A100-40GB", 2.5)
+    mb.claim(old["approval_id"])
+    mb.settle(old["approval_id"], 1.0)  # $2.61 by hours x rate
+    before = mb.committed(mb.read_ledger())
+    record = mb.reconcile("main", 2.80, "2026-12-19", "modal billing report")
+    assert (record["approvals"], record["ledger_usd"], record["adjustment_usd"]) == (1, before, round(2.80 - before, 2))
+    assert mb.committed(mb.read_ledger()) == pytest.approx(2.80)
+    assert mb.committed(mb.read_ledger(), "fallback") == 0.0
+    with pytest.raises(mb.BudgetRefused, match="already reconciled"):
+        mb.reconcile("main", 2.90, "2026-12-19", "again")
+    with pytest.raises(mb.BudgetRefused, match="unknown budget line"):
+        mb.reconcile("other", 1.0, "2026-12-20", "")
+    # A later reconciliation counts only what has changed since.
+    assert mb.reconcile("main", 2.95, "2026-12-20", "later")["adjustment_usd"] == pytest.approx(0.15)
+    assert mb.committed(mb.read_ledger()) == pytest.approx(2.95)
+
+
+def test_the_repo_ledger_adds_up():
+    """Every record names an approval or a line; each launch is settled at most once."""
+    ledger = mb.read_ledger(mb.LEDGER_FILE)
+    approvals = {r["approval_id"] for r in ledger if r["event"] == "approved"}
+    for r in ledger:
+        assert r["event"] in ("approved", "launched", "started", "settled", "billed", "reconciled")
+        assert r["event"] == "reconciled" or r["approval_id"] in approvals
+    settled = [r["approval_id"] for r in ledger if r["event"] == "settled"]
+    assert len(settled) == len(set(settled))
+    budget = mb.load_budget(mb.BUDGET_FILE)
+    assert budget["attempt_hours"] == 8
+    for line in (mb.MAIN, mb.FALLBACK):
+        assert 0 <= mb.committed(ledger, line) <= mb.line_cap(budget, line)
+
+
+# --- The credit stop, the estimate from a measured speed, and the ledger as a table (D-061) ---
+
+CREDIT = {"remaining_usd": 100.0, "as_of_utc": "2026-12-19T08:00:00+00:00", "stop_fraction": 0.85}
+
+
+def test_a_launch_that_would_pass_85_percent_of_the_credit_is_refused():
+    budget = {**BUDGET, "total_cap_usd": 1000.0, "credit": CREDIT}
+    spent = [
+        # Before the credit was read: does not count against it (it counts against the cap).
+        {"event": "approved", "approval_id": "old", "worst_case_usd": 500.0, "time_utc": "2026-12-18T00:00:00+00:00"},
+        {"event": "approved", "approval_id": "a", "worst_case_usd": 60.0, "time_utc": "2026-12-19T09:00:00+00:00", "budget_line": "fallback"},
+        {"event": "approved", "approval_id": "b", "worst_case_usd": 20.0, "time_utc": "2026-12-19T10:00:00+00:00"},
+    ]
+    assert mb.spent_since(spent, CREDIT["as_of_utc"]) == 80.0  # both lines
+    with pytest.raises(mb.BudgetRefused, match=r"stop and ask the user: \$80.00 committed .* worst case \$6.52 passes \$85.00, 85%"):
+        mb.evaluate(CHECK, "A100-40GB", 2.5, budget=budget, ledger=spent)
+    r = mb.evaluate(CHECK, "A100-40GB", 1.0, budget=budget, ledger=spent)  # $2.61: 82.61 of 85
+    assert (r["credit_spent_before_usd"], r["credit_stop_usd"]) == (80.0, 85.0)
+    # Settling b at $5 frees room; a reconciliation made since counts too.
+    spent.append({"event": "settled", "approval_id": "b", "actual_usd": 5.0, "time_utc": "2026-12-19T11:00:00+00:00"})
+    assert mb.spent_since(spent, CREDIT["as_of_utc"]) == 65.0
+    spent.append({"event": "reconciled", "budget_line": "main", "adjustment_usd": 1.5, "time_utc": "2026-12-19T12:00:00+00:00"})
+    assert mb.spent_since(spent, CREDIT["as_of_utc"]) == 66.5
+    assert mb.evaluate(CHECK, "A100-40GB", 2.5, budget=BUDGET, ledger=[])["credit_stop_usd"] is None  # no credit recorded
+
+
+def test_a_launch_is_estimated_from_measured_seconds_per_step():
+    budget = {**BUDGET, "overhead_hours": 0.25}
+    # The check run is 100 steps: 100 x 36 s = 1 h, plus 0.25 h, at $2.61 an hour.
+    r = mb.evaluate(CHECK, "A100-40GB", 2.5, budget=budget, ledger=[], sec_per_step=36.0, max_usd=4.0)
+    assert (r["estimate_hours"], r["estimate_usd"], r["sec_per_step"]) == (1.25, 3.26, 36.0)
+    assert r["worst_case_usd"] == pytest.approx(6.52, abs=0.01)  # the reservation is still the worst case
+    with pytest.raises(mb.BudgetRefused, match=r"estimated \$3.26 .* is above --max-usd \$3.00"):
+        mb.evaluate(CHECK, "A100-40GB", 2.5, budget=budget, ledger=[], sec_per_step=36.0, max_usd=3.0)
+    with pytest.raises(mb.BudgetRefused, match="does not fit in --max-hours 1.0"):
+        mb.evaluate(CHECK, "A100-40GB", 1.0, budget=budget, ledger=[], sec_per_step=36.0)
+    with pytest.raises(mb.BudgetRefused, match="must be positive"):
+        mb.evaluate(CHECK, "A100-40GB", 2.5, budget=budget, ledger=[], sec_per_step=0)
+    assert mb.evaluate(CHECK, "A100-40GB", 2.5, budget=budget, ledger=[])["estimate_usd"] is None
+
+
+def test_the_ledger_table_has_one_row_per_launch_and_one_per_reconciliation(ledger, tmp_path):
+    record = mb.approve(CHECK, "A100-40GB", 2.5, max_usd=7.0)
+    aid = record["approval_id"]
+    mb.claim(aid)
+    mb.record_started(aid, "ap-1", "fc-1")
+    mb.settle(aid, 1.0, attempts=2, ended="finished")
+    mb.record_billed(aid, 2.9)
+    other = mb.approve(CHECK, "A100-40GB", 1.0)
+    rows = mb.ledger_rows(mb.read_ledger())
+    assert [r["approval_id"] for r in rows] == [aid, other["approval_id"]]
+    first = rows[0]
+    assert (first["app_id"], first["containers"], first["ended"], first["actual_hours"]) == ("ap-1", 2, "finished", 1.0)
+    assert (first["hours_x_rate_usd"], first["billed_usd"], first["cost_usd"], first["cost_source"]) == (2.61, 2.9, 2.9, "billed")
+    assert (rows[1]["cost_usd"], rows[1]["cost_source"]) == (other["worst_case_usd"], "worst case")
+    assert set(first) == set(mb.CSV_COLUMNS)
+    # A test's ledger never reaches the repository's table.
+    assert mb.LEDGER_FILE != mb.REPO_LEDGER_FILE
+
+
+def test_the_repo_table_is_the_repo_ledger():
+    """results/modal_ledger.csv is what write_csv gives for modal/ledger.jsonl now."""
+    import csv
+
+    if not (mb.CSV_FILE.exists() and mb.REPO_LEDGER_FILE.exists()):
+        pytest.skip("the ledger is not part of the Modal image")
+    with open(mb.CSV_FILE, newline="") as f:
+        table = list(csv.DictReader(f))
+    rows = mb.ledger_rows(mb.read_ledger(mb.REPO_LEDGER_FILE))
+    assert len(table) == len(rows)
+    for got, want in zip(table, rows):
+        assert got["run_id"] == want["run_id"] and got["cost_source"] == want["cost_source"]
+        assert float(got["cost_usd"]) == pytest.approx(want["cost_usd"])
+    budget = mb.load_budget(mb.BUDGET_FILE)
+    assert budget["credit"]["stop_fraction"] == 0.85 and budget["total_cap_usd"] == 130.0

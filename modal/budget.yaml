@@ -5,26 +5,57 @@
 #   main      runs that belong on Modal: multi-GPU, FP8 (C3), and the listed exceptions
 #   fallback  single-GPU runs moved from Colab because Colab could not supply an A100
 
-# Main line: the total it may commit, summed over modal/ledger.jsonl as each launch's
-# actual cost once settled, or its worst case (hourly rate x timeout) until then.
-total_cap_usd: 30.0
+# Main line: the total it may commit, summed over modal/ledger.jsonl as, for each launch,
+# what Modal billed for it once that is recorded, else hours x rate once settled, else its
+# worst case (hourly rate x --max-hours); plus the line's reconciliation with Modal's bill.
+# $30 until 2026-12-19 (D-017); raised by the user to $130 for the 0.5B work on the H100:
+# two smoke tests, C3 x 3 and C1-H100 x 3 reserved at 3 hours each, one rerun (D-061). The
+# caps for the 1.5B grid and the 7B runs are set when their smoke tests give a speed.
+total_cap_usd: 130.0
 
-# Modal's prices, USD per second. Source: https://modal.com/pricing, read 2026-11-25.
+# Modal credit left in the workspace, as the user gave it, and the playbook's rule: "stop
+# and ask me if cumulative spend passes 85% of remaining credit" (D-060, D-061). The guard
+# refuses a launch that would take what both lines have committed since `as_of_utc` past
+# stop_fraction x remaining_usd ($1,615). `as_of_utc` is just after the lines were
+# reconciled with Modal's bill.
+credit:
+  remaining_usd: 1900.0
+  as_of_utc: "2026-12-19T07:53:00+00:00"
+  stop_fraction: 0.85
+
+# Modal's prices, USD per second. Source: `modal billing rates`, read 2026-12-19 (per hour:
+# L4 $0.74, A10G $0.99, A100 40GB $2.19, A100 80GB $2.69, H100 $4.29, CPU $0.0473 a core,
+# memory $0.008 a GiB). The prices read from modal.com/pricing on 2026-11-25 were lower for
+# the A100s and the H100 ($2.10, $2.50, $3.95 an hour) and higher for the L4 and A10G;
+# Modal's bill shows the new A100 price from 2026-12-16 on (OBSERVATIONS.md O-057). A
+# ledger record keeps the rate it was approved at.
 rates:
-  read_on: "2026-11-25"
+  read_on: "2026-12-19"
   gpu_per_second:
-    L4: 0.000222
-    A10: 0.000306
-    A100-40GB: 0.000583
-    A100-80GB: 0.000694
-    H100: 0.001097
-  cpu_core_per_second: 0.0000131      # physical core
+    L4: 0.00020556
+    A10: 0.000275
+    A100-40GB: 0.00060833
+    A100-80GB: 0.00074722
+    H100: 0.00119167
+  cpu_core_per_second: 0.00001314     # physical core
   memory_gib_per_second: 0.00000222
 
-# What a single-GPU container asks for besides the GPU. The P1 smoke run used 26 GB of RAM.
+# What a container asks for besides its GPUs, per GPU: a run on H100:2 gets 8 cores and
+# 80 GiB, on H100:4 16 cores and 160 GiB (D-059). The P1 smoke run used 26 GB of RAM on
+# one GPU. No multi-GPU run has been made yet.
 resources:
   cpu_cores: 4
   memory_gib: 40
+
+# A container runs for at most this many hours. Then the run is stopped and resumed in a
+# new container from its latest checkpoint, until it ends or the launch's --max-hours are
+# used (modal/app.py, D-059).
+attempt_hours: 8
+
+# Hours a run spends outside its training steps (container start, the test suite, model
+# load, validations), added to steps x seconds per step when a launch is estimated from
+# a measured speed (--sec-per-step). The 0.5B grid runs spent 0.15 to 0.25 hours so.
+overhead_hours: 0.25
 
 # CLAUDE.md: Modal is for multi-GPU runs and FP8 (condition C3, H100 only). A run that is
 # neither is refused unless it is listed here with the decision that allowed it. An entry is
