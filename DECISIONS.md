@@ -2300,6 +2300,211 @@ revisit it, phase ID (P0-P11).
   turn out to be common in some run. Any further change to the extractor raises
   `FLEX_VERSION`, needs a new entry, a re-grade of every run and a fresh held-out set.
 
+## D-057 — The spot check passed; flex reads a response that hit the token limit without its cut-off last line; truncation is recorded per response
+
+- **Date:** 2026-12-19
+- **Phase:** P4
+- **Decision (the user's, in full):** "All 20 labels are right, with one rule to make
+  explicit for L194. Rule for truncated responses (add to DECISIONS.md and the flex
+  extractor): if a response hit max_new_tokens, remove its last incomplete line before
+  extraction. So L194 extracts 8000 (correct), not the cut-off "8". Record truncated =
+  true/false per response and report truncation rate per run and condition in
+  OBSERVATIONS.md (L194 is a degenerate-repetition case). Add unit tests for: L194's
+  pattern (repeated answer cut mid-number), L134 (#### -100 then a boxed 100 later: last
+  answer wins -> 100), and L193 (empty trailing ####: ignore it -> 2325). Re-run the
+  extractor's accuracy on the labeled set and re-grade all 12 runs if this rule changes
+  any outputs, then update the summary and figure."
+- **The spot check of D-056:** the user read the 20 labels of
+  `results/flex_labelset/spot_check_20.md` and found all 20 right.
+- **Why (the user's rule, as understood):** a line the token limit cut is not something
+  the model finished saying. "#### 8000" cut at "#### 8" is not the answer 8, and the
+  last answer of such a response is the last one it stated in full.
+- **The rule in code** (`flex_answer_text(response, truncated)` in
+  `src/mismatch_rl/reward.py`, `FLEX_VERSION = 3`): when `truncated` is true, the text
+  after the last line break is dropped, and the extractor of D-056 then reads what is
+  left. A response that ends on a line break has no unfinished line and is read as it
+  is. A response that is one line loses all of it and scores 0. Nothing else in the
+  extractor changed. Strict and flex v1 never use the rule: strict is the training
+  reward, v1 is the record of what the runs logged.
+- **How "hit max_new_tokens" is known (Claude's choices, open to correction):** a run
+  saves the decoded text of a validation response, not its tokens or why generation
+  stopped. `scripts/regrade_validation.py` therefore tokenizes each saved response again
+  with the run's own tokenizer (`run_meta.json`: `model.hf_repo` at `model.hf_revision`;
+  for all 28 runs Qwen/Qwen2.5-0.5B-Instruct at 7ae5576) and compares the count with the
+  run's `data.max_response_length` (1,024 in all 28).
+  - *truncated = the text is 1,024 tokens long.* A response that stopped by itself has at
+    most 1,023 tokens of text, because its last generated token is the end marker, which
+    is not text. So a count of 1,024 can only be a response the limit cut.
+  - *It misses a few.* Decoded text does not always tokenize back to the same number of
+    tokens. In the grid 1,132 responses are at 1,024 tokens; 15 more are at 1,020 to
+    1,023 and, read by eye, end in the middle of a sentence. They are counted as not
+    truncated, because a finished response can be that long too and would lose its last
+    line, which is where the answer is. Checked: counting every response of 990 to
+    1,023 tokens as truncated (24 in the 28 runs) changes no flex score.
+  - *A run cannot apply the rule itself.* verl hands the reward function the decoded
+    text only. So `acc_flex` as a run logs it is without the rule, and the summary's
+    `val_acc_flex` comes from the re-grade, which applies it. This was already so for
+    every run with saved text (D-056).
+- **Recorded:** `results/validation_problems.parquet` has `response_tokens` and
+  `truncated` for each of the 101,000 responses; `results/summary.parquet` has
+  `val_truncated_frac` on validation rows, the share of the step's 500 responses that hit
+  the limit. Nothing else in the summary changed except `val_acc_flex` at the run-steps
+  listed in O-055.
+- **Unit tests** (`tests/test_reward.py`): L134 (the `####` line carries -100, a box
+  after it 100: 100), L193 (`#### #### 2325` followed by hashes with nothing after
+  them: 2325), L194 as it is and L194's pattern in the two forms where the rule decides
+  the score: "Output: 8000" repeated and cut at "Output: 8" with no marker, and the
+  marker itself repeated and cut at "#### 8". Also: a wrong answer repeated and cut
+  where it looks like the reference, a cut in a sentence after the answer, a response
+  cut right after a line break, a one-line response, and that strict and v1 do not
+  move. L134, L193 and L194 itself were already read correctly by the extractor of
+  D-056 (L194 marks 8000 with `####` before it starts repeating); the tests now pin
+  that. `tests/test_regrade.py` covers the token count, the limit and the summary column.
+- **Accuracy on the labeled sets, without and with the rule**
+  (`python scripts/score_flex_labelset.py`):
+
+  | Set | n | Hit the limit | Strict | Flex v1 | Flex of D-056 | Flex with the rule |
+  |---|---|---|---|---|---|---|
+  | Main | 300 | 12 | 184 | 216 | 297 | 297 |
+  | Both wrong | 45 | 2 | 45 | 45 | 45 | 45 |
+  | Held out | 100 | 5 | 65 | 75 | 98 | 99 |
+
+  One labeled item changes: H055, cut off mid-sentence with no answer stated and
+  labeled wrong, was credited through its cut-off line ("... is \( 4 -") and is now
+  scored wrong. The remaining misses are L069, L107, L163 and H044 (D-056).
+- **About the held-out set:** D-056 said a further change to the extractor needs a fresh
+  held-out set. None was drawn, and the 99 of 100 above is not a clean held-out number:
+  the set had been read before this rule was written. What stands instead: the rule was
+  stated by the user from a main-set item, not tuned on any set; the extractor of D-056
+  scored 98 of 100 on the set while it was untouched; and the rule changes 24 of
+  101,000 responses, every one of which was read and is described in O-055. A sample
+  could not say more about the rule than that complete list. Flagged as a departure
+  from D-056's own wording, for the user to overrule.
+- **Effect (O-055):** 24 of 101,000 responses change score, 20 up and 4 down; in the grid
+  14 of 78,000, 12 up and 2 down, moving `val_acc_flex` by 0.002 at 12 of the 156
+  run-steps (11 up, 1 down).
+- **A side effect the user should know of (Q37):** only 6 of the 24 are the case the
+  rule is about, a marked answer repeated and cut mid-number; all 6 are now right. The
+  other 18 are responses that hit the limit without ever marking an answer. Those are
+  still handed whole to math-verify (D-056), which takes the last number it finds;
+  dropping the cut-off line changes which number that is. 14 are newly credited and 4
+  no longer are. Read one by one, the 4 are right to lose their credit, and 12 of the
+  14 are not answers (a given restated, an intermediate result, the "5." of a list item
+  before "Final answer:"). The rule is implemented exactly as stated; whether unmarked
+  responses that hit the limit should be read differently is Q37.
+- **Alternatives considered:** a margin on the token count (catches the 15, but would
+  cut the last line of finished responses); guessing truncation from length in
+  characters or from how the text ends; working out truncation inside the reward
+  function during a run (it would need the tokenizer and the limit there, a change to
+  the reward path of every run for a number the re-grade already has); scoring every
+  response that hit the limit 0 (the labels say no: L004, L026, H002 and H058 hit the
+  limit after stating their answer and are right); applying the rule to strict (the
+  user: strict is unchanged).
+- **Revisit if:** Q37 is answered; a model or tokenizer for which re-tokenized text falls
+  short of the limit more often than here (the count of responses within 34 tokens of
+  the limit is printed by the check above and belongs in each model's first
+  observation); a run whose tokenizer revision can no longer be obtained.
+
+## D-058 — Q37 resolved: a response that hit the token limit and marks no answer scores 0 under flex; "marks an answer" is defined
+
+- **Date:** 2026-12-19
+- **Phase:** P4
+- **Decision (the user's, in full):** "Q37: Score it 0. A truncated response (hit
+  max_new_tokens) that never marks an answer gets flex = 0, even if its last number
+  matches the reference. 1. Define "marked answer" explicitly in DECISIONS.md and the
+  extractor, e.g.: "#### <x>", \boxed{<x>}, "answer is <x>", "Output: <x>" (list exactly
+  what you implement). Non-truncated responses keep the current flex behavior (last
+  answer anywhere). 2. Unit tests: truncated with no marker -> 0; truncated with a
+  marker before the cut -> marker's value (L194 case); non-truncated with no marker ->
+  last number (unchanged). 3. Report how many responses this rule affects, per run and
+  condition, in OBSERVATIONS.md, and how many of them would have been "correct" by luck
+  under the old rule. 4. Re-grade all 12 runs, rebuild the summary and figure, and
+  re-run extractor accuracy on the labeled set. 5. Mark Q37 resolved."
+- **Why (the user's rule, as understood):** a response that ran out of tokens before
+  marking any answer did not answer. A number from the middle of its working that
+  happens to equal the reference is luck, not an answer.
+- **What is implemented, exactly** (`marks_an_answer` and `flex_answer_text` in
+  `src/mismatch_rl/reward.py`, `FLEX_VERSION = 4`).
+  - *A response marks an answer* if its text contains at least one of these four:
+
+    | Marker | Matches | Examples |
+    |---|---|---|
+    | `####` | four or more `#` in a row | "#### 18", "#### Final Answer: ...", "#####" |
+    | `\boxed{` | a LaTeX box | "\(\boxed{18}\)" |
+    | answer is / answer: | the word "answer" followed by "is" or by a colon, any capitalisation | "The final answer is 18", "Answer: 18", "Final Answer:" |
+    | Output: | the word "output" followed by a colon, any capitalisation | "Output: 8000" |
+
+    For a response that hit the limit, the text looked at is the text without its
+    cut-off last line (D-057), so a marker that appears only in the cut-off line does
+    not count.
+  - *The marked answer* is the value flex reads, as in D-056 and unchanged: what
+    follows the last `####`, "answer is" or "answer:" that has a number after it, or
+    the content of the last `\boxed{}`, whichever ends later. "Output:" carries no value
+    of its own, and neither does a marker followed by words.
+  - *What flex reads, case by case:*
+
+    | Response | Flex reads |
+    |---|---|
+    | Did not hit the limit, has a marked answer | the marked answer (D-056) |
+    | Did not hit the limit, has none | the whole response; math-verify takes a box, else the last LaTeX expression, else the last number (unchanged, "last answer anywhere") |
+    | Hit the limit, has a marked answer before the cut-off line | the marked answer (D-057; L194) |
+    | Hit the limit, marks an answer but none with a value | what is left of the response, whole, as in the second row |
+    | Hit the limit, marks no answer | nothing: flex is 0 (this entry) |
+
+  - Strict and flex v1 do not use any of this.
+- **Why a marker anywhere counts, not only a marker with a number after it (Claude's
+  choice, the option as it was put to the user: "Score it 0 unless a `####` or "answer"
+  marker appears anywhere"):** four labeled responses (L004, L026, H002, H058) hit the
+  limit after stating their answer as "#### Final Answer: Ahito ran 16 miles." and then
+  starting over. They have no marked value, are right by label, and are read right
+  when read whole. Requiring a value would score them 0. The cost is one known wrong
+  credit in the grid: q05b__c1__s1 at step 200, where the last full line is
+  "5. **Final answer:**" and the list number 5 is the reference.
+- **"Output:" in the list:** it is in the user's example and in L194's pattern. In the 28
+  runs no response that hit the limit has "Output:" as its only marker (it always
+  follows a `####`), so listing it changes no score today. It is there so that
+  "Output: 8000" repeated and cut at "Output: 8", without hashes, counts as having
+  answered; such a response is then read whole and gives 8000.
+- **Effect (O-056):** the rule concerns 891 of 101,000 responses, 672 of them in the
+  grid: those that hit the limit and mark no answer. All now score 0. 16 had been
+  credited under D-057 (grid: 10), 7 under D-056 (grid: 4). Checked: every score that
+  changed is one of these going from 1 to 0, and no response that did not hit the limit
+  changed. In the summary `val_acc_flex` falls by 0.002 at 10 grid run-steps.
+- **Accuracy on the labeled sets** (`python scripts/score_flex_labelset.py`):
+
+  | Set | n | Strict | Flex v1 | Flex of D-056 | With D-057 | With D-057 and D-058 |
+  |---|---|---|---|---|---|---|
+  | Main | 300 | 184 | 216 | 297 | 297 | 298 |
+  | Both wrong | 45 | 45 | 45 | 45 | 45 | 45 |
+  | Held out | 100 | 65 | 75 | 98 | 99 | 99 |
+
+  L107 (cut off mid-derivation, labeled as stating no answer, credited through an
+  equation that ends "= 5") is now scored wrong, as labeled. Four labeled items fall
+  under the rule (L107, W014, W039, H055); all four are labeled as stating no answer.
+  The misses left are L069, L163 and H044 (D-056). As D-057 said of its own rule, the
+  held-out figure is no longer a clean one: the set had been read before these two
+  rules were written. The clean figure remains 98 of 100 for the extractor of D-056.
+- **Recorded:** `results/validation_problems.parquet` has `marks_answer` per response
+  (on the text flex reads), beside `truncated` and `response_tokens`; the responses the
+  rule concerns are those with `truncated` true and `marks_answer` false.
+- **As before, a run cannot apply this itself** (D-057): the reward function does not
+  know which responses hit the limit, so a run's own logged `val_acc_flex` is without
+  D-057 and D-058, and the summary's comes from the re-grade.
+- **Unit tests** (`tests/test_reward.py`): hit the limit with no marker, 0, though the
+  last number is the reference; the same text not cut by the limit, the last number,
+  as before; hit the limit with a marker before the cut, the marker's value (L194);
+  also a marker only in the cut-off line (0), L107's pattern (0), a restated given
+  (0), L004's pattern (read whole, right), and what does and does not count as a
+  marker. `tests/test_regrade.py` checks the `marks_answer` column and the score in the
+  re-grade.
+- **Alternatives considered (Q37):** leaving D-057 as it was; reading unmarked responses
+  with their cut-off line, as D-056 did; requiring a marker with a number after it
+  (above).
+- **Revisit if:** a model that states its answers without any of the four markers and
+  often runs to the limit (the pretrained model at step 0 writes no `####`, but its 81
+  step-0 responses that hit the limit in the grid were credited once in all before this
+  rule); the one known wrong credit turns out to have company.
+
 ## Open questions
 
 - **Q1 (2026-11-25, P0) — Where is the git remote?** This directory is not a git
@@ -2698,3 +2903,37 @@ revisit it, phase ID (P0-P11).
   98 of 100), and every run is re-graded from its saved text. `val_acc_flex` is the
   fixed value, `val_acc_flex_v1` the first extractor's, strict is unchanged, and no fit
   has been made. Effects per run and step are in O-054.
+- **Spot check of D-056, answered (2026-12-19):** the user: all 20 labels are right; one
+  rule made explicit for responses that hit the token limit. Recorded as D-057.
+- **Q37 (2026-12-19, P4) — A response that hit the token limit and never marks an answer
+  is still handed whole to math-verify. Should it be?** D-057's rule drops the cut-off
+  last line and then extracts as before. For a response with a marked answer that is
+  what was wanted. For one with none, math-verify reads the last number in what is
+  left, and after the cut-off line is dropped that is more often a clean number from the
+  middle of an unfinished derivation. In the grid 729 of the 1,132 responses that hit
+  the limit mark no answer; flex credits 15 of them with the rule and credited 8
+  without it (strict 0, v1 8). Of the 11 that changed, 9 are newly credited, none of
+  which states a final answer, and 2 lost a credit they should not have had (O-055).
+  The labels have eight such items: four are right and credited (the answer is stated
+  as "#### Final Answer: Ahito ran 16 miles.", which is not a marked number, and the
+  response then starts over), three are wrong and not credited, one is wrong and
+  credited (L107). Options: (a) leave it as D-057 has it; (b) for a response that hit
+  the limit and marks no answer, give math-verify the whole text including the cut-off
+  line, as D-056 did (8 credited instead of 15; H055 becomes a miss again; this reads
+  the rule as applying to marked answers only); (c) score such a response 0 unless a
+  `####` or "answer" marker appears anywhere in it (gets L107 and the nine right; needs
+  checking against the four that are right). The size of it: at most two responses of
+  500 at any run-step, 0.002 to 0.004 of accuracy. Not decided; (a) is in force.
+- **Q37, more data (2026-12-19):** option (c) counted on the grid, read one by one and
+  not blind. Of the 729 responses that hit the limit and mark no answer, 672 have no
+  `####` or "answer" marker anywhere in what is left after the cut-off line; flex
+  credits 10 of them and none states a final answer (givens restated, intermediate
+  results, an equation's right-hand side; L107 is one). The other 57 have a marker
+  followed by words; flex credits 5: four are the right answers of the labels' kind
+  ("#### Final Answer: Ahito ran 16 miles.", then the response starts over) and one is
+  the list number of "5. **Final answer:**". So (c) would take away 10 credits that are
+  not answers and keep the 4 that are, with one wrong credit left. Still not decided.
+- **Q37, resolved by D-058 (2026-12-19):** the user: "Score it 0." A response that hit
+  the token limit and marks no answer scores 0 under flex; a response marks an answer
+  if it contains `####`, `\boxed{`, "answer is" or "answer:", or "Output:". 672 grid
+  responses fall under the rule, 10 of which had been credited (O-056).

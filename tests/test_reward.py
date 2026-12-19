@@ -208,6 +208,103 @@ def test_flex_reads_the_last_marked_answer():
     assert reward.flex_v1_answer_text("#### 3\nin that 30-day month.") == "#### 3\nin that 30-day month."
 
 
+# The three responses of the user's spot check that needed a rule said out loud (D-057),
+# shortened: (response, reference, strict, flex, flex v1), not cut off unless stated.
+SPOT_CHECK = {
+    "L134: the hashes carry -100, a box after them 100: the last answer wins": (
+        "\\[\n3350 - 3450 = -100\n\\]\n\n#### -100\n\nTherefore, the cost difference between the two offers is \\(\\boxed{100}\\).",
+        "100", 0, 1, 1,
+    ),
+    "L193: hashes twice before the answer, then hashes with nothing after them": (
+        "#### 7995 - 5670 = 2325\n\nSo, the number of chocolate chip cookies they have made is 2325.\n\n#### #### 2325\n\n#### ######",
+        "2325", 0, 1, 1,
+    ),
+    "L194: the answer marked, then repeated until the limit cuts it mid-number": (
+        "6. So, Harald sold 8000 copies.\n\n#### 8000\n\nAnswer:\n#### 8000\n\nOutput: 8000\n\nOutput: 8000\n\nOutput: 8",
+        "8000", 1, 1, 0,
+    ),
+}  # fmt: skip
+
+# Responses that hit the token limit: (response, reference, flex read as it is, flex with the
+# cut-off last line dropped). Strict and flex v1 never use the rule.
+CUT_OFF = {
+    "L194's pattern without hashes: 'Output: 8000' cut at 'Output: 8'": (
+        "H = 88000 / 11 = 8000\n\nOutput: 8000\n\nOutput: 8000\n\nOutput: 8000\n\nOutput: 8", "8000", 0, 1,
+    ),
+    "the marker itself repeated and cut mid-number": ("So, Harald sold 8000 copies.\n\n#### 8000\n\n#### 8000\n\n#### 8", "8000", 0, 1),
+    "L194 itself: the marked answer was read already": (SPOT_CHECK[next(k for k in SPOT_CHECK if k.startswith("L194"))][0], "8000", 1, 1),
+    "a wrong answer repeated and cut where it looks like the reference": ("Output: 1.5\n\nOutput: 1.5\n\nOutput: 1.", "1", 1, 0),
+    "cut in the middle of a sentence after the answer": ("#### 18\n\nTherefore, Janet makes $18 every day at the farmers' market, which is 2", "18", 1, 1),
+    "cut right after a line break: no unfinished line": ("She has 18 apples.\n#### 18\n", "18", 1, 1),
+    "one line and nothing else": ("The total is 12 apples, and then she gives away 1", "1", 1, 0),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", list(SPOT_CHECK))
+def test_the_spot_check_cases(name):
+    response, truth, strict, flex, flex_v1 = SPOT_CHECK[name]
+    assert reward.grade(response, truth) == (strict, flex, flex_v1)
+
+
+@pytest.mark.parametrize("name", list(CUT_OFF))
+def test_a_response_that_hit_the_token_limit_loses_its_cut_off_line(name):
+    response, truth, as_it_is, cut_line_dropped = CUT_OFF[name]
+    plain, cut = reward.grade(response, truth), reward.grade(response, truth, truncated=True)
+    assert (plain[1], cut[1]) == (as_it_is, cut_line_dropped)
+    assert (plain[0], plain[2]) == (cut[0], cut[2])  # strict and flex v1 do not use the rule
+
+
+def test_the_cut_off_line_is_the_text_after_the_last_line_break():
+    assert reward.without_cut_off_line("#### 8000\n\n#### 8") == "#### 8000\n\n"
+    assert reward.without_cut_off_line("#### 8000\n") == "#### 8000\n"
+    assert reward.without_cut_off_line("one line, cut he") == ""
+    assert reward.flex_answer_text("#### 8000\n\n#### 8") == "8"
+    assert reward.flex_answer_text("#### 8000\n\n#### 8", truncated=True) == "8000"
+    assert reward.flex_answer_text("one line, cut he", truncated=True) == ""
+    assert reward.FLEX_VERSION == 4
+
+
+# The three cases of the user's rule for Q37 (D-058): (response, reference, hit the limit, flex).
+NO_MARKER = "First she picks 12 apples.\nThen she picks 6 more, so she has 18.\nThat leaves her with"
+UNMARKED = {
+    "hit the limit, no marker: 0, though the last number is the reference": (NO_MARKER, "18", True, 0),
+    "the same text, not cut by the limit: the last number, as before": (NO_MARKER, "18", False, 1),
+    "hit the limit, a marker before the cut: the marker's value (L194)": (
+        "6. So, Harald sold 8000 copies.\n\n#### 8000\n\nAnswer:\n#### 8000\n\nOutput: 8000\n\nOutput: 8000\n\nOutput: 8", "8000", True, 1,
+    ),
+    "hit the limit, a marker before the cut with the wrong value": ("So he has 7.\n\n#### 7\n\nLet us check: 3 + 5 = 8, and 8", "8", True, 0),
+    "hit the limit, the only marker is in the cut-off line": ("12 + 6 = 18.\nSo she has 18 apples.\nThe answer is 1", "18", True, 0),
+    "hit the limit, no marker, mid-derivation (L107)": (
+        "The correct number should be calculated as follows:\n\n\\[120 + \\frac{20}{3}x = 5\\]\n\\[120 + \\frac{20}{3}x = 5\\]\n\\", "5", True, 0,
+    ),
+    "hit the limit, a given restated on the last full line": (
+        "Let's recheck the steps:\n\n1. Bob initially had 7 fish.\n2. Out of these, 3 were orange and 4 were white.\n3. He", "4", True, 0,
+    ),
+    "hit the limit, a marker with words after it, then a restart: read whole (L004)": (
+        "   - x = 52 - 36.\n   - x = 16.\n\n#### Final Answer: Ahito ran 16 miles.\n\n#### Step-by-Step Calculation:\n1. **Distance run by Micah:**\n   -",
+        "16", True, 1,
+    ),
+    "not cut by the limit, no marker, wrong last number: unchanged": ("She has 18 apples and gives away 5.", "18", False, 0),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", list(UNMARKED))
+def test_a_response_that_hit_the_limit_without_marking_an_answer_scores_zero(name):
+    response, truth, truncated, flex = UNMARKED[name]
+    assert reward.grade(response, truth, truncated=truncated)[1] == flex
+    assert reward.grade(response, truth, truncated=truncated)[0::2] == reward.grade(response, truth)[0::2]  # strict, v1
+
+
+def test_what_counts_as_marking_an_answer():
+    for marked in ("#### 18", "so ##### 18", "\\(\\boxed{18}\\)", "The final answer is 18", "the ANSWER IS: 18", "Final Answer: Ahito ran 16 miles.",
+                   "Answer:\n18", "Output: 18", "output : 18", "#### Step-by-Step Calculation:"):  # fmt: skip
+        assert reward.marks_an_answer(marked), marked
+    for unmarked in ("She has 18 apples.", "### Step 3\n3 + 15 = 18", "x = 18", "\\[ 3 + 15 = 18 \\]", "The total is 18.", "18", "", "answers vary"):
+        assert not reward.marks_an_answer(unmarked), unmarked
+    assert reward.flex_answer_text(NO_MARKER, truncated=True) == ""
+    assert reward.flex_answer_text(NO_MARKER) == NO_MARKER  # read whole, as before
+
+
 def test_strict_extractor_takes_the_line_after_the_last_hashes():
     assert reward.strict_answer_text("a\n#### 12\nb\n####  18 \nmore") == "18"
     assert reward.strict_answer_text("####\n\n  18\n") == "18"

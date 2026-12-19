@@ -5,7 +5,9 @@
 
 For every run under <raw-dir> that has validation/<step>.jsonl files, grades each saved
 response with the strict scorer, the first flex extractor and the fixed flex extractor,
-and writes one row per (run_id, step, problem): see src/mismatch_rl/regrade.py. Every run
+and writes one row per (run_id, step, problem): see src/mismatch_rl/regrade.py. Each
+response is also counted in tokens of the run's model, to say whether it hit the token
+limit (D-057, D-058); the model's tokenizer is read from the Hugging Face cache, or fetched. Every run
 is re-graded, never a chosen few. A file already in the table is graded again only if the
 file or the extractor version changed (--all grades everything again).
 
@@ -57,13 +59,14 @@ def main() -> int:
     args = parser.parse_args()
 
     old = pd.read_parquet(args.out) if args.out.exists() else pd.DataFrame(columns=regrade.PROBLEM_COLUMNS)
+    old = old.reindex(columns=regrade.PROBLEM_COLUMNS)  # a table from before D-057 has no token counts
     current = {} if args.all else {
         (run_id, int(step)): part
         for (run_id, step), part in old.groupby(["run_id", "step"])
         if (part["flex_version"] == reward.FLEX_VERSION).all()
     }  # fmt: skip
 
-    todo, kept_parts, runs = [], [], []
+    todo, kept_parts, runs, models = [], [], [], {}
     for run_dir in sorted(d for d in args.raw_dir.glob("*/") if (d / METRICS_FILE).exists()):
         files = regrade.validation_files(run_dir)
         if not files:
@@ -76,18 +79,30 @@ def main() -> int:
             if cached is not None and (cached["text_sha256"] == regrade.sha256(path)).all() and (cached["text_source"] == source).all():
                 kept_parts.append(cached)
             else:
+                models[run_id] = regrade.run_tokenizer_and_limit(run_dir)
                 todo.append((run_id, step, path, source))
     if not runs:
         print(f"no runs with validation text under {args.raw_dir}")
         return 1
 
-    pairs = [(p["output"], p["gts"]) for _, _, path, _ in todo for p in regrade.read_problems(path)]
+    # Token counts first: whether a response hit its run's limit decides how flex reads it.
+    texts: dict[tuple, dict[str, None]] = {}
+    for run_id, _, path, _ in todo:
+        texts.setdefault(models[run_id][:2], {}).update(dict.fromkeys(p["output"] for p in regrade.read_problems(path)))
+    tokens = {model: dict(zip(found, regrade.count_tokens(list(found), *model), strict=True)) for model, found in texts.items()}
+
+    pairs = []
+    for run_id, _, path, _ in todo:
+        repo, revision, limit = models[run_id]
+        counted = tokens[(repo, revision)]
+        pairs += [(p["output"], p["gts"], regrade.is_truncated(counted[p["output"]], limit)) for p in regrade.read_problems(path)]
     print(f"{len(runs)} runs; grading {len(todo)} validation files ({len(pairs)} responses), {len(kept_parts)} files already in the table")
     graded = regrade.grade_pairs(pairs, workers=args.workers)
 
     rows, not_reproduced = [], []
     for run_id, step, path, source in todo:
-        file_rows, differing = regrade.problem_rows(run_id, step, path, source, graded)
+        repo, revision, limit = models[run_id]
+        file_rows, differing = regrade.problem_rows(run_id, step, path, source, graded, tokens[(repo, revision)], limit)
         rows.extend(file_rows)
         if differing:
             not_reproduced.append(f"{run_id} step {step}: {differing} of {len(file_rows)} rows")
@@ -98,7 +113,11 @@ def main() -> int:
 
     elsewhere = old[~old["run_id"].isin(runs)]  # runs whose raw logs are not on this machine
     table = pd.concat([elsewhere, *kept_parts, pd.DataFrame(rows, columns=regrade.PROBLEM_COLUMNS)], ignore_index=True)
-    table["step"], table["row"], table["flex_version"] = table["step"].astype(int), table["row"].astype(int), table["flex_version"].astype(int)
+    for column in ("step", "row", "flex_version"):
+        table[column] = table[column].astype(int)
+    # Empty only for a run whose raw logs are elsewhere and whose rows predate D-057.
+    table["response_tokens"] = table["response_tokens"].astype("Int64")
+    table["truncated"], table["marks_answer"] = table["truncated"].astype("boolean"), table["marks_answer"].astype("boolean")
     table = table.sort_values(["run_id", "step", "row"]).reset_index(drop=True)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     table.to_parquet(args.out, index=False)
@@ -109,6 +128,8 @@ def main() -> int:
     if len(elsewhere):
         print(f"  kept from the existing file: {sorted(elsewhere['run_id'].unique())}")
     print(f"  text from a later launch at {len(resumed)} run-steps: " + ", ".join(f"{r.run_id} step {r.step}" for r in resumed.itertuples()))
+    cut = table["truncated"].fillna(False)
+    print(f"  responses that hit the token limit: {int(cut.sum())} of {len(table)}; without a marked answer (flex 0): {int((cut & ~table['marks_answer'].fillna(True)).sum())}")
     return 0
 
 

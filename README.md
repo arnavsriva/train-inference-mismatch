@@ -145,10 +145,17 @@ A repeat more than 0.01 from the original in `val_acc_flex` is flagged, and the 
 there unless the checkpoint restored model, optimizer, LR scheduler, RNG and dataloader
 position.
 
-Validation accuracy has three columns in the summary (DECISIONS.md D-055, D-056).
+Validation accuracy has three columns in the summary (DECISIONS.md D-055 to D-058).
 `val_acc_strict` is the training reward's scorer. `val_acc_flex` is the fixed flex extractor
 (the last answer the response marks, graded by math-verify), computed by
 `regrade_validation.py` from the saved text of every validation step of every run.
+A response that hit the token limit is read without its cut-off last line, and scores 0
+if what is left marks no answer (no `####`, `\boxed{`, "answer is", "answer:" or
+"Output:"). The re-grade finds such responses by counting each saved response in tokens of
+the run's model against the run's `data.max_response_length`; it records `truncated` and
+`marks_answer` per response, and the summary carries the truncated share per step as
+`val_truncated_frac`. A run cannot tell at the time which responses hit the limit, so the
+`val_acc_flex` in its own log is without these two rules; the summary's is with them.
 `val_acc_flex_v1` is the value the first flex extractor gave, as the twelve grid runs
 logged it; the paper's appendix reports both. `val_text_source` is `resumed` where a later
 launch overwrote a step's saved text: the fixed flex is then filled only if that text's
@@ -156,7 +163,7 @@ strict accuracy is within 0.01 of the step's standing strict accuracy. `build_su
 stops if the table is not the re-grade of the files on disk, so run the re-grade first.
 
 The extractor was checked against hand labels made without run ids or conditions:
-`python scripts/score_flex_labelset.py` scores strict, flex v1 and flex on
+`python scripts/score_flex_labelset.py` scores strict, flex v1, flex v2 and flex on
 `results/flex_labelset/` (drawn by `scripts/make_flex_labelset.py`).
 
 ## The grid (P4)

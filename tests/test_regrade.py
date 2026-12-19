@@ -39,12 +39,19 @@ def step(**extra) -> dict:
     return metrics | extra
 
 
-def make_run(raw, run_id: str, launches: int = 1) -> RunLogger:
+def count_words(texts, hf_repo, hf_revision=None):
+    """Stands in for the model's tokenizer: one token per word."""
+    assert (hf_repo, hf_revision) == ("test/words", "r1")
+    return [len(text.split()) for text in texts]
+
+
+def make_run(raw, run_id: str, launches: int = 1, limit: int = 1024) -> RunLogger:
     run_dir = raw / run_id
     run_dir.mkdir(parents=True)
     launch = {"started_utc": "2026-12-17T00:00:00+00:00", "git": {"commit": "abc", "dirty": False}, "gpu": [{"name": "NVIDIA A100"}]}
     meta = {"run_id": run_id, "phase": "P4", "purpose": "grid", "condition": "C1", "seed": 0, "total_steps": 50,
-            "config_hash": "h", "launches": [launch] * launches}  # fmt: skip
+            "config_hash": "h", "launches": [launch] * launches, "model": {"hf_repo": "test/words", "hf_revision": "r1"},
+            "verl_overrides": {"data.max_response_length": limit}}  # fmt: skip
     (run_dir / "run_meta.json").write_text(json.dumps(meta))
     return RunLogger(run_dir, run_id)
 
@@ -64,6 +71,7 @@ def write_validation(run_dir, step_number: int, problems: list[tuple]) -> dict:
 def build(raw, out_dir, monkeypatch, capsys) -> tuple[int, pd.DataFrame | None, str]:
     """Run the re-grade, then the summary; returns the re-grade's exit code, the summary and what was printed."""
     problems, summary = out_dir / "validation_problems.parquet", out_dir / "summary.parquet"
+    monkeypatch.setattr(regrade, "count_tokens", count_words)
     monkeypatch.setattr("sys.argv", ["regrade_validation.py", "--raw-dir", str(raw), "--out", str(problems), "--workers", "2"])
     code = load_script("regrade_validation").main()
     if code:
@@ -180,6 +188,39 @@ def test_a_run_logged_with_the_fixed_extractor_keeps_both_of_its_values(tmp_path
     assert code == 0
     row = validation_rows(summary, "run_new").loc[0]
     assert (row["val_acc_flex"], row["val_acc_flex_v1"], row["val_text_source"]) == (0.75, 0.5, "original")
+
+
+def test_a_response_that_hit_the_token_limit_is_read_without_its_cut_off_line(tmp_path, monkeypatch, capsys):
+    raw = tmp_path / "raw"
+    # Ten words is the limit here. The first response reaches it and is cut mid-number; the
+    # second ends the same way but is shorter, so that is simply its answer.
+    cut = ("He sold 8000 copies.\n\n#### 8000\n\n#### 8000\n\n#### 8", "8000", 0.0, 0.0, 1.0)
+    short = ("#### 8000\n\n#### 8", "8000", 0.0, 0.0, 0.0)
+    # The third reaches the limit without marking an answer: 0 under flex (D-058), though the
+    # first extractor read its last number, 18, and the last full line ends on 18 too.
+    unmarked = ("She picks 12 and then 6 more, so 18\nthat is 18", "18", 0.0, 1.0, 0.0)
+    log = make_run(raw, "run_cut", limit=10)
+    log.log_validation_only(0, write_validation(log.run_dir, 0, [cut, short, unmarked, BOTH]))
+
+    code, summary, printed = build(raw, tmp_path, monkeypatch, capsys)
+    assert code == 0 and "hit the token limit: 2 of 4; without a marked answer (flex 0): 1" in printed
+    problems = pd.read_parquet(tmp_path / "validation_problems.parquet").set_index("row")
+    assert problems["response_tokens"].tolist()[:3] == [10, 4, 12]
+    assert problems["truncated"].tolist() == [True, False, True, False]
+    assert problems["marks_answer"].tolist() == [True, True, False, True]
+    assert problems["acc_flex"].tolist() == [1.0, 0.0, 0.0, 1.0]
+    assert problems["acc_flex_v1"].tolist() == [0.0, 0.0, 1.0, 1.0]  # strict and v1 never use the rules
+    row = validation_rows(summary, "run_cut").loc[0]
+    assert (row["val_acc_flex"], row["val_acc_flex_v1"], row["val_acc_strict"], row["val_truncated_frac"]) == (0.5, 0.5, 0.25, 0.5)
+
+
+def test_the_limit_and_the_tokenizer_come_from_the_runs_own_record(tmp_path):
+    log = make_run(tmp_path, "run_a", limit=256)
+    assert regrade.run_tokenizer_and_limit(log.run_dir) == ("test/words", "r1", 256)
+    assert regrade.is_truncated(256, 256) and not regrade.is_truncated(255, 256)
+    (log.run_dir / "run_meta.json").write_text(json.dumps({"run_id": "run_a"}))
+    with pytest.raises(SystemExit, match="max_response_length"):
+        regrade.run_tokenizer_and_limit(log.run_dir)
 
 
 def test_rows_kept_from_a_summary_made_before_the_fix_are_renamed(tmp_path, monkeypatch, capsys):

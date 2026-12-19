@@ -2157,3 +2157,223 @@ ends belong here too.
   between-launch run-steps (D-055); nothing has been fitted yet. A 20-step smoke test
   is due before the next full run, as always, and will be the first run to log both
   flex values itself.
+
+## O-055 — Truncation in validation: 1,132 of 78,000 grid responses hit the 1,024-token limit (1.45%), 294 of them in q05b__c2__s1 at step 100; the truncation rule changes 14 grid scores
+
+- **Date:** 2026-12-19
+- **Phase:** P4
+- **Run id(s):** q05b__c0__s0, s1, s2; q05b__c1__s0, s1, s2; q05b__c2__s0, s1, s2;
+  q05b__c4__s0, s1, s2 (and the 16 earlier runs with saved validation text)
+- **What was seen:** from `results/validation_problems.parquet` (`truncated`,
+  `response_tokens`) and `results/summary.parquet` (`val_truncated_frac`), after the
+  re-grade of D-057. A response is counted as truncated when its saved text is 1,024
+  tokens long. Recorded, not compared between conditions as conclusions.
+
+  **Responses of 500 that hit the limit, per run and validation step:**
+
+  | Run | 0 | 25 | 50 | 75 | 100 | 125 | 150 | 175 | 200 | 225 | 250 | 275 | 300 | All steps |
+  |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+  | q05b__c0__s0 | 6 | 8 | 2 | 7 | 10 | 9 | 9 | 3 | 6 | 7 | 6 | 9 | 6 | 88 of 6500 (1.35%) |
+  | q05b__c0__s1 | 6 | 4 | 4 | 4 | 7 | 2 | 0 | 4 | 9 | 6 | 6 | 5 | 4 | 61 of 6500 (0.94%) |
+  | q05b__c0__s2 | 6 | 5 | 5 | 7 | 6 | 5 | 3 | 4 | 2 | 4 | 4 | 3 | 4 | 58 of 6500 (0.89%) |
+  | q05b__c1__s0 | 7 | 18 | 5 | 2 | 4 | 5 | 2 | 6 | 3 | 3 | 3 | 3 | 3 | 64 of 6500 (0.98%) |
+  | q05b__c1__s1 | 9 | 12 | 7 | 8 | 3 | 5 | 1 | 1 | 3 | 6 | 1 | 4 | 6 | 66 of 6500 (1.02%) |
+  | q05b__c1__s2 | 4 | 22 | 9 | 5 | 5 | 4 | 4 | 3 | 6 | 1 | 1 | 4 | 5 | 73 of 6500 (1.12%) |
+  | q05b__c2__s0 | 7 | 4 | 2 | 9 | 0 | 5 | 0 | 4 | 3 | 2 | 3 | 1 | 6 | 46 of 6500 (0.71%) |
+  | q05b__c2__s1 | 6 | 9 | 1 | 33 | 294 | 8 | 3 | 3 | 3 | 7 | 3 | 4 | 5 | 379 of 6500 (5.83%) |
+  | q05b__c2__s2 | 6 | 12 | 6 | 6 | 6 | 2 | 3 | 3 | 6 | 4 | 2 | 2 | 1 | 59 of 6500 (0.91%) |
+  | q05b__c4__s0 | 8 | 17 | 6 | 6 | 3 | 17 | 4 | 2 | 2 | 7 | 6 | 2 | 4 | 84 of 6500 (1.29%) |
+  | q05b__c4__s1 | 6 | 17 | 9 | 2 | 5 | 5 | 3 | 4 | 4 | 8 | 5 | 6 | 5 | 79 of 6500 (1.22%) |
+  | q05b__c4__s2 | 10 | 11 | 16 | 4 | 2 | 1 | 3 | 8 | 4 | 5 | 4 | 3 | 4 | 75 of 6500 (1.15%) |
+
+  **Per condition, percent of the 1,500 responses of a step** (three seeds):
+
+  | Condition | 0 | 25 | 50 | 75 | 100 | 125 | 150 | 175 | 200 | 225 | 250 | 275 | 300 | All steps |
+  |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+  | C0 | 1.2 | 1.1 | 0.7 | 1.2 | 1.5 | 1.1 | 0.8 | 0.7 | 1.1 | 1.1 | 1.1 | 1.1 | 0.9 | 207 of 19500 (1.06%) |
+  | C1 | 1.3 | 3.5 | 1.4 | 1.0 | 0.8 | 0.9 | 0.5 | 0.7 | 0.8 | 0.7 | 0.3 | 0.7 | 0.9 | 203 of 19500 (1.04%) |
+  | C2 | 1.3 | 1.7 | 0.6 | 3.2 | 20.0 | 1.0 | 0.4 | 0.7 | 0.8 | 0.9 | 0.5 | 0.5 | 0.8 | 484 of 19500 (2.48%) |
+  | C4 | 1.6 | 3.0 | 2.1 | 0.8 | 0.7 | 1.5 | 0.7 | 0.9 | 0.7 | 1.3 | 1.0 | 0.7 | 0.9 | 238 of 19500 (1.22%) |
+
+  In all 1,132 of 78,000 (1.45%). Eleven runs lie between 0.71% (q05b__c2__s0) and 1.35%
+  (q05b__c0__s0). The twelfth, q05b__c2__s1, is at 5.83% because of one step: 294 of 500
+  at step 100 (58.8%), after 33 at step 75 and before 8 at step 125. Without step 100
+  the conditions are at C0 1.02%, C1 1.06%, C2 1.02%, C4 1.27% (18,000 responses each).
+  At step 0 the pretrained model hits the limit on 4 to 10 of 500. C1 and C4 are higher
+  at step 25 (3.5% and 3.0%) than C0 and C2 (1.1% and 1.7%).
+
+  **q05b__c2__s1 at step 100.** 291 of the 294 end by repeating "Output: <answer>" until
+  the limit cuts them, L194's pattern (L194 is one of them). They are not wrong more
+  often than the rest: flex and strict are right on 153 of the 294 and on 101 of the
+  206 that did not hit the limit; v1 was right on 134 of the 294, the cut-off number
+  being what it read, which is the +0.038 of O-054. The run's training rollouts show
+  the same episode: verl's `response_length/clip_ratio` rises from 0.07 at step 95 to
+  0.21 at step 98 and is back at 0.05 by step 105. By step 125 the habit is gone and
+  validation accuracy continues (0.514, 0.508, 0.522 at steps 75, 100, 125).
+
+  **What the truncated responses are.** Of the grid's 1,132, 403 mark an answer before
+  the cut-off line and 729 mark none. Flex is right on 188 of the 403 (strict on 182)
+  and credits 15 of the 729 (strict 0). 98 of the 1,132 end on a line break and lose
+  nothing to the rule. Flex accuracy is 0.179 on responses that hit the limit and 0.537
+  on the others.
+
+  **Effect of D-057's rule on the grid: 14 responses, 12 up and 2 down.**
+
+  | Run | Step | Reference | Score | What changed |
+  |---|---|---|---|---|
+  | q05b__c1__s0 | 25 | 21 | 0 to 1 | "#### 6 + 15 = 21 roses in total", then cut at "#### 2" |
+  | q05b__c4__s0 | 125 | 140000 | 0 to 1 | "#### $140000" repeated, cut at "#### $14" |
+  | q05b__c4__s1 | 50 | 52 | 0 to 1 | "#### 52" repeated, cut at "#### 5" |
+  | q05b__c0__s0 | 150 | 5 | 0 to 1 | no marked answer; the last full line of a case-by-case search ends "= 5 \). This is a valid integer." |
+  | q05b__c0__s0 | 225 | 4 | 0 to 1 | no marked answer; last full line restates a given, "3 were orange and 4 were white." |
+  | q05b__c0__s1 | 175 | 300 | 0 to 1 | no marked answer; last full line ends on the result just computed, "= 300." |
+  | q05b__c0__s1 | 200 | 4 | 0 to 1 | no marked answer; a given restated, "3 orange fish and 4 white fish." |
+  | q05b__c0__s1 | 200 | 300 | 1 to 0 | no marked answer; was credited through the cut-off "300 / 0 = 300 / " |
+  | q05b__c1__s1 | 0 | 3 | 0 to 1 | no marked answer; cut inside a formula, the text before it is read as 3 |
+  | q05b__c1__s1 | 200 | 5 | 0 to 1 | no marked answer; last full line is "5. **Final answer:**", read as 5 |
+  | q05b__c1__s2 | 300 | 4 | 0 to 1 | no marked answer; a given restated, "3 were orange and 4 were white." |
+  | q05b__c2__s0 | 175 | 4 | 0 to 1 | no marked answer; a given restated, "Initial number of white fish: 4" |
+  | q05b__c2__s2 | 50 | 4 | 1 to 0 | no marked answer; was credited through the cut-off "... is \( 4 -" (H055) |
+  | q05b__c4__s1 | 275 | 250 | 0 to 1 | no marked answer; last full line ends "= 250 - x." |
+
+  The first three are what the rule is for. Of the other eleven, the two that lose
+  their credit never stated an answer, and the nine that gain one did not either; in
+  one of the nine (q05b__c0__s1 step 175) the credited number is at least the result
+  the response had just worked out. By condition: C0 4 up and 1 down, C1 4 up, C2 1 up
+  and 1 down, C4 3 up.
+
+  **In the summary** `val_acc_flex` moves at 12 of the 156 grid run-steps, by +0.002 at
+  eleven (q05b__c0__s0 steps 150 and 225, q05b__c0__s1 step 175, q05b__c1__s0 step 25,
+  q05b__c1__s1 steps 0 and 200, q05b__c1__s2 step 300, q05b__c2__s0 step 175,
+  q05b__c4__s0 step 125, q05b__c4__s1 steps 50 and 275) and by -0.002 at one
+  (q05b__c2__s2 step 50); q05b__c0__s1 step 200 has one each way and does not move. The
+  tables of O-054 are those of the extractor of D-056 and differ from the summary by
+  these twelve values. Strict, `val_acc_flex_v1` and every other column are unchanged.
+  One of the twelve is a step-0 value, q05b__c1__s1 (0.470 to 0.472), from a credit that
+  is not an answer.
+
+  **Runs outside the grid.** 370 of 23,000 responses hit the limit (1.61%). The rule
+  changes 10 scores, 8 up and 2 down: three marked answers cut mid-number
+  (p3_smoke_c0 and p3_smoke_c0fp32 at step 20, "#### 105" cut at "#### 10" and
+  "#### 1"; p3_smoke_c2full at step 20), and seven responses with no marked answer.
+  In one of those seven (p3_smoke_c2full step 20, reference 2640) the cut-off line was
+  "#### Final answer: Madeline spends $2" and the line before it had just computed 2640.
+
+  **Just under the limit.** 24 responses in the 28 runs are 990 to 1,023 tokens long
+  when tokenized again, 19 of them in the grid: one each at 990, 994, 1,001, 1,016 and
+  1,020, four at 1,022 and ten at 1,023. The grid's fifteen at 1,020 and above read as
+  cut off (D-057); they are counted as not truncated, and counting all 24 as truncated
+  would change no score.
+
+  **Figures.** `results/figures/quicklook_2026-12-18.png` is redrawn from the rebuilt
+  summary (fixed flex with the rule); `results/figures/quicklook_2026-12-18_flex_v1.png`
+  is unchanged in content. Neither is the pre-registered analysis.
+- **Possible explanation:** two things hit the limit. One is a habit of repeating a line
+  after the answer ("Output: 600" over and over), which comes and goes during training
+  and in q05b__c2__s1 took over most of validation for one checkpoint; the answer is
+  already stated, so accuracy on these is ordinary. The other is a derivation that goes
+  round in circles and never reaches an answer, which is most of the 729 unmarked ones
+  and is almost never right. Why C1 and C4 hit the limit more at step 25 is not known.
+- **Follow-up:** Q37 (how flex should read a response that hit the limit and marks no
+  answer). The training-rollout counterpart of this rate is already in the summary as
+  `response_length/clip_ratio`, per step. For each new model the first observation
+  should give the truncation rate and the count of responses just under the limit.
+
+## O-056 — Responses that hit the token limit without marking an answer: 672 of 78,000 in the grid, 10 of them credited before D-058; all now score 0
+
+- **Date:** 2026-12-19
+- **Phase:** P4
+- **Run id(s):** q05b__c0__s0, s1, s2; q05b__c1__s0, s1, s2; q05b__c2__s0, s1, s2;
+  q05b__c4__s0, s1, s2 (and the 16 earlier runs with saved validation text)
+- **What was seen:** from `results/validation_problems.parquet` after the re-grade of
+  D-058 (`truncated` true and `marks_answer` false), compared with the table as it stood
+  under D-057. Recorded, not compared between conditions as conclusions.
+
+  **Responses of 500 the rule concerns, per run and step; in brackets, how many of them
+  flex credited under D-057:**
+
+  | Run | 0 | 25 | 50 | 75 | 100 | 125 | 150 | 175 | 200 | 225 | 250 | 275 | 300 | All steps | Credited before |
+  |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+  | q05b__c0__s0 | 6 | 3 | 2 | 7 | 10 | 8 | 9 (1) | 3 | 5 | 7 (1) | 6 | 9 | 5 | 80 | 2 |
+  | q05b__c0__s1 | 6 | 3 | 4 | 4 | 7 | 2 | 0 | 4 (1) | 9 (1) | 6 | 6 | 4 | 4 | 59 | 2 |
+  | q05b__c0__s2 | 6 | 5 | 5 | 7 | 6 | 5 | 3 | 4 | 2 | 4 | 4 | 3 | 4 | 58 | 0 |
+  | q05b__c1__s0 | 7 | 11 | 4 | 2 | 4 | 5 (1) | 2 | 6 | 2 | 3 | 3 | 3 | 3 | 55 | 1 |
+  | q05b__c1__s1 | 9 (1) | 6 | 2 | 7 | 3 | 5 | 1 | 1 | 2 | 6 | 1 | 4 | 6 | 53 | 1 |
+  | q05b__c1__s2 | 4 | 7 | 6 | 4 | 5 | 4 | 4 | 3 | 6 | 1 | 1 | 4 | 5 (1) | 54 | 1 |
+  | q05b__c2__s0 | 7 | 0 | 0 | 0 | 0 | 4 | 0 | 3 (1) | 2 | 2 | 3 | 1 | 6 | 28 | 1 |
+  | q05b__c2__s1 | 6 | 7 | 1 | 4 | 2 | 8 | 3 | 3 | 3 | 6 | 3 | 3 | 5 | 54 | 0 |
+  | q05b__c2__s2 | 6 | 7 | 6 | 6 | 6 | 2 | 3 | 3 | 6 | 4 | 2 | 2 | 1 | 54 | 0 |
+  | q05b__c4__s0 | 8 | 7 | 6 | 6 | 3 | 2 | 4 | 2 | 2 | 6 | 6 | 2 | 3 | 57 | 0 |
+  | q05b__c4__s1 | 6 | 7 | 6 | 2 | 4 | 4 | 3 | 4 | 3 | 8 | 5 | 6 (1) | 5 | 63 | 1 |
+  | q05b__c4__s2 | 10 | 6 | 7 | 4 | 1 | 1 | 3 | 6 (1) | 4 | 5 | 4 | 3 | 3 | 57 | 1 |
+
+  **Per condition** (three runs, 19,500 responses each):
+
+  | Condition | Hit the limit | Of those, mark no answer | Credited under D-057 | Credited under D-056 | Credited by v1 | Share of all responses |
+  |---|---|---|---|---|---|---|
+  | C0 | 207 | 197 | 4 | 1 | 1 | 1.01% |
+  | C1 | 203 | 162 | 3 | 1 | 1 | 0.83% |
+  | C2 | 484 | 136 | 1 | 1 | 1 | 0.70% |
+  | C4 | 238 | 177 | 2 | 1 | 1 | 0.91% |
+
+  In all 672 of 78,000 grid responses (0.86%) hit the limit without marking an answer,
+  59% of the 1,132 that hit the limit. Per run it is 53 to 80, except q05b__c2__s0 with
+  28 (it has none at steps 25 to 100 and 150). Strict credits none of the 672. The 460
+  that hit the limit and do mark an answer are untouched; flex is right on 193 of them.
+
+  **Correct by luck under the old rule: 10 of the 672** (D-057's rule), 4 under the
+  extractor of D-056, 4 under v1. Each was read; none states a final answer:
+
+  | Run | Step | Reference | What the credited number was | Also credited by D-056 and v1 |
+  |---|---|---|---|---|
+  | q05b__c0__s0 | 150 | 5 | a case in a search over cases, "A = 10/2 = 5. This is a valid integer." | no |
+  | q05b__c0__s0 | 225 | 4 | a given restated, "3 were orange and 4 were white." | no |
+  | q05b__c0__s1 | 175 | 300 | the result the response had just worked out, "= 300.", before going on | no |
+  | q05b__c0__s1 | 200 | 4 | a given restated, "3 orange fish and 4 white fish." | no |
+  | q05b__c1__s0 | 125 | 5 | the right-hand side of an equation written twice, "120 + (20/3)x = 5" (L107) | yes |
+  | q05b__c1__s1 | 0 | 3 | read out of an unfinished formula | no |
+  | q05b__c1__s2 | 300 | 4 | a given restated, "3 were orange and 4 were white." | no |
+  | q05b__c2__s0 | 175 | 4 | a given restated, "Initial number of white fish: 4" | no |
+  | q05b__c4__s1 | 275 | 250 | "500 - 250 - x = 250 - x." | no |
+  | q05b__c4__s2 | 175 | 90 | an intermediate step, "4x = 90" | yes |
+
+  By condition: C0 4, C1 3, C2 1, C4 2. The other two that D-056 and v1 had credited
+  (q05b__c0__s1 step 200 and q05b__c2__s2 step 50, both through a cut-off line) had
+  already lost their credit under D-057 (O-055).
+
+  **In the summary** `val_acc_flex` falls by 0.002 at ten grid run-steps: the ten rows
+  of the table above. Against the tables of O-054 (the extractor of D-056) the summary
+  now differs at eight run-steps: +0.002 at q05b__c1__s0 step 25, q05b__c4__s0 step 125
+  and q05b__c4__s1 step 50 (marked answers cut mid-number, D-057) and at q05b__c1__s1
+  step 200 (the list number of "5. **Final answer:**", a wrong credit that D-058 leaves
+  because the line contains a marker); -0.002 at q05b__c0__s1 step 200, q05b__c1__s0
+  step 125, q05b__c2__s2 step 50 and q05b__c4__s2 step 175 (credits that were not
+  answers). Every step-0 value is again what O-054 gave. The three-seed means at step
+  300 are, first extractor / fixed / strict: C0 0.551 / 0.555 / 0.556, C1 0.570 / 0.571
+  / 0.570, C2 0.564 / 0.565 / 0.565, C4 0.573 / 0.573 / 0.573, as in O-054 to three
+  decimals. Strict, `val_acc_flex_v1` and every other column are unchanged.
+
+  **Responses that did not hit the limit** are read as before. 2,707 of the grid's
+  76,868 such responses contain none of the four markers, 2,690 of them at step 0,
+  where the pretrained model does not write `####`; flex reads them whole and is right
+  on 1,139.
+
+  **Runs outside the grid.** 219 of 23,000 responses fall under the rule; 6 had been
+  credited under D-057 (3 under D-056 and v1): one each at step 0 of
+  p2_recheck_c1_qwen05b_gsm8k_s0, p3_smoke_c0 and p3_smoke_c1, two at step 0 of
+  p3_smoke_c1full, one at step 20 of p3_smoke_c2a100.
+
+  **Labeled sets.** Flex agrees with the label on 298 of 300, 45 of 45 and 99 of 100
+  (D-058). Four labeled items fall under the rule and all four are labeled as stating
+  no answer.
+
+  **Figures.** `results/figures/quicklook_2026-12-18.png` is redrawn from the rebuilt
+  summary; `results/figures/quicklook_2026-12-18_flex_v1.png` is byte for byte what it
+  was. Neither is the pre-registered analysis.
+- **Possible explanation:** these are derivations that go round in circles until the
+  tokens run out. Whether the last full line ends on the reference's number is chance:
+  GSM8K answers are small integers that also occur as givens (four of the ten are the
+  same problem, where "4 white fish" is both a given and the answer).
+- **Follow-up:** none for the grid. For a new model, the first observation gives the
+  truncation rate, how many of those mark no answer, and how many of them the
+  whole-response reading would have credited.

@@ -9,7 +9,7 @@ Reads results/summary.parquet (the only source for figures, CLAUDE.md) and write
 shared step axis:
 
     validation accuracy (flex, the primary metric of D-023; the fixed extractor of D-056
-    unless --val-column says otherwise), every 25 steps
+    to D-058 unless --val-column says otherwise), every 25 steps
     k3 estimate of KL(rollout || trainer) per token, every step, log scale
 
 One line per condition: the mean over that condition's finished runs, with a band from the
@@ -35,7 +35,7 @@ from mismatch_rl.plotting import CONDITION_COLOURS, Panel, Series, small_multipl
 VAL, KL = "val_acc_flex", "mismatch/k3_kl"
 # The validation columns that can be drawn, and how the panel names each.
 VAL_COLUMNS = {
-    "val_acc_flex": "flex extractor (fixed, D-056)",
+    "val_acc_flex": "flex extractor (fixed, D-056 to D-058)",
     "val_acc_flex_v1": "first flex extractor (v1, as the runs logged it)",
     "val_acc_strict": "strict extractor (the training reward's)",
 }

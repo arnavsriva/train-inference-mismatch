@@ -12,7 +12,15 @@ Two extractors read the same response:
           the training reward. The last answer is found here and handed to math-verify
           (D-056): the last place the response marks an answer, a "####" or "the answer
           is" followed by a number, or a \\boxed{}, whichever comes later. A response that marks none is
-          given to math-verify whole, as before.
+          given to math-verify whole, as before. A response that hit the token limit loses
+          its last line first, because that line was cut off (D-057): "Output: 8000"
+          repeated until it is cut at "Output: 8" answers 8000, not 8. Whether a response
+          hit the limit is not known here; the caller says so (`truncated`), and the
+          re-grade of the saved validation text does (src/mismatch_rl/regrade.py).
+          If what is left of such a response marks no answer at all, flex is 0 (D-058):
+          it ran out of tokens before answering, and a number from the middle of its
+          working is not an answer. A response marks an answer when it contains "####",
+          a \\boxed{, "answer is" or "answer:", or "Output:" (`marks_an_answer`).
   flex v1 the extractor the grid ran with: the whole response, always. math-verify then
           takes a \\boxed{} answer, else the last LaTeX expression, else the last number,
           so "#### 3" followed by "So, Jon needs 3 tune-ups in that 30-day month." read as
@@ -39,7 +47,10 @@ from concurrent.futures import TimeoutError as FuturesTimeoutError
 from concurrent.futures.process import BrokenProcessPool
 
 HASHES = "####"
-FLEX_VERSION = 2  # 1: the whole response to math-verify (D-022). 2: the last marked answer (D-056).
+# 1: the whole response to math-verify (D-022). 2: the last marked answer (D-056).
+# 3: as 2, after dropping the cut-off last line of a response that hit the token limit (D-057).
+# 4: as 3, and a response that hit the limit without marking any answer scores 0 (D-058).
+FLEX_VERSION = 4
 GRADE_TIMEOUT_S = 30.0  # outer limit per response; math-verify's own limits are 5 s per parse/verify
 POOL_WORKERS = 2
 
@@ -197,8 +208,43 @@ def _restated_with_other_sign(answer: str, after: str) -> str | None:
     return None if last == value else f"{last:g}" if last == int(last) else str(last)
 
 
-def flex_answer_text(response: str) -> str:
-    """The last answer anywhere in the response, for math-verify (D-023, D-056).
+def without_cut_off_line(response: str) -> str:
+    """A response that hit the token limit, without its last line (D-057).
+
+    Generation stopped in the middle of that line, so what it says is not something the
+    model finished saying: "#### 8000" cut at "#### 8" is not the answer 8. A response
+    that ends on a line break has no unfinished line and is returned as it is.
+    """
+    return response[: response.rfind("\n") + 1]
+
+
+_OUTPUT = re.compile(r"\boutput\s*:", re.IGNORECASE)
+
+
+def marks_an_answer(response: str) -> bool:
+    """Does the response mark an answer anywhere (D-058)? It does if it contains one of:
+
+        ####          four or more "#" in a row
+        \\boxed{       a LaTeX box
+        answer is     in any capitalisation ("The final answer is", "the answer is:")
+        answer:       in any capitalisation ("Answer:", "Final Answer:")
+        Output:       in any capitalisation
+
+    This asks only whether a marker is there. The *marked answer*, the value flex reads, is
+    what follows the last "####", "answer is" or "answer:" that has a number after it, or
+    the content of the last \\boxed{}, whichever ends later (D-056). A marker with words
+    after it ("#### Final Answer: Ahito ran 16 miles.") and "Output:" carry no value of their
+    own: a response with only those is read whole by math-verify, as one with no marker is.
+    """
+    return bool(_MARKER.search(response) or _BOXED.search(response) or _OUTPUT.search(response))
+
+
+def flex_answer_text(response: str, truncated: bool = False) -> str:
+    """The last answer anywhere in the response, for math-verify (D-023, D-056 to D-058).
+
+    `truncated`: the response hit the token limit. Its cut-off last line is dropped first
+    (D-057), and if what is left marks no answer there is nothing to read: "" (D-058),
+    which scores 0 whatever numbers the unfinished working contains.
 
     The last place the response marks an answer: a "####" or "the answer is" followed by a
     number, or a \\boxed{...}, whichever ends later. Text after it does not change the answer, with one
@@ -206,6 +252,10 @@ def flex_answer_text(response: str) -> str:
     A response that marks no answer is returned whole, and math-verify picks the answer,
     as the first version of this extractor did for every response.
     """
+    if truncated:
+        response = without_cut_off_line(response)
+        if not marks_an_answer(response):
+            return ""
     marked = _marker_answers(response) + _boxed_answers(response)
     if not marked:
         return response
@@ -227,10 +277,14 @@ def is_correct(answer_text: str | None, ground_truth: str) -> bool:
     return bool(gold and pred and verify(gold, pred))
 
 
-def grade(response: str, ground_truth: str) -> tuple[float, float, float]:
-    """(strict, flex, flex v1) for one response, computed in this process."""
+def grade(response: str, ground_truth: str, truncated: bool = False) -> tuple[float, float, float]:
+    """(strict, flex, flex v1) for one response, computed in this process.
+
+    `truncated` (the response hit the token limit) changes flex only (D-057, D-058). Strict and
+    flex v1 read the response as it is, as they did in every run.
+    """
     strict = float(is_correct(strict_answer_text(response), ground_truth))
-    flex = float(is_correct(flex_answer_text(response), ground_truth))
+    flex = float(is_correct(flex_answer_text(response, truncated), ground_truth))
     flex_v1 = float(is_correct(flex_v1_answer_text(response), ground_truth))
     return strict, flex, flex_v1
 
@@ -289,7 +343,13 @@ atexit.register(_reset_pool)
 
 
 def compute_score(data_source=None, solution_str: str = "", ground_truth: str = "", extra_info=None, **_) -> dict:
-    """verl's custom reward function. `score` is the training reward (strict)."""
+    """verl's custom reward function. `score` is the training reward (strict).
+
+    verl hands over the decoded text only, so whether the response hit the token limit is
+    not known here and `acc_flex` is computed without the rules for responses that hit it
+    (D-057, D-058). The summary's val_acc_flex comes from the re-grade of the saved text,
+    which applies them.
+    """
     timed_out = 0.0
     try:
         strict, flex, flex_v1 = _get_pool().submit(grade, solution_str, ground_truth).result(timeout=GRADE_TIMEOUT_S)

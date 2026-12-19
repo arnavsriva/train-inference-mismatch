@@ -14,12 +14,13 @@ One validation per (run_id, step): the original launch's (DECISIONS.md D-052). A
 repeated by a later launch is a resume check; it lives in <run>/resume_checks.jsonl and
 results/resume_checks.parquet (scripts/build_resume_checks.py) and never enters this file.
 
-Three columns on the validation rows come from the re-grade of the saved validation text
+Four columns on the validation rows come from the re-grade of the saved validation text
 (results/validation_problems.parquet, scripts/regrade_validation.py; D-055, D-056):
 
     val_acc_flex      the fixed flex extractor on the saved text of the step
     val_acc_flex_v1   the value the run logged with the first flex extractor
     val_text_source   "original", or "resumed" where a later launch overwrote the text
+    val_truncated_frac  the share of the step's responses that hit the token limit (D-057)
 
 Where the text is a later launch's, val_acc_flex is filled only if the strict accuracy of
 that text is within 0.01 of the standing strict accuracy of the step; otherwise it is
@@ -44,6 +45,7 @@ from mismatch_rl import regrade, reward  # noqa: E402
 from mismatch_rl.runlog import METRICS_FILE, VAL_ACC_FLEX, read_metrics  # noqa: E402
 
 VAL_ACC_STRICT, VAL_ACC_FLEX_V1, VAL_TEXT_SOURCE = "val_acc_strict", "val_acc_flex_v1", "val_text_source"
+VAL_TRUNCATED_FRAC = "val_truncated_frac"
 TEXT_COLUMNS = [VAL_TEXT_SOURCE]  # not numbers
 META_COLUMNS = ["run_id", "phase", "purpose", "condition", "model", "seed", "total_steps", "config_hash", "git_commit", "git_dirty", "gpu"]
 INDEX_COLUMNS = ["run_id", "step", "kind"]
@@ -68,6 +70,7 @@ def apply_regrade(rows: list[dict], run_dir: Path, problems: pd.DataFrame) -> li
         logged_fixed = row[VAL_ACC_FLEX] if VAL_ACC_FLEX_V1 in row else None
         row[VAL_ACC_FLEX_V1] = row.get(VAL_ACC_FLEX_V1, row[VAL_ACC_FLEX])
         row[VAL_ACC_FLEX], row[VAL_TEXT_SOURCE] = logged_fixed if logged_fixed is not None else float("nan"), None
+        row[VAL_TRUNCATED_FRAC] = float("nan")
         if step not in files:
             continue  # no saved text: nothing to re-grade
         part = by_step.get(step)
@@ -77,7 +80,7 @@ def apply_regrade(rows: list[dict], run_dir: Path, problems: pd.DataFrame) -> li
         source = part["text_source"].iloc[0]
         strict, flex_v1, flex = (float(part[c].mean()) for c in ("acc_strict", "acc_flex_v1", "acc_flex"))
         strict_diff = abs(strict - row[VAL_ACC_STRICT])
-        row[VAL_TEXT_SOURCE] = source
+        row[VAL_TEXT_SOURCE], row[VAL_TRUNCATED_FRAC] = source, float(part["truncated"].mean())
         if source == regrade.TEXT_ORIGINAL:
             if strict_diff > 1e-9 or abs(flex_v1 - row[VAL_ACC_FLEX_V1]) > 1e-9:
                 raise SystemExit(
@@ -171,7 +174,7 @@ def main() -> int:
         old = old[~old["run_id"].isin(rebuilt)]
         if len(old) and VAL_ACC_FLEX_V1 not in old.columns:
             # A file from before D-056: its val_acc_flex is the first extractor's value.
-            old = old.assign(**{VAL_ACC_FLEX_V1: old[VAL_ACC_FLEX], VAL_ACC_FLEX: float("nan"), VAL_TEXT_SOURCE: None})
+            old = old.assign(**{VAL_ACC_FLEX_V1: old[VAL_ACC_FLEX], VAL_ACC_FLEX: float("nan"), VAL_TEXT_SOURCE: None, VAL_TRUNCATED_FRAC: float("nan")})
         if len(old):
             kept = sorted(old["run_id"].unique())
             fresh = pd.concat([old, fresh], ignore_index=True)
