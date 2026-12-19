@@ -29,12 +29,11 @@ def make_trainer(run_dir, loaded_step: int, flex: float, strict: float, monkeypa
     OmegaConf.set_struct(config, True)
 
     def fake_validate(self):
-        folder = self.config.trainer.validation_data_dir
-        import os
-
-        os.makedirs(folder, exist_ok=True)
-        with open(os.path.join(folder, f"{self.global_steps}.jsonl"), "w") as f:
-            f.write(json.dumps({"written_by_launch": launch}) + "\n")
+        # The dump goes through verl's own queue and writer, as in a real validation.
+        self._dump_generations(
+            inputs=["a problem"], outputs=[f"answer of launch {launch}"], gts=["1"], scores=[strict],
+            reward_extra_infos_dict={"acc_flex": [flex]}, dump_path=self.config.trainer.validation_data_dir,
+        )  # fmt: skip
         return {"val-core/openai/gsm8k/acc_flex/mean@1": flex, "val-core/openai/gsm8k/acc_strict/mean@1": strict}
 
     monkeypatch.setattr(PPOTrainerSync, "_validate", fake_validate)
@@ -42,7 +41,18 @@ def make_trainer(run_dir, loaded_step: int, flex: float, strict: float, monkeypa
     trainer = object.__new__(MismatchTrainerSync)
     trainer.config, trainer.global_steps, trainer._loaded_step = config, loaded_step, loaded_step
     trainer._run_log = RunLogger(run_dir, "run_a")
+    trainer._init_dump_executor()
     return trainer
+
+
+def written(trainer) -> None:
+    """Wait for verl's dump thread to finish writing."""
+    trainer._shutdown_dump_executor()
+    trainer._init_dump_executor()
+
+
+def dumped_by(path) -> str:
+    return json.loads(path.read_text())["output"]
 
 
 def save_checkpoint(run_dir, step: int, with_optimizer: bool = True) -> None:
@@ -66,7 +76,7 @@ def log_original(run_dir, step: int, flex: float, strict: float) -> None:
         metrics = {key: 0.5 for key in REQUIRED_EVERY_STEP} | {key: 0.01 for key in metric_keys("mismatch")}
         log.log_step(step, metrics | {"val_acc_flex": flex, "val_acc_strict": strict}, is_val_step=True)
     (run_dir / "validation").mkdir(exist_ok=True)
-    (run_dir / "validation" / f"{step}.jsonl").write_text(json.dumps({"written_by_launch": 1}) + "\n")
+    (run_dir / "validation" / f"{step}.jsonl").write_text(json.dumps({"output": "answer of launch 1"}) + "\n")
 
 
 def test_a_fresh_run_logs_its_step_0_validation_as_before(tmp_path, monkeypatch):
@@ -75,7 +85,9 @@ def test_a_fresh_run_logs_its_step_0_validation_as_before(tmp_path, monkeypatch)
     assert metrics["val_acc_flex"] == 0.470 and "val-core/openai/gsm8k/acc_flex/mean@1" in metrics
     (record,) = read_metrics(tmp_path / "metrics.jsonl")
     assert (record["kind"], record["step"], record["val_acc_flex"]) == ("val_only", 0, 0.470)
-    assert read_resume_checks(tmp_path) == [] and not (tmp_path / "validation_resume").exists()
+    written(trainer)
+    assert read_resume_checks(tmp_path) == [] and not (tmp_path / "val_resumed").exists()
+    assert dumped_by(tmp_path / "validation" / "0.jsonl") == "answer of launch 1"
 
 
 @pytest.mark.parametrize("step", [0, 250])
@@ -84,13 +96,16 @@ def test_a_later_launch_validates_into_a_resume_check(tmp_path, monkeypatch, ste
     if step:
         save_checkpoint(tmp_path, step)
     before = (tmp_path / "metrics.jsonl").read_text()
+    original = (tmp_path / "validation" / f"{step}.jsonl").read_bytes()
     trainer = make_trainer(tmp_path, step, 0.562, 0.564, monkeypatch)
 
     metrics = trainer._validate()
+    written(trainer)
 
     assert (tmp_path / "metrics.jsonl").read_text() == before  # the original validation stands
-    assert json.loads((tmp_path / "validation" / f"{step}.jsonl").read_text()) == {"written_by_launch": 1}
-    assert json.loads((tmp_path / "validation_resume" / "launch_2" / f"{step}.jsonl").read_text()) == {"written_by_launch": 2}
+    assert (tmp_path / "validation" / f"{step}.jsonl").read_bytes() == original
+    assert dumped_by(tmp_path / "val_resumed" / f"step_{step}.jsonl") == "answer of launch 2"
+    assert [p.name for p in (tmp_path / "val_resumed").iterdir()] == [f"step_{step}.jsonl"]  # nothing else left behind
     assert trainer.config.trainer.validation_data_dir == str(tmp_path / "validation")  # later validations go back there
     assert metrics and all(key.startswith("resume_check/") for key in metrics)
     (check,) = read_resume_checks(tmp_path)
@@ -102,8 +117,31 @@ def test_a_later_launch_validates_into_a_resume_check(tmp_path, monkeypatch, ste
     # The launch's next validation is an ordinary one: a re-executed step replaces the earlier record's dump.
     trainer.global_steps = step + 25
     assert "val_acc_flex" in trainer._validate()
-    assert json.loads((tmp_path / "validation" / f"{step + 25}.jsonl").read_text()) == {"written_by_launch": 2}
+    written(trainer)
+    assert dumped_by(tmp_path / "validation" / f"{step + 25}.jsonl") == "answer of launch 2"
     assert len(read_resume_checks(tmp_path)) == 1
+    assert (tmp_path / "validation" / f"{step}.jsonl").read_bytes() == original
+
+
+def test_resuming_at_a_validation_step_leaves_the_original_file_byte_identical(tmp_path, monkeypatch):
+    # Step 250 was validated and checkpointed by launch 1; launches 2 and 3 both resume from it (D-055).
+    log_original(tmp_path, 250, 0.570, 0.572)
+    save_checkpoint(tmp_path, 250)
+    path = tmp_path / "validation" / "250.jsonl"
+    path.write_bytes('{"output": "Jon needs 3 tune-ups.\\n#### 3", "gts": "3", "acc_flex": 1.0}\n{"output": "caf\u00e9 \u2248 7", "gts": "7"}\n'.encode())
+    original, stamp = path.read_bytes(), path.stat().st_mtime_ns
+
+    for launch in (2, 3):
+        trainer = make_trainer(tmp_path, 250, 0.562, 0.564, monkeypatch, launch=launch)
+        trainer._validate()
+        written(trainer)
+        assert path.read_bytes() == original and path.stat().st_mtime_ns == stamp  # not rewritten, not even with the same bytes
+
+    assert sorted(p.name for p in (tmp_path / "validation").iterdir()) == ["250.jsonl"]
+    assert sorted(p.name for p in (tmp_path / "val_resumed").iterdir()) == ["step_250.jsonl", "step_250.launch_3.jsonl"]
+    assert dumped_by(tmp_path / "val_resumed" / "step_250.jsonl") == "answer of launch 2"
+    assert dumped_by(tmp_path / "val_resumed" / "step_250.launch_3.jsonl") == "answer of launch 3"
+    assert [check["launch"] for check in read_resume_checks(tmp_path)] == [2, 3]
 
 
 def test_a_flagged_check_continues_only_if_the_checkpoint_restored_everything(tmp_path, monkeypatch):
@@ -130,5 +168,6 @@ def test_a_validation_of_a_step_this_launch_trained_is_never_a_resume_check(tmp_
     trainer._validated_once = True
     trainer.global_steps = 275
     assert "val_acc_flex" in trainer._validate()
-    assert read_resume_checks(tmp_path) == []
-    assert json.loads((tmp_path / "validation" / "275.jsonl").read_text()) == {"written_by_launch": 2}
+    written(trainer)
+    assert read_resume_checks(tmp_path) == [] and not (tmp_path / "val_resumed").exists()
+    assert dumped_by(tmp_path / "validation" / "275.jsonl") == "answer of launch 2"

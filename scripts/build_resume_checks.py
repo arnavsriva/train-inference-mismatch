@@ -24,6 +24,11 @@ Sources, in this order; a (run, step, launch) found by an earlier one is not add
   3. a validation/<step>.jsonl whose accuracies differ from the standing record of that
      step, in a run with more than one launch: before D-052 a resumed launch overwrote the
      file, so the file holds the repeat and the original launch's answers are lost.
+  4. a saved console (<run>/modal_console*.log): after a `Resuming from .../global_step_<N>`
+     line, the validation the launch printed for step N. This is the only trace of a resume
+     made by code from before D-052 whose repeat scored the same as the original, which
+     source 3 cannot see (DECISIONS.md D-053). Not used for a step whose repeat an earlier
+     source found without knowing its launch.
 
 Runs already in the output file whose raw logs are not under --raw-dir are kept.
 """
@@ -33,6 +38,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -43,12 +49,12 @@ import pandas as pd  # noqa: E402
 
 from mismatch_rl.runlog import (  # noqa: E402
     METRICS_FILE,
-    RESUME_VALIDATION_DIR,
     VAL_ACC_FLEX,
     VAL_ACC_STRICT,
     VALIDATION_DIR,
     read_metrics,
     read_resume_checks,
+    resumed_validation_files,
     resume_check_values,
 )
 
@@ -77,6 +83,47 @@ def dump_accuracies(path: Path) -> dict | None:
     }
 
 
+CONSOLE_LAUNCH = re.compile(r"\[modal\] approval ")  # printed once by every launch on Modal
+CONSOLE_RESUMING = re.compile(r"Resuming from \S*global_step_(\d+)")
+CONSOLE_STEP = re.compile(r"step:(\d+) - ")
+
+
+def console_files(run_dir: Path) -> list[Path]:
+    """The run's saved consoles, oldest first: modal_console_launch<n>.log, then modal_console.log."""
+    earlier = sorted(run_dir.glob("modal_console_launch*.log"), key=lambda p: int(re.search(r"launch(\d+)", p.name).group(1)))
+    last = run_dir / "modal_console.log"
+    return earlier + ([last] if last.exists() else [])
+
+
+def console_value(line: str, key: str) -> float | None:
+    """A metric printed on a verl step line, as `key:0.48` or `key:np.float64(0.48)`; not `other/key`."""
+    found = re.search(rf"(?<![\w/]){re.escape(key)}:(?:np\.float64\()?([-+\d.eE]+)", line)
+    return float(found.group(1)) if found else None
+
+
+def console_resume_validations(run_dir: Path) -> tuple[list[dict], int]:
+    """Validations that resumed launches printed for the step they resumed from, and the launches seen.
+
+    Each is {"launch", "step", val_acc_flex, val_acc_strict, "console"}; launch counts the
+    launch marks read so far, over all the run's consoles.
+    """
+    found, launch, waiting = [], 0, None
+    for path in console_files(run_dir):
+        for line in path.read_text(errors="replace").splitlines():
+            if CONSOLE_LAUNCH.search(line):
+                launch, waiting = launch + 1, None
+            elif resuming := CONSOLE_RESUMING.search(line):
+                waiting = int(resuming.group(1))
+            elif waiting is not None and (printed := CONSOLE_STEP.search(line)):
+                values = {key: console_value(line, key) for key in (VAL_ACC_FLEX, VAL_ACC_STRICT)}
+                # The first step line after a resume is its validation of that step. Anything
+                # else (a later step, or a D-052 resume check, whose keys are prefixed) is not.
+                if int(printed.group(1)) == waiting and None not in values.values():
+                    found.append({"launch": launch, "step": waiting, **values, "console": path.name})
+                waiting = None
+    return found, launch
+
+
 def run_resume_checks(run_dir: Path) -> list[dict]:
     metrics_path, meta_path = run_dir / METRICS_FILE, run_dir / "run_meta.json"
     if not (metrics_path.exists() and meta_path.exists()):
@@ -87,14 +134,18 @@ def run_resume_checks(run_dir: Path) -> list[dict]:
     rows, seen_steps = [], set()
 
     # 1. written by the trainer
+    repeats_seen: dict[int, int] = {}
     for record in read_resume_checks(run_dir):
         restore = record.get("restore")
         launch = record.get("launch")
-        dump = Path(RESUME_VALIDATION_DIR) / f"launch_{launch or 'unknown'}" / f"{record['step']}.jsonl"
+        # The n-th repeat of a step has the n-th dump of that step in val_resumed/ (D-055).
+        dumps = resumed_validation_files(run_dir, record["step"])
+        nth = repeats_seen.get(record["step"], 0)
+        repeats_seen[record["step"]] = nth + 1
         values = {k: record.get(k) for k in resume_check_values({}, {})}
         rows.append(_row(
             run_id, record["step"], launch, values, all(restore.values()) if restore else None,
-            "resume_checks.jsonl", str(dump) if (run_dir / dump).exists() else None,
+            "resume_checks.jsonl", str(dumps[nth].relative_to(run_dir)) if nth < len(dumps) else None,
         ))  # fmt: skip
         seen_steps.add(record["step"])
 
@@ -129,6 +180,19 @@ def run_resume_checks(run_dir: Path) -> list[dict]:
                 "validation file (overwritten by a later launch)",
                 f"{VALIDATION_DIR}/{step}.jsonl (overwritten: the original launch's answers are lost)",
             ))  # fmt: skip
+
+    # 4. a resumed launch's validation of its checkpoint, printed in a saved console
+    printed, console_launches = console_resume_validations(run_dir)
+    earlier = list(rows)
+    for position, found in enumerate(printed):
+        step, first = found["step"], standing.get(found["step"])
+        launch = found["launch"] if console_launches == n_launches else None
+        if first is None or any(r["step"] == step and (launch is None or r["launch"] in (None, launch)) for r in earlier):
+            continue
+        # The dump of that step was overwritten by each resume from it: it is the last one's.
+        is_last = all(later["step"] != step for later in printed[position + 1 :])
+        dump = f"{VALIDATION_DIR}/{step}.jsonl (overwritten: the original launch's answers are lost)" if is_last else None
+        rows.append(_row(run_id, step, launch, resume_check_values(first, found), None, f"console ({found['console']})", dump))
     return rows
 
 

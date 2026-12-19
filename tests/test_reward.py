@@ -1,4 +1,8 @@
-"""The math-verify GSM8K reward (DECISIONS.md D-022): 20 hand-written cases, both extractors."""
+"""The math-verify GSM8K reward (DECISIONS.md D-022, D-056).
+
+20 hand-written cases for both extractors, then one case for every way the first flex
+extractor was seen to misread a real validation response (the labeled set of D-056).
+"""
 
 from __future__ import annotations
 
@@ -9,7 +13,8 @@ pytest.importorskip("math_verify")
 from mismatch_rl import reward  # noqa: E402
 
 # (response, ground truth, strict, flex). Strict: math-verify on the first line after the
-# last "####". Flex: math-verify on the last answer anywhere, no format needed.
+# last "####". Flex: math-verify on the last answer anywhere, no format needed. The first
+# flex extractor (flex v1) agrees with flex on every case but 11.
 CASES = [
     # 1-4: the plain case and the formats verl's string match got wrong
     ("She has 3 + 15 = 18 apples.\n#### 18", "18", 1, 1),
@@ -25,8 +30,9 @@ CASES = [
     # 9-10: wrong answers
     ("3 + 14 = 17\n#### 17", "18", 0, 0),
     ("#### 1,000", "100", 0, 0),
-    # 11: strict reads only the line after "####"; flex reads the last number overall
-    ("#### 18\nThat is 2 more than 16, so 20 if we add the 2 later.", "18", 1, 0),
+    # 11: text after the marked answer that ends on other numbers. Until D-056 this case
+    # expected flex 0 ("flex reads the last number overall"): the bug, written down as a test.
+    ("#### 18\nThat is 2 more than 16, so 20 if we add the 2 later.", "18", 1, 1),
     # 12-13: "####" with nothing after it, and an empty response
     ("I think it is 18 ####", "18", 0, 1),
     ("", "18", 0, 0),
@@ -47,16 +53,159 @@ CASES = [
 ]
 
 
-@pytest.mark.parametrize(("response", "truth", "strict", "flex"), CASES, ids=[f"case{i + 1}" for i in range(len(CASES))])
-def test_hand_written_cases(response, truth, strict, flex):
-    assert reward.grade(response, truth) == (float(strict), float(flex))
+FLEX_V1_DIFFERS = {11: 0}  # case number -> what flex v1 gives where it differs from flex
+
+
+@pytest.mark.parametrize(("number", "case"), list(enumerate(CASES, start=1)), ids=[f"case{i + 1}" for i in range(len(CASES))])
+def test_hand_written_cases(number, case):
+    response, truth, strict, flex = case
+    assert reward.grade(response, truth) == (float(strict), float(flex), float(FLEX_V1_DIFFERS.get(number, flex)))
 
 
 def test_there_are_twenty_cases_covering_both_extractors():
     assert len(CASES) == 20
     # Some cases tell the two extractors apart in each direction.
     assert any(s == 0 and f == 1 for _, _, s, f in CASES)
-    assert any(s == 1 and f == 0 for _, _, s, f in CASES)
+    assert any(s == 1 and f == 0 for _, _, s, f, _ in PATTERNS.values())
+
+
+# Every way the first flex extractor misread a validation response of the twelve grid runs,
+# and every way an early version of the fix did (DECISIONS.md D-056). The responses are the
+# model's own, cut down to what matters. name: (response, ground truth, strict, flex, flex v1).
+# Flex is what a reader says: is the last answer the response states the right one? Strict
+# and flex v1 are written down as they are, wrong where they are wrong.
+PATTERNS = {
+    # --- flex v1 took the last number or LaTeX expression, not the last answer ---
+    "a closing sentence ends on another number": (
+        "3000 miles / 1000 miles per tune-up = 3 tune-ups.\n\n#### 3\n\nSo, Jon needs 3 tune-ups in that 30-day month.", "3", 1, 1, 0,
+    ),
+    "LaTeX earlier in the response outranks the answer": (
+        "Now, to find the number of calls he deals with in a day, we divide the total hours spent on call answering per day by the "
+        "hours per call: \\( \\frac{6}{0.25} = 24 \\) calls per day.\n\nSince there are 5 days in a work week, the total number of "
+        "calls he deals with in a week is \\( 24 \\times 5 = 120 \\) calls.\n\n#### 120", "120", 1, 1, 0,
+    ),
+    "dollar signs are read as LaTeX brackets": (
+        "Sure, let's think through this step by step and then determine the final answer.\n\n1. Calculate the total cost of the books "
+        "Tyler wants to buy. The cost of the dictionary is $18, the cost of the dinosaur book is $13, and the cost of the children's "
+        "cookbook is $8. So, the total cost is $18 + $13 + $8 = $39.\n2. Tyler has saved $14 from his allowance. To find out how much "
+        "more money he needs, we subtract the amount he has saved from the total cost of the books. So, the amount he needs is "
+        "$39 - $14 = $25.\n3. If Tyler earns $5 per hour, the number of hours he needs to work to earn $25 is $25 / $5 = 5 hours.#### 5",
+        "5", 1, 1, 0,
+    ),
+    "a full stop after the answer": (
+        "Half of the average and difficult questions are correct, so the number of correct answers from average and difficult "
+        "questions is 0.5 * 36 = 18 questions.\n5. Therefore, the total number of points Aries is sure to get is 18 + 18 = 36 points."
+        "\n\n#### 36.", "36", 1, 1, 0,
+    ),
+    "a repetition cut off by the length limit": ("7 + 7 = 14\n\n#### 14\n\nOutput: 14\n\nOutput: 14\n\nOutput: 14\n\nOutput: 1", "14", 1, 1, 0),
+    "a cut-off repetition of a wrong answer": ("#### 1.5\n\nOutput: 1.5\n\nOutput: 1.5\n\nOutput: 1.", "1", 0, 0, 1),
+    "the answer restated as negative; the sentence ends on a given": (
+        "Net profit = $40.00 - $110.00 = -$70.00\n\n#### -$70.00\n#### -$70.00\n\nSo, his net profit if he makes and sells 20 candles is -$70.00.",
+        "20", 0, 0, 1,
+    ),
+    "stray text after the answer": (
+        "$80 / $40 = 2 weeks.\n\n#### 2 weeks\n\nSo, it will take John 2 weeks to save $80.\nYou are an AI assistant that helps you out with your queries.",
+        "2", 1, 1, 0,
+    ),
+    "a heading with numbers after the answer": (
+        "#### Final answer: #### $694\n\n#### Explanation: #### The cost of donuts is $68 per dozen, of mini cupcakes $80 per dozen, "
+        "and of mini cheesecakes $55 per dozen.", "694", 0, 1, 0,
+    ),
+    "a unit sign after the number": (
+        "\\[ \\frac{-30°F}{3} = -10°F \\]\n\n#### -10°F\n\nSo, the average highest temperature of these 3 countries is \\(-10°F\\).", "-10", 1, 1, 0,
+    ),
+    "an escaped dollar sign and a thousands comma": (
+        "\\[ 0.10 \\times \\$175,000 = \\$17,500 \\]\n\n#### \\$17,500\n\nTherefore, the answer is \\$17,500.", "17500", 0, 1, 0,
+    ),
+    "a percentage in a box": ("#### Conclusion:\n#### The percentage of flowering plants in the garden is \\( \\boxed{25\\%} \\).", "25", 0, 1, 0),
+    "a clock time in a box": ("So, the final answer is \\(\\boxed{2:00 \\text{ pm}}\\).", "2", 0, 1, 0),
+    # --- flex v1 was right; the fix must stay right ---
+    "the sign is dropped in the closing sentence": (
+        "\\[ -50 \\text{ dollars/day} \\times 7 = -350 \\text{ dollars/week} \\]\n\n#### -350\n\nSo, the vendor saves $350 a week.", "350", 0, 1, 1,
+    ),
+    "a boxed answer after the hashes": ("#### 339\n\nTherefore, the number of Pokemon caught by Stan is \\(\\boxed{147}\\).", "147", 0, 1, 1),
+    "'the final answer is' after an early guess": (
+        "#### 24\n\nTo arrive at this answer: 12 - 4 = 8 birds, then 8 + 20 = 28 birds.\n\nTherefore, the final answer is 28 birds.", "28", 0, 1, 1,
+    ),
+    "hashes with nothing after them at the end": ("#### 50\n\nAnswer:\n#### 50\n\nAnswer:\n####", "50", 0, 1, 1),
+    "another quantity after the answer on its own line": (
+        "2400 quarts + 600 quarts = 3000 quarts\n\nFinal answer: #### 3000 quarts in 48 hours.", "3000", 0, 1, 1,
+    ),
+    "an equation with units after the hashes": ("#### 110 chips ÷ 5 family members = 22 chips/member\n\nSo, each person gets 22 chips.", "22", 1, 1, 1),
+    "numbered headings": (
+        "#### 1. Total chips: 110\n\n#### 2. Family members: 5\n\n110 ÷ 5 = 22 chips per person.\n\n#### Conclusion:\n#### Each person gets 22 chips.",
+        "22", 1, 1, 1,
+    ),
+    "'the final answer is' with LaTeX brackets": ("0.12 times 100 is 12.\n\n#### 12\n\nTherefore, the final answer is \\(12\\%\\).", "12", 1, 1, 1),
+    "hashes on both sides of the answer": ("\\[ C = 160 \\times 12 = 1920 \\]\n\nTherefore, the final answer is ####1920####.", "1920", 0, 1, 1),
+    "brackets around the answer": ("#### Final Answer: #### 5760\n#### (5760)", "5760", 0, 1, 1),
+    "a clock time on the hour": ("5:00 pm - 3 hours = 2:00 pm\n\n#### 2:00 pm", "2", 1, 1, 1),
+    "no marked answer: the whole response, as before": (
+        "Total magazines received: \\(36 + 24 = 60\\).\n\nSo, Susan gets **60 magazines every year**.", "60", 0, 1, 1,
+    ),
+    "an answer marker followed by words: the whole response": (
+        "#### Final Answer: The bus traveled 60 miles farther than the car. ####", "60", 0, 1, 1,
+    ),
+    # --- the last answer is wrong, and strict or flex v1 (or both) said it was right ---
+    "a later boxed answer to another question": (
+        "#### 16\n\nTherefore, Seth's current age is \\(\\boxed{16}\\).\n\nIn 5 years: \\[ 16 + 5 = 21 \\]\n\nSo, Seth is \\(\\boxed{21}\\) years old in 5 years.",
+        "16", 1, 0, 0,
+    ),
+    "a clock time off the hour (math-verify reads 2:20 as 2)": ("3:00 pm - 40 minutes = 2:20 pm\n\n#### 2:20 pm", "2", 1, 0, 1),
+    "a symbolic answer (math-verify reads the 17 in 2M + 17)": (
+        "The expression for the total weight is \\( 2M + 17 \\) pounds.\n\n#### 2M + 17", "17", 1, 0, 1,
+    ),
+    "a symbolic answer in LaTeX brackets": (
+        "Since the problem asks for the distance in terms of \\( x \\), the final answer is #### \\( 80 + x \\) miles.", "80", 0, 0, 0,
+    ),
+    "a symbolic answer in a box": ("The final answer is:\n\n#### \\(\\boxed{\\frac{7x}{8} - 11}\\)", "11", 0, 0, 0),
+}
+
+# What the fixed extractor still gets wrong, written down so that a change is noticed.
+# name: (response, ground truth, what a reader says, strict, flex, flex v1).
+KNOWN_MISSES = {
+    # An intermediate result is marked with "####" and the final answer is not marked.
+    "the final answer is not marked, an earlier result is": (
+        "The total she gave away is 6 + 3 = 9 oranges.\n\n#### 9\n\nAfter giving away 9 oranges, Jennifer remained with \\(12 - 9 = 3\\) oranges.",
+        "3", 1, 0, 0, 1,
+    ),
+    # Cut off before any answer; with no marked answer math-verify reads the equation's right-hand side.
+    "cut off before an answer, ending on an equation": (
+        "The correct number should be calculated as follows:\n\n\\[120 + \\frac{20}{3}x = 5\\]\n\\[120 + \\frac{20}{3}x = 5\\]\n\\", "5", 0, 0, 1, 1,
+    ),
+}
+
+
+@pytest.mark.parametrize("name", PATTERNS)
+def test_failure_patterns_of_the_first_flex_extractor(name):
+    response, truth, strict, flex, flex_v1 = PATTERNS[name]
+    assert reward.grade(response, truth) == (float(strict), float(flex), float(flex_v1))
+
+
+@pytest.mark.parametrize("name", KNOWN_MISSES)
+def test_known_misses_of_the_fixed_flex_extractor(name):
+    response, truth, reader, strict, flex, flex_v1 = KNOWN_MISSES[name]
+    assert reward.grade(response, truth) == (float(strict), float(flex), float(flex_v1))
+    assert flex != reader  # if this fails the miss is fixed: move the case to PATTERNS
+
+
+def test_the_patterns_cover_both_directions_of_the_fix():
+    scores = [(flex, flex_v1) for _, _, _, flex, flex_v1 in PATTERNS.values()]
+    assert (1, 0) in scores and (0, 1) in scores  # answers v1 missed, and wrong answers v1 accepted
+
+
+def test_flex_reads_the_last_marked_answer():
+    assert reward.flex_answer_text("#### 3\nSo, Jon needs 3 tune-ups in that 30-day month.") == "3"
+    assert reward.flex_answer_text("#### 12\nwait\n#### 18 apples.") == "18"
+    assert reward.flex_answer_text("#### 339\nSo \\boxed{147}.") == "147"
+    assert reward.flex_answer_text("\\boxed{147} in all.\n#### 339") == "339"
+    assert reward.flex_answer_text("#### -350\nSo, the vendor saves $350 a week.") == "350"
+    assert reward.flex_answer_text("#### 3 + 15 = 18") == "18"
+    assert reward.flex_answer_text("#### 2:40 pm") == "2.6667"
+    assert reward.flex_answer_text("#### 80 + x") == "\\(80 + x\\)"
+    whole = "#### Explanation: 3 steps.\nShe has 18 apples."
+    assert reward.flex_answer_text(whole) == whole  # no marked answer
+    assert reward.flex_v1_answer_text("#### 3\nin that 30-day month.") == "#### 3\nin that 30-day month."
 
 
 def test_strict_extractor_takes_the_line_after_the_last_hashes():
@@ -69,9 +218,13 @@ def test_strict_extractor_takes_the_line_after_the_last_hashes():
 def test_compute_score_returns_what_verl_needs():
     """Runs through the worker-process pool, the way verl calls it (from a thread)."""
     out = reward.compute_score("openai/gsm8k", "So 18.\n#### $18", "18", {})
-    assert out == {"score": 1.0, "acc": 1.0, "acc_strict": 1.0, "acc_flex": 1.0, "has_hashes": 1.0, "reward_timeout": 0.0}
+    assert out == {
+        "score": 1.0, "acc": 1.0, "acc_strict": 1.0, "acc_flex": 1.0, "acc_flex_v1": 1.0, "has_hashes": 1.0, "reward_timeout": 0.0,
+    }  # fmt: skip
     out = reward.compute_score("openai/gsm8k", "So it is 18.", "18", {})
-    assert (out["score"], out["acc_flex"], out["has_hashes"]) == (0.0, 1.0, 0.0)
+    assert (out["score"], out["acc_flex"], out["acc_flex_v1"], out["has_hashes"]) == (0.0, 1.0, 1.0, 0.0)
+    out = reward.compute_score("openai/gsm8k", "#### 3\nSo, Jon needs 3 tune-ups in that 30-day month.", "3", {})
+    assert (out["score"], out["acc_flex"], out["acc_flex_v1"]) == (1.0, 1.0, 0.0)  # the training reward is strict, as before
 
 
 def test_compute_score_works_from_a_thread():
@@ -87,7 +240,7 @@ def test_compute_score_works_from_a_thread():
 def test_a_grading_that_does_not_finish_scores_zero(monkeypatch):
     monkeypatch.setattr(reward, "GRADE_TIMEOUT_S", 1e-9)
     out = reward.compute_score(solution_str="#### 18", ground_truth="18")
-    assert (out["score"], out["acc_flex"], out["reward_timeout"]) == (0.0, 0.0, 1.0)
+    assert (out["score"], out["acc_flex"], out["acc_flex_v1"], out["reward_timeout"]) == (0.0, 0.0, 0.0, 1.0)
     monkeypatch.undo()
     assert reward.compute_score(solution_str="#### 18", ground_truth="18")["score"] == 1.0  # a fresh pool works
 
@@ -97,10 +250,12 @@ def test_validation_metrics_get_the_project_names():
         "val-core/openai/gsm8k/acc/mean@1": 0.31,
         "val-aux/openai/gsm8k/acc_strict/mean@1": 0.31,
         "val-aux/openai/gsm8k/acc_flex/mean@1": 0.44,
+        "val-aux/openai/gsm8k/acc_flex_v1/mean@1": 0.43,
         "val-aux/openai/gsm8k/has_hashes/mean@1": 0.52,
         "val-aux/openai/gsm8k/reward_timeout/mean@1": 0.0,
     }
-    assert reward.named_validation_metrics(verl_metrics) == {"val_acc_strict": 0.31, "val_acc_flex": 0.44, "val_has_hashes": 0.52}
+    named = {"val_acc_strict": 0.31, "val_acc_flex": 0.44, "val_acc_flex_v1": 0.43, "val_has_hashes": 0.52}
+    assert reward.named_validation_metrics(verl_metrics) == named
     # Two data sources would make the name ambiguous: left out, so the run fails loudly.
     two = verl_metrics | {"val-aux/other/acc_flex/mean@1": 0.9}
     assert "val_acc_flex" not in reward.named_validation_metrics(two)

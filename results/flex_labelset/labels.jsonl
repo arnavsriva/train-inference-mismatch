@@ -1,0 +1,300 @@
+{"id": "L001", "final_answer": "225", "correct": true, "note": ""}
+{"id": "L002", "final_answer": "2325", "correct": true, "note": ""}
+{"id": "L003", "final_answer": "40", "correct": false, "note": ""}
+{"id": "L004", "final_answer": "16", "correct": true, "note": "answer stated after ####, then the response starts over and is cut off mid-calculation"}
+{"id": "L005", "final_answer": "480", "correct": true, "note": ""}
+{"id": "L006", "final_answer": "-10", "correct": true, "note": ""}
+{"id": "L007", "final_answer": "16", "correct": true, "note": ""}
+{"id": "L008", "final_answer": "28", "correct": true, "note": ""}
+{"id": "L009", "final_answer": "160", "correct": true, "note": ""}
+{"id": "L010", "final_answer": "24", "correct": true, "note": ""}
+{"id": "L011", "final_answer": "7", "correct": true, "note": ""}
+{"id": "L012", "final_answer": "42", "correct": true, "note": ""}
+{"id": "L013", "final_answer": "10", "correct": true, "note": ""}
+{"id": "L014", "final_answer": "16", "correct": true, "note": ""}
+{"id": "L015", "final_answer": "36", "correct": true, "note": ""}
+{"id": "L016", "final_answer": "6.00", "correct": true, "note": ""}
+{"id": "L017", "final_answer": "32", "correct": true, "note": ""}
+{"id": "L018", "final_answer": "162.00", "correct": true, "note": ""}
+{"id": "L019", "final_answer": "350", "correct": true, "note": "the #### line says -350; the closing sentence, the last answer, says 350"}
+{"id": "L020", "final_answer": "9.00", "correct": true, "note": ""}
+{"id": "L021", "final_answer": "634", "correct": false, "note": ""}
+{"id": "L022", "final_answer": "38", "correct": true, "note": ""}
+{"id": "L023", "final_answer": "132", "correct": true, "note": ""}
+{"id": "L024", "final_answer": "50", "correct": true, "note": ""}
+{"id": "L025", "final_answer": "50", "correct": true, "note": ""}
+{"id": "L026", "final_answer": "350", "correct": true, "note": "answer stated after ####, then the response starts over and is cut off"}
+{"id": "L027", "final_answer": "5760", "correct": true, "note": ""}
+{"id": "L028", "final_answer": "50", "correct": true, "note": ""}
+{"id": "L029", "final_answer": "3", "correct": true, "note": ""}
+{"id": "L030", "final_answer": "3", "correct": false, "note": ""}
+{"id": "L031", "final_answer": "7", "correct": true, "note": ""}
+{"id": "L032", "final_answer": "4", "correct": true, "note": ""}
+{"id": "L033", "final_answer": "70", "correct": true, "note": ""}
+{"id": "L034", "final_answer": "1.5", "correct": false, "note": "\"Output: 1.5\" repeated until cut off at \"Output: 1.\""}
+{"id": "L035", "final_answer": "3000", "correct": true, "note": ""}
+{"id": "L036", "final_answer": "2:40 pm", "correct": false, "note": ""}
+{"id": "L037", "final_answer": "18", "correct": true, "note": ""}
+{"id": "L038", "final_answer": "595", "correct": true, "note": "\"Output: 595\" repeated until cut off at \"Output: 5\""}
+{"id": "L039", "final_answer": "6000", "correct": false, "note": ""}
+{"id": "L040", "final_answer": "595", "correct": true, "note": ""}
+{"id": "L041", "final_answer": "36", "correct": true, "note": ""}
+{"id": "L042", "final_answer": "25%", "correct": true, "note": "a percentage was asked for"}
+{"id": "L043", "final_answer": "71", "correct": true, "note": ""}
+{"id": "L044", "final_answer": "40", "correct": true, "note": ""}
+{"id": "L045", "final_answer": "3000", "correct": true, "note": ""}
+{"id": "L046", "final_answer": "16", "correct": true, "note": ""}
+{"id": "L047", "final_answer": "120", "correct": true, "note": ""}
+{"id": "L048", "final_answer": "21", "correct": true, "note": "the #### line says -21; the closing sentence says 21; unrelated assistant boilerplate follows"}
+{"id": "L049", "final_answer": "18", "correct": true, "note": ""}
+{"id": "L050", "final_answer": "12", "correct": true, "note": ""}
+{"id": "L051", "final_answer": "50", "correct": true, "note": ""}
+{"id": "L052", "final_answer": "2", "correct": true, "note": "unrelated assistant boilerplate follows the answer"}
+{"id": "L053", "final_answer": "292", "correct": false, "note": ""}
+{"id": "L054", "final_answer": "280", "correct": true, "note": ""}
+{"id": "L055", "final_answer": "3", "correct": true, "note": ""}
+{"id": "L056", "final_answer": "10.50", "correct": false, "note": ""}
+{"id": "L057", "final_answer": "50", "correct": true, "note": "\"#### 50\" repeated until cut off after an empty ####"}
+{"id": "L058", "final_answer": "36", "correct": true, "note": ""}
+{"id": "L059", "final_answer": "84", "correct": true, "note": ""}
+{"id": "L060", "final_answer": "1825", "correct": false, "note": ""}
+{"id": "L061", "final_answer": "75", "correct": true, "note": ""}
+{"id": "L062", "final_answer": "280", "correct": true, "note": ""}
+{"id": "L063", "final_answer": "138", "correct": true, "note": ""}
+{"id": "L064", "final_answer": "15", "correct": true, "note": ""}
+{"id": "L065", "final_answer": "30", "correct": true, "note": ""}
+{"id": "L066", "final_answer": "24", "correct": true, "note": ""}
+{"id": "L067", "final_answer": "147", "correct": true, "note": "the #### line says 339 (a total); the closing sentence boxes 147"}
+{"id": "L068", "final_answer": "32", "correct": true, "note": ""}
+{"id": "L069", "final_answer": "8", "correct": true, "note": "starts with \"#### 0\", reasons to 8, ends on an empty ####"}
+{"id": "L070", "final_answer": "75", "correct": true, "note": ""}
+{"id": "L071", "final_answer": "230", "correct": true, "note": ""}
+{"id": "L072", "final_answer": "600", "correct": false, "note": ""}
+{"id": "L073", "final_answer": "60", "correct": true, "note": ""}
+{"id": "L074", "final_answer": "230", "correct": true, "note": "ambiguous: #### 230, then a sentence giving 230 for one train and 150 for the other"}
+{"id": "L075", "final_answer": "42", "correct": true, "note": ""}
+{"id": "L076", "final_answer": "16", "correct": true, "note": ""}
+{"id": "L077", "final_answer": "90000", "correct": true, "note": ""}
+{"id": "L078", "final_answer": "120", "correct": false, "note": ""}
+{"id": "L079", "final_answer": "44", "correct": false, "note": ""}
+{"id": "L080", "final_answer": "15", "correct": true, "note": ""}
+{"id": "L081", "final_answer": "1125", "correct": false, "note": ""}
+{"id": "L082", "final_answer": "7", "correct": true, "note": ""}
+{"id": "L083", "final_answer": "975", "correct": true, "note": ""}
+{"id": "L084", "final_answer": "440", "correct": true, "note": ""}
+{"id": "L085", "final_answer": "5", "correct": true, "note": "the #### line says 300 (minutes); the closing answer boxes 5 (hours)"}
+{"id": "L086", "final_answer": "50", "correct": true, "note": ""}
+{"id": "L087", "final_answer": "120", "correct": true, "note": ""}
+{"id": "L088", "final_answer": "2:00 pm", "correct": true, "note": "a time of day; the reference is 2 (o'clock)"}
+{"id": "L089", "final_answer": "200", "correct": false, "note": ""}
+{"id": "L090", "final_answer": "1400", "correct": true, "note": ""}
+{"id": "L091", "final_answer": "26", "correct": true, "note": ""}
+{"id": "L092", "final_answer": "15", "correct": true, "note": ""}
+{"id": "L093", "final_answer": "120", "correct": true, "note": ""}
+{"id": "L094", "final_answer": "1400", "correct": true, "note": ""}
+{"id": "L095", "final_answer": "6", "correct": true, "note": ""}
+{"id": "L096", "final_answer": "76", "correct": true, "note": ""}
+{"id": "L097", "final_answer": "9280", "correct": false, "note": ""}
+{"id": "L098", "final_answer": "51", "correct": false, "note": ""}
+{"id": "L099", "final_answer": "14", "correct": true, "note": "\"Output: 14\" repeated until cut off at \"Output: 1\""}
+{"id": "L100", "final_answer": "48", "correct": true, "note": ""}
+{"id": "L101", "final_answer": "17000", "correct": true, "note": ""}
+{"id": "L102", "final_answer": "60", "correct": true, "note": ""}
+{"id": "L103", "final_answer": "694", "correct": true, "note": ""}
+{"id": "L104", "final_answer": "12", "correct": true, "note": ""}
+{"id": "L105", "final_answer": "60000", "correct": false, "note": ""}
+{"id": "L106", "final_answer": "38", "correct": true, "note": ""}
+{"id": "L107", "final_answer": "none", "correct": false, "note": "cut off mid-derivation; no answer stated"}
+{"id": "L108", "final_answer": "132", "correct": true, "note": ""}
+{"id": "L109", "final_answer": "2", "correct": true, "note": ""}
+{"id": "L110", "final_answer": "5", "correct": true, "note": ""}
+{"id": "L111", "final_answer": "420", "correct": true, "note": ""}
+{"id": "L112", "final_answer": "18", "correct": true, "note": ""}
+{"id": "L113", "final_answer": "1240", "correct": true, "note": ""}
+{"id": "L114", "final_answer": "42", "correct": true, "note": ""}
+{"id": "L115", "final_answer": "18", "correct": true, "note": ""}
+{"id": "L116", "final_answer": "2", "correct": true, "note": ""}
+{"id": "L117", "final_answer": "32", "correct": true, "note": ""}
+{"id": "L118", "final_answer": "75", "correct": true, "note": ""}
+{"id": "L119", "final_answer": "75", "correct": true, "note": ""}
+{"id": "L120", "final_answer": "5", "correct": true, "note": ""}
+{"id": "L121", "final_answer": "9", "correct": true, "note": ""}
+{"id": "L122", "final_answer": "221", "correct": true, "note": ""}
+{"id": "L123", "final_answer": "36", "correct": true, "note": "the last computed value; the #### lines that follow are empty"}
+{"id": "L124", "final_answer": "277", "correct": false, "note": ""}
+{"id": "L125", "final_answer": "132", "correct": true, "note": ""}
+{"id": "L126", "final_answer": "180000", "correct": true, "note": ""}
+{"id": "L127", "final_answer": "8", "correct": true, "note": ""}
+{"id": "L128", "final_answer": "5", "correct": true, "note": ""}
+{"id": "L129", "final_answer": "10", "correct": true, "note": ""}
+{"id": "L130", "final_answer": "7425", "correct": true, "note": ""}
+{"id": "L131", "final_answer": "2:00 pm", "correct": true, "note": "a time of day; the reference is 2 (o'clock)"}
+{"id": "L132", "final_answer": "10", "correct": false, "note": ""}
+{"id": "L133", "final_answer": "162", "correct": true, "note": ""}
+{"id": "L134", "final_answer": "100", "correct": true, "note": "the #### line says -100; the closing sentence boxes 100"}
+{"id": "L135", "final_answer": "6", "correct": true, "note": ""}
+{"id": "L136", "final_answer": "23", "correct": true, "note": ""}
+{"id": "L137", "final_answer": "144", "correct": true, "note": ""}
+{"id": "L138", "final_answer": "5", "correct": true, "note": ""}
+{"id": "L139", "final_answer": "8", "correct": false, "note": ""}
+{"id": "L140", "final_answer": "3000", "correct": true, "note": ""}
+{"id": "L141", "final_answer": "17.5", "correct": false, "note": ""}
+{"id": "L142", "final_answer": "250", "correct": false, "note": ""}
+{"id": "L143", "final_answer": "16", "correct": true, "note": "\"#### -16\" then \"#### 16\""}
+{"id": "L144", "final_answer": "5", "correct": true, "note": ""}
+{"id": "L145", "final_answer": "280", "correct": true, "note": "answer stated after ####, then the response starts over several times and is cut off mid-calculation"}
+{"id": "L146", "final_answer": "42", "correct": true, "note": ""}
+{"id": "L147", "final_answer": "1218", "correct": true, "note": ""}
+{"id": "L148", "final_answer": "5", "correct": true, "note": ""}
+{"id": "L149", "final_answer": "30", "correct": true, "note": ""}
+{"id": "L150", "final_answer": "247", "correct": true, "note": ""}
+{"id": "L151", "final_answer": "16", "correct": true, "note": ""}
+{"id": "L152", "final_answer": "50", "correct": true, "note": ""}
+{"id": "L153", "final_answer": "175", "correct": true, "note": ""}
+{"id": "L154", "final_answer": "5", "correct": true, "note": ""}
+{"id": "L155", "final_answer": "27", "correct": true, "note": ""}
+{"id": "L156", "final_answer": "132", "correct": true, "note": ""}
+{"id": "L157", "final_answer": "28", "correct": true, "note": ""}
+{"id": "L158", "final_answer": "144", "correct": true, "note": ""}
+{"id": "L159", "final_answer": "225", "correct": true, "note": ""}
+{"id": "L160", "final_answer": "101", "correct": true, "note": ""}
+{"id": "L161", "final_answer": "15600", "correct": false, "note": ""}
+{"id": "L162", "final_answer": "18", "correct": true, "note": ""}
+{"id": "L163", "final_answer": "3", "correct": true, "note": "\"#### 5\" and \"#### 9\" are intermediate; the closing sentence says 3"}
+{"id": "L164", "final_answer": "19", "correct": true, "note": ""}
+{"id": "L165", "final_answer": "10", "correct": true, "note": ""}
+{"id": "L166", "final_answer": "7", "correct": true, "note": ""}
+{"id": "L167", "final_answer": "8", "correct": true, "note": ""}
+{"id": "L168", "final_answer": "2", "correct": true, "note": ""}
+{"id": "L169", "final_answer": "147", "correct": true, "note": ""}
+{"id": "L170", "final_answer": "228", "correct": false, "note": ""}
+{"id": "L171", "final_answer": "20", "correct": true, "note": ""}
+{"id": "L172", "final_answer": "70", "correct": true, "note": ""}
+{"id": "L173", "final_answer": "280", "correct": true, "note": ""}
+{"id": "L174", "final_answer": "9", "correct": false, "note": ""}
+{"id": "L175", "final_answer": "180", "correct": true, "note": ""}
+{"id": "L176", "final_answer": "975", "correct": true, "note": ""}
+{"id": "L177", "final_answer": "3000", "correct": true, "note": ""}
+{"id": "L178", "final_answer": "3", "correct": true, "note": ""}
+{"id": "L179", "final_answer": "18", "correct": true, "note": ""}
+{"id": "L180", "final_answer": "16", "correct": true, "note": ""}
+{"id": "L181", "final_answer": "120", "correct": true, "note": ""}
+{"id": "L182", "final_answer": "18", "correct": true, "note": ""}
+{"id": "L183", "final_answer": "48", "correct": true, "note": ""}
+{"id": "L184", "final_answer": "3", "correct": true, "note": ""}
+{"id": "L185", "final_answer": "21", "correct": true, "note": ""}
+{"id": "L186", "final_answer": "60", "correct": true, "note": ""}
+{"id": "L187", "final_answer": "14400", "correct": true, "note": "\"Output: 14400\" repeated until cut off at \"Output: 144\""}
+{"id": "L188", "final_answer": "75", "correct": true, "note": ""}
+{"id": "L189", "final_answer": "5", "correct": true, "note": "the #### line says -5 hours; the closing sentence says 5"}
+{"id": "L190", "final_answer": "8", "correct": true, "note": ""}
+{"id": "L191", "final_answer": "112", "correct": true, "note": ""}
+{"id": "L192", "final_answer": "6", "correct": true, "note": ""}
+{"id": "L193", "final_answer": "2325", "correct": true, "note": "ends on \"#### #### 2325\" and an empty ####"}
+{"id": "L194", "final_answer": "8000", "correct": true, "note": "\"Output: 8000\" repeated until cut off at \"Output: 8\""}
+{"id": "L195", "final_answer": "40", "correct": false, "note": ""}
+{"id": "L196", "final_answer": "162", "correct": true, "note": ""}
+{"id": "L197", "final_answer": "12%", "correct": true, "note": "a percentage was asked for"}
+{"id": "L198", "final_answer": "16", "correct": true, "note": "\"Output: 16\" repeated until cut off at \"Output: 1\""}
+{"id": "L199", "final_answer": "36", "correct": true, "note": ""}
+{"id": "L200", "final_answer": "25%", "correct": true, "note": "a percentage was asked for"}
+{"id": "L201", "final_answer": "6", "correct": false, "note": ""}
+{"id": "L202", "final_answer": "120", "correct": true, "note": ""}
+{"id": "L203", "final_answer": "7425", "correct": true, "note": ""}
+{"id": "L204", "final_answer": "5760", "correct": true, "note": ""}
+{"id": "L205", "final_answer": "-440", "correct": false, "note": ""}
+{"id": "L206", "final_answer": "12", "correct": false, "note": ""}
+{"id": "L207", "final_answer": "490", "correct": true, "note": ""}
+{"id": "L208", "final_answer": "-70.00", "correct": false, "note": ""}
+{"id": "L209", "final_answer": "975", "correct": true, "note": ""}
+{"id": "L210", "final_answer": "2", "correct": true, "note": ""}
+{"id": "L211", "final_answer": "20", "correct": true, "note": ""}
+{"id": "L212", "final_answer": "10", "correct": false, "note": ""}
+{"id": "L213", "final_answer": "26", "correct": true, "note": ""}
+{"id": "L214", "final_answer": "123", "correct": true, "note": ""}
+{"id": "L215", "final_answer": "34", "correct": true, "note": ""}
+{"id": "L216", "final_answer": "48", "correct": true, "note": ""}
+{"id": "L217", "final_answer": "28.00", "correct": true, "note": ""}
+{"id": "L218", "final_answer": "120", "correct": true, "note": ""}
+{"id": "L219", "final_answer": "1400", "correct": true, "note": ""}
+{"id": "L220", "final_answer": "1400", "correct": true, "note": ""}
+{"id": "L221", "final_answer": "-6.6667", "correct": false, "note": ""}
+{"id": "L222", "final_answer": "2", "correct": true, "note": ""}
+{"id": "L223", "final_answer": "48", "correct": true, "note": ""}
+{"id": "L224", "final_answer": "50", "correct": true, "note": ""}
+{"id": "L225", "final_answer": "123", "correct": true, "note": ""}
+{"id": "L226", "final_answer": "5", "correct": true, "note": ""}
+{"id": "L227", "final_answer": "188", "correct": true, "note": ""}
+{"id": "L228", "final_answer": "10", "correct": false, "note": ""}
+{"id": "L229", "final_answer": "30", "correct": true, "note": ""}
+{"id": "L230", "final_answer": "1000", "correct": true, "note": "answer stated after ####; an explanation without numbers follows"}
+{"id": "L231", "final_answer": "694", "correct": true, "note": "answer stated after ####; an explanation naming the prices per dozen follows"}
+{"id": "L232", "final_answer": "200", "correct": true, "note": ""}
+{"id": "L233", "final_answer": "7", "correct": false, "note": ""}
+{"id": "L234", "final_answer": "400", "correct": false, "note": ""}
+{"id": "L235", "final_answer": "36", "correct": true, "note": ""}
+{"id": "L236", "final_answer": "582", "correct": false, "note": ""}
+{"id": "L237", "final_answer": "350", "correct": true, "note": ""}
+{"id": "L238", "final_answer": "700", "correct": true, "note": ""}
+{"id": "L239", "final_answer": "30", "correct": false, "note": ""}
+{"id": "L240", "final_answer": "44", "correct": true, "note": ""}
+{"id": "L241", "final_answer": "24", "correct": true, "note": ""}
+{"id": "L242", "final_answer": "147", "correct": true, "note": "the #### line says 152 (another person's count); the closing sentence boxes 147"}
+{"id": "L243", "final_answer": "15", "correct": true, "note": ""}
+{"id": "L244", "final_answer": "15", "correct": true, "note": ""}
+{"id": "L245", "final_answer": "133", "correct": true, "note": ""}
+{"id": "L246", "final_answer": "3", "correct": true, "note": ""}
+{"id": "L247", "final_answer": "2304", "correct": true, "note": ""}
+{"id": "L248", "final_answer": "360", "correct": true, "note": ""}
+{"id": "L249", "final_answer": "58", "correct": true, "note": ""}
+{"id": "L250", "final_answer": "36", "correct": true, "note": ""}
+{"id": "L251", "final_answer": "6", "correct": true, "note": ""}
+{"id": "L252", "final_answer": "7", "correct": true, "note": ""}
+{"id": "L253", "final_answer": "2", "correct": true, "note": ""}
+{"id": "L254", "final_answer": "18", "correct": true, "note": ""}
+{"id": "L255", "final_answer": "1400", "correct": true, "note": ""}
+{"id": "L256", "final_answer": "120", "correct": true, "note": ""}
+{"id": "L257", "final_answer": "1400", "correct": true, "note": ""}
+{"id": "L258", "final_answer": "700", "correct": true, "note": ""}
+{"id": "L259", "final_answer": "120", "correct": true, "note": ""}
+{"id": "L260", "final_answer": "720", "correct": true, "note": ""}
+{"id": "L261", "final_answer": "18", "correct": false, "note": ""}
+{"id": "L262", "final_answer": "40000", "correct": true, "note": ""}
+{"id": "L263", "final_answer": "2", "correct": true, "note": ""}
+{"id": "L264", "final_answer": "491000", "correct": false, "note": ""}
+{"id": "L265", "final_answer": "4", "correct": true, "note": ""}
+{"id": "L266", "final_answer": "450", "correct": false, "note": ""}
+{"id": "L267", "final_answer": "1400", "correct": true, "note": ""}
+{"id": "L268", "final_answer": "70", "correct": true, "note": "the #### line says 82 (a total used as a check); the closing sentence boxes 70"}
+{"id": "L269", "final_answer": "120", "correct": true, "note": "\"Output: 120\" repeated until cut off at \"Output: 12\""}
+{"id": "L270", "final_answer": "6", "correct": true, "note": ""}
+{"id": "L271", "final_answer": "110", "correct": true, "note": ""}
+{"id": "L272", "final_answer": "60", "correct": true, "note": ""}
+{"id": "L273", "final_answer": "7", "correct": true, "note": ""}
+{"id": "L274", "final_answer": "420", "correct": true, "note": ""}
+{"id": "L275", "final_answer": "2304", "correct": true, "note": ""}
+{"id": "L276", "final_answer": "16", "correct": true, "note": ""}
+{"id": "L277", "final_answer": "16", "correct": true, "note": ""}
+{"id": "L278", "final_answer": "296", "correct": true, "note": ""}
+{"id": "L279", "final_answer": "2", "correct": true, "note": ""}
+{"id": "L280", "final_answer": "225", "correct": true, "note": ""}
+{"id": "L281", "final_answer": "3:00 am", "correct": false, "note": ""}
+{"id": "L282", "final_answer": "120", "correct": false, "note": ""}
+{"id": "L283", "final_answer": "296", "correct": true, "note": ""}
+{"id": "L284", "final_answer": "25", "correct": true, "note": ""}
+{"id": "L285", "final_answer": "18", "correct": true, "note": ""}
+{"id": "L286", "final_answer": "2800", "correct": false, "note": ""}
+{"id": "L287", "final_answer": "570", "correct": true, "note": ""}
+{"id": "L288", "final_answer": "132", "correct": true, "note": ""}
+{"id": "L289", "final_answer": "160", "correct": true, "note": ""}
+{"id": "L290", "final_answer": "3", "correct": true, "note": ""}
+{"id": "L291", "final_answer": "120", "correct": true, "note": ""}
+{"id": "L292", "final_answer": "500", "correct": true, "note": ""}
+{"id": "L293", "final_answer": "120", "correct": true, "note": ""}
+{"id": "L294", "final_answer": "142", "correct": true, "note": ""}
+{"id": "L295", "final_answer": "45", "correct": true, "note": ""}
+{"id": "L296", "final_answer": "360", "correct": false, "note": ""}
+{"id": "L297", "final_answer": "1240", "correct": true, "note": ""}
+{"id": "L298", "final_answer": "1000", "correct": false, "note": ""}
+{"id": "L299", "final_answer": "28", "correct": true, "note": ""}
+{"id": "L300", "final_answer": "3", "correct": true, "note": ""}

@@ -7,10 +7,17 @@ Two extractors read the same response:
           is still required; math-verify only replaces verl's exact string comparison, so
           "#### 18.00", "#### $18" and "#### 1,000" are now correct for 18, 18 and 1000.
           No "####", or nothing after it: 0.
-  flex    the last answer anywhere in the response, as math-verify finds it (a \\boxed{}
-          answer, else the last number or expression). No format requirement. This is
+  flex    the last answer anywhere in the response, no format requirement. This is
           val_acc_flex, the primary metric of the pre-registered fit (D-023). It is never
-          the training reward.
+          the training reward. The last answer is found here and handed to math-verify
+          (D-056): the last place the response marks an answer, a "####" or "the answer
+          is" followed by a number, or a \\boxed{}, whichever comes later. A response that marks none is
+          given to math-verify whole, as before.
+  flex v1 the extractor the grid ran with: the whole response, always. math-verify then
+          takes a \\boxed{} answer, else the last LaTeX expression, else the last number,
+          so "#### 3" followed by "So, Jon needs 3 tune-ups in that 30-day month." read as
+          30, and "\\( 24 \\times 5 = 120 \\)" followed by "#### 36" read as 120. Kept
+          as val_acc_flex_v1, for the comparison the paper's appendix reports.
 
 verl calls the reward through `compute_score` (configs/base.yaml:
 reward.custom_reward_function), from a thread pool. math-verify's own time limits use
@@ -25,12 +32,14 @@ from __future__ import annotations
 
 import atexit
 import multiprocessing
+import re
 import threading
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from concurrent.futures.process import BrokenProcessPool
 
 HASHES = "####"
+FLEX_VERSION = 2  # 1: the whole response to math-verify (D-022). 2: the last marked answer (D-056).
 GRADE_TIMEOUT_S = 30.0  # outer limit per response; math-verify's own limits are 5 s per parse/verify
 POOL_WORKERS = 2
 
@@ -52,9 +61,156 @@ def strict_answer_text(response: str) -> str | None:
     return None
 
 
-def flex_answer_text(response: str) -> str:
-    """The whole response: math-verify picks the last answer in it."""
+def flex_v1_answer_text(response: str) -> str:
+    """The whole response (the extractor of the grid's own logs, val_acc_flex_v1)."""
     return response
+
+
+_BOXED = re.compile(r"\\boxed\s*\{")
+# The two ways a response marks an answer in words: "####" (the format the prompt asks for)
+# and "the answer is" / "Answer:".
+_MARKER = re.compile(r"#{4,}|\banswer\s*(?:is\s*:?|:)", re.IGNORECASE)
+_DECORATION = r"(?:\\\$|\\\(|\\\[|[\s$*(])*"  # what may stand before a number: "$", "\$", "**", "(", "\("
+_LEADING_NUMBER = re.compile(rf"^{_DECORATION}[-+]?{_DECORATION}(?:\d|\.\d|\\d?frac)")
+_LIST_NUMBER = re.compile(r"^[\s*(]*\d{1,2}[.)]\s+\S")  # "1. Find the total", "2) Add them"
+# Where a number-led answer ends: the first word, the end of its LaTeX bracket, or a unit sign ("°F").
+_ANSWER_END = re.compile(r"\\text|\\\)|\\\]|(?<![\\A-Za-z])[A-Za-z]{2,}|[^\x00-\x7F×÷−·]")
+_NUMBER = re.compile(r"(?<![\w.,])(-)?(?:\\?\$)?(\d[\d,]*(?:\.\d+)?)")
+_CLOCK = re.compile(r"(\d{1,2}):(\d{2})")
+_PLAIN = re.compile(r"[\d\s+\-*/=.,:%()]*")  # numbers and arithmetic; anything else is kept as LaTeX
+
+
+def _clean(answer: str) -> str:
+    """An answer as math-verify reads it best.
+
+    No currency sign and no markup or brackets around it ("-$70.00", "**18**" and
+    "(5760)" are not read otherwise). A clock time is written as hours ("2:00" is 2,
+    "2:40" is 2.6667): math-verify reads both as 2, which makes "2:40 pm" a correct answer
+    to a question whose answer is 2. An answer with a variable or a LaTeX command in it
+    goes to math-verify as LaTeX, so that it is read whole: as plain text, "80 + x" is
+    read as 80.
+    """
+    answer = answer.replace("\\$", "").replace("$", "").replace("\\(", "").replace("\\[", "").replace("\\%", "%")
+    answer = answer.strip("*() \t").rstrip(".,;:").strip()
+    clock = _CLOCK.fullmatch(answer)
+    if clock:
+        hours, minutes = int(clock.group(1)), int(clock.group(2))
+        return str(hours) if minutes == 0 else f"{hours + minutes / 60:.4f}"
+    return answer if _PLAIN.fullmatch(answer) else f"\\({answer}\\)"
+
+
+def _leading_span(text: str) -> tuple[int, int] | None:
+    """(start, end) of the answer `text` starts with; None if it starts with words.
+
+    The answer is the number or expression at the start, up to the first word: "50" in
+    "50 miles", "3000" in "3000 quarts in 48 hours", "2:00" in "2:00 pm". If the text is an
+    equation, its result: "18" in "3 + 15 = 18", "22" in "110 chips ÷ 5 members = 22 chips".
+    Text that starts with words ("Explanation: ...", "Jon needs 3 tune-ups") or with a
+    list number ("1. Find the total") is not an answer written out.
+    """
+    if not _LEADING_NUMBER.match(text) or _LIST_NUMBER.match(text):
+        return None
+    start = text.rfind("=") + 1  # 0 when there is no "="
+    lead = _LEADING_NUMBER.match(text[start:])
+    if not lead:
+        return None
+    stop = _ANSWER_END.search(text, start + lead.end())
+    return start, stop.start() if stop else len(text)
+
+
+def _leading_answer(text: str) -> str | None:
+    span = _leading_span(text)
+    return (_clean(text[span[0] : span[1]]) or None) if span else None
+
+
+def _marker_answers(response: str) -> list[tuple[int, str]]:
+    """(where it ends, the answer) for each "####" or "answer is" that is followed by a number.
+
+    What follows is the rest of the line, up to the next marker; if that is empty, the next
+    non-empty line, as the strict extractor reads it, unless that line has its own "####".
+    A marker followed by words ("#### Explanation: ...", "Answer: Ahito ran 16 miles.")
+    marks no answer here.
+    """
+    found = []
+    markers = list(_MARKER.finditer(response))
+    for number, marker in enumerate(markers):
+        following = markers[number + 1] if number + 1 < len(markers) else None
+        start = marker.end()
+        line_end = response.find("\n", start)
+        line_end = len(response) if line_end < 0 else line_end
+        end = min(line_end, following.start()) if following else line_end
+        if not response[start:end].strip() and end == line_end:
+            pos = line_end + 1
+            while pos < len(response):
+                nl = response.find("\n", pos)
+                nl = len(response) if nl < 0 else nl
+                if response[pos:nl].strip():
+                    if HASHES not in response[pos:nl]:
+                        start, end = pos, nl
+                    break
+                pos = nl + 1
+        answer = _leading_answer(response[start:end])
+        if answer:
+            found.append((start + _leading_span(response[start:end])[1], answer))
+    return found
+
+
+def _boxed_answers(response: str) -> list[tuple[int, str]]:
+    """(where it ends, the answer) for each \\boxed{...} with balanced braces.
+
+    The answer is the number the box starts with ("188" in \\boxed{188 \\text{ mm}}); a box
+    that starts with anything else is given to math-verify as it is.
+    """
+    found = []
+    for match in _BOXED.finditer(response):
+        depth, pos = 1, match.end()
+        while pos < len(response) and depth:
+            depth += {"{": 1, "}": -1}.get(response[pos], 0)
+            pos += 1
+        if depth == 0:
+            found.append((pos, _leading_answer(response[match.end() : pos - 1]) or response[match.start() : pos]))
+    return found
+
+
+def _number(text: str) -> float | None:
+    """The value of `text` if it is one plain number ("-70.00", "1,000"), else None."""
+    match = _NUMBER.fullmatch(text.strip())
+    if not match:
+        return None
+    return float(match.group(2).replace(",", "")) * (-1 if match.group(1) else 1)
+
+
+def _restated_with_other_sign(answer: str, after: str) -> str | None:
+    """The closing text's version of a marked number, if it restates it with the other sign.
+
+    "#### -350" followed by "So, the vendor saves $350 a week." ends on the answer 350: the
+    last answer is the one in the sentence. Only the marked value itself is looked for, so
+    the other numbers of a closing sentence (the "30-day month") are never taken.
+    """
+    value = _number(answer)
+    if not value:
+        return None
+    same = [m for m in _NUMBER.finditer(after) if abs(float(m.group(2).replace(",", ""))) == abs(value)]
+    if not same:
+        return None
+    last = float(same[-1].group(2).replace(",", "")) * (-1 if same[-1].group(1) else 1)
+    return None if last == value else f"{last:g}" if last == int(last) else str(last)
+
+
+def flex_answer_text(response: str) -> str:
+    """The last answer anywhere in the response, for math-verify (D-023, D-056).
+
+    The last place the response marks an answer: a "####" or "the answer is" followed by a
+    number, or a \\boxed{...}, whichever ends later. Text after it does not change the answer, with one
+    exception: a closing sentence that restates the marked number with the other sign.
+    A response that marks no answer is returned whole, and math-verify picks the answer,
+    as the first version of this extractor did for every response.
+    """
+    marked = _marker_answers(response) + _boxed_answers(response)
+    if not marked:
+        return response
+    end, answer = max(marked)
+    return _restated_with_other_sign(answer, response[end:]) or answer
 
 
 # --- Grading (in-process; main thread only, because of math-verify's signal-based limits) --
@@ -71,11 +227,12 @@ def is_correct(answer_text: str | None, ground_truth: str) -> bool:
     return bool(gold and pred and verify(gold, pred))
 
 
-def grade(response: str, ground_truth: str) -> tuple[float, float]:
-    """(strict, flex) for one response, computed in this process."""
+def grade(response: str, ground_truth: str) -> tuple[float, float, float]:
+    """(strict, flex, flex v1) for one response, computed in this process."""
     strict = float(is_correct(strict_answer_text(response), ground_truth))
     flex = float(is_correct(flex_answer_text(response), ground_truth))
-    return strict, flex
+    flex_v1 = float(is_correct(flex_v1_answer_text(response), ground_truth))
+    return strict, flex, flex_v1
 
 
 # --- Validation metrics -----------------------------------------------------------------------
@@ -83,11 +240,16 @@ def grade(response: str, ground_truth: str) -> tuple[float, float]:
 # verl reports each field of compute_score's result, averaged over the validation problems,
 # as `val-aux/<data source>/<field>/mean@1` (`val-core/...` for `acc`). The names the
 # project uses (DECISIONS.md D-023):
-VALIDATION_NAMES = {"acc_strict": "val_acc_strict", "acc_flex": "val_acc_flex", "has_hashes": "val_has_hashes"}
+VALIDATION_NAMES = {
+    "acc_strict": "val_acc_strict",
+    "acc_flex": "val_acc_flex",
+    "acc_flex_v1": "val_acc_flex_v1",
+    "has_hashes": "val_has_hashes",
+}
 
 
 def named_validation_metrics(val_metrics: dict) -> dict:
-    """val_acc_strict, val_acc_flex and val_has_hashes, read from verl's validation metrics.
+    """val_acc_strict, val_acc_flex, val_acc_flex_v1 and val_has_hashes, read from verl's validation metrics.
 
     A run has one data source (GSM8K). A field found under several sources, or under none, is
     left out; the step log then fails the run for a missing metric instead of guessing.
@@ -130,17 +292,18 @@ def compute_score(data_source=None, solution_str: str = "", ground_truth: str = 
     """verl's custom reward function. `score` is the training reward (strict)."""
     timed_out = 0.0
     try:
-        strict, flex = _get_pool().submit(grade, solution_str, ground_truth).result(timeout=GRADE_TIMEOUT_S)
+        strict, flex, flex_v1 = _get_pool().submit(grade, solution_str, ground_truth).result(timeout=GRADE_TIMEOUT_S)
     except (FuturesTimeoutError, BrokenProcessPool):
         _reset_pool()
-        strict, flex, timed_out = 0.0, 0.0, 1.0
+        strict, flex, flex_v1, timed_out = 0.0, 0.0, 0.0, 1.0
     except Exception:  # a math-verify error on odd input (including its own time limit): not correct
-        strict, flex = 0.0, 0.0
+        strict, flex, flex_v1 = 0.0, 0.0, 0.0
     return {
         "score": strict,
         "acc": strict,  # verl reports `acc` as its headline validation metric (val-core)
         "acc_strict": strict,
         "acc_flex": flex,
+        "acc_flex_v1": flex_v1,
         "has_hashes": float(HASHES in solution_str),
         "reward_timeout": timed_out,
     }

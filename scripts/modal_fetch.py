@@ -4,7 +4,7 @@
     python scripts/modal_fetch.py <run_id> [--only metrics.jsonl]
 
 Fetches run_meta.json, metrics.jsonl, train.log, histograms/, validation/, hydra/ and wandb/, and
-for a run launched more than once resume_checks.jsonl and validation_resume/ (D-052). Safe to
+for a run launched more than once resume_checks.jsonl and val_resumed/ (D-052, D-055). Safe to
 run while the run is still going: Modal commits the Volume every few seconds.
 """
 
@@ -25,9 +25,9 @@ VOLUME = "mismatch-rl"
 # The last two exist only for a run that was launched more than once (D-052).
 PARTS = (
     "run_meta.json", "metrics.jsonl", "train.log", "histograms", "validation", "hydra", "wandb",
-    "resume_checks.jsonl", "validation_resume",
+    "resume_checks.jsonl", "val_resumed",
 )  # fmt: skip
-OPTIONAL_PARTS = ("resume_checks.jsonl", "validation_resume")
+OPTIONAL_PARTS = ("resume_checks.jsonl", "val_resumed")
 
 
 def main() -> int:

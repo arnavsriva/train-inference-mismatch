@@ -1964,6 +1964,342 @@ revisit it, phase ID (P0-P11).
   (Q34); a per-problem analysis needs one of the overwritten files (Q33); verl's
   checkpoint layout changes with an upgrade.
 
+## D-053 — A resume made by code from before D-052 is read from the run's saved console when nothing else shows it
+
+- **Date:** 2026-12-17
+- **Phase:** P4
+- **Decision:** `scripts/build_resume_checks.py` gets a fourth source, the run's saved
+  consoles (`results/raw/<run>/modal_console_launch<n>.log`, then `modal_console.log`).
+  After a `Resuming from .../global_step_<N>` line, the first step line printed is the
+  resumed launch's validation of step N; its `val_acc_flex` and `val_acc_strict` are the
+  repeat, and the standing record in `metrics.jsonl` is the original. The row's `source`
+  is `console (<file>)`; `restore_ok` is empty, as for every run logged before D-052.
+  The user chose this ("Read from console") over leaving the row out.
+- **Why:** Modal preempted q05b__c0__s1 at step 39 and restarted it inside the same
+  function call, which runs the code as it was at launch, before D-052 (O-049). That
+  launch overwrote `validation/25.jsonl` and wrote no `resume_checks.jsonl`. Source 3
+  detects an overwritten file only by an accuracy that differs from the standing record,
+  and this repeat scored the same (0.480 and 0.496 both times), so the console is the
+  only trace of the resume. D-052 asks for a row per resume. Any later preemption of the
+  three C0 runs resumes with the same old code.
+- **How it is built (Claude's choices):**
+  - The order of sources is unchanged and the console comes last. It adds no row at a
+    step where an earlier source found a repeat without knowing its launch, so the five
+    existing rows keep their sources; the table rebuilt from the 27 local run folders is
+    identical to the one before.
+  - `launch` is the count of `[modal] approval` lines read up to the resume, over all
+    the run's consoles, and is left empty when that count differs from the launches in
+    `run_meta.json`.
+  - A step line whose validation keys are prefixed (`resume_check/`, D-052's own
+    resumes) is not read; the trainer's `resume_checks.jsonl` covers those.
+  - The values are the ones verl printed (`np.float64(0.48)`), not a mean recomputed
+    from per-problem answers.
+- **Tested:** two tests in `tests/test_resume_checks.py` (199 passed, 34 skipped in the
+  local suite). Run on the three C0 consoles as they stood at 22:50 UTC: one resume
+  found, q05b__c0__s1 step 25, launch 2, 0.480 to 0.480 and 0.496 to 0.496, not flagged;
+  none in q05b__c0__s0 and q05b__c0__s2, which started again from step 0 (their repeats
+  are step-0 records in `metrics.jsonl`, source 2).
+- **Alternatives considered:** leaving the row out (the resume would be in
+  OBSERVATIONS.md only, against D-052); cancelling the three runs and launching them
+  again so that restarts run D-052's code (it would cost the steps since the last
+  checkpoint and a new approval each, and a preemption inside the new call would still
+  restart that call's own code, which would then be D-052's); writing the row by hand
+  (results are never edited by hand).
+- **What this does not do:** the row exists only once the console has been saved into
+  the run's folder, which is done when a run is fetched. A console saved with a
+  `--since` later than a resume does not contain it. The original launch's per-problem
+  answers at that step are lost either way (Q33).
+- **Revisit if:** verl's step line or its `Resuming from` line changes with an upgrade;
+  a run's console is lost or cut short; saving the console becomes part of
+  `scripts/modal_fetch.py`.
+
+## D-054 — P4 acceptance: the twelve grid runs are complete; the interrupted launches are explained here and none is rerun
+
+- **Date:** 2026-12-18
+- **Phase:** P4
+- **Decision:** the grid is taken as complete as it stands. All twelve runs
+  (q05b__{c0,c1,c2,c4}__s{0,1,2}) reached step 300 and passed the run's own check (300
+  steps, every required metric at every step, 13 validations saved per problem). No run
+  crashed or diverged: no non-finite log ratio, loss or gradient in any of them. Seven
+  runs had more than one launch; each is explained below and none is rerun.
+- **The interrupted launches:**
+
+  | Run | Launches | What interrupted it | Continued from | Logged in |
+  |---|---|---|---|---|
+  | q05b__c2__s0 | 2 | container cancelled when the launching laptop slept, at step 252 | checkpoint, step 250 | D-048, O-041, O-043 |
+  | q05b__c4__s0 | 2 | container cancelled when the launching laptop slept, before its step-0 validation | step 0 | D-049, O-042, O-044 |
+  | q05b__c4__s1 | 2 | same, at step 4 | step 0 | D-049, O-042, O-044 |
+  | q05b__c4__s2 | 2 | same, before step 1 | step 0 | D-049, O-042, O-044 |
+  | q05b__c0__s0 | 3 | Modal preemption at step 22 and at step 289 | step 0, then checkpoint, step 275 | O-049, O-051 |
+  | q05b__c0__s1 | 3 | Modal preemption at step 39 and at step 106 | checkpoints, steps 25 and 100 | O-049, O-050 |
+  | q05b__c0__s2 | 4 | Modal preemption at step 15, before step 1 and at step 18 | step 0 each time | O-049, O-052 |
+
+- **Why none is rerun:** a launch that starts again from step 0 trains from the same
+  pretrained weights with the same config and seed, and its records replace the cut
+  launch's for the steps both wrote (`read_metrics` keeps the last training record of a
+  step), so the run in the summary is one launch's trajectory from step 1 on. A resume
+  from a checkpoint restores model, optimizer, LR scheduler and RNG (the consoles show
+  each loaded) and the steps after the checkpoint are the resumed launch's. What a resume
+  does not restore is the rollout sampler's seed count, by design (D-014): a resumed run
+  is a valid run of its condition but not the run an uninterrupted launch would have
+  been, as no two launches of one seed are (O-044). Every repeated validation is in
+  `results/resume_checks.parquet` (twelve rows; D-052, D-053); the two flagged ones are
+  step-0 restarts with nothing to restore (O-048).
+- **Against the acceptance line of the P4 spec:** 12 runs complete (`scripts/status.py`:
+  12 done of 12, 59.78 A100-hours); the figure is
+  `results/figures/quicklook_2026-12-18.png` with its entry O-052 (D-044: the dated
+  figure and the observation entry are "the results doc"); interrupted runs explained
+  above.
+- **What is left open by this:** Q33 (per-problem files overwritten by later launches),
+  Q34 (the size of the resume flag) and Q35 (the flex extractor's misreads in
+  q05b__c0__s0 and q05b__c2__s1, which bears on the primary metric of D-023). None stops
+  the grid from being complete; Q35 should be answered before the pre-registered fit.
+- **Alternatives considered:** rerunning the three preempted C0 runs until each
+  goes through uninterrupted (11 to 15 hours each on preemptible capacity, so
+  another interruption is likely, and about $40 a run with $49.23 left under the cap);
+  rerunning only the runs resumed from a checkpoint (nothing suggests the resumes changed
+  them: all three C0 checkpoint resumes repeated their validation exactly).
+- **Revisit if:** the analysis finds a step change at a resume step in any resumed run;
+  the user wants every run to be a single launch; Q33 is answered in a way that needs
+  the original per-problem files.
+
+## D-055 — Q36 resolved: where the original launch's validation text is gone, the later launch's text is re-graded if its strict accuracy is within 0.01 of the standing one; a resumed launch can no longer write over a validation file
+
+- **Date:** 2026-12-18
+- **Phase:** P4
+- **Decision (the user's, in full):** "Q36: Later launch stands, conditionally. 1. At
+  each of the three run-steps, re-grade the later launch's saved text with the STRICT
+  scorer and compare with the standing (first-launch) strict accuracy. If |difference|
+  <= 0.01 at a step, use the later launch's text for fixed flex at that step. If > 0.01,
+  leave fixed flex empty (NaN) at that step and tell me. 2. Add a column val_text_source
+  = {original, resumed} to the validation rows, and set it to "resumed" for these steps.
+  Strict stays the standing first-launch value everywhere, per the earlier rule. 3.
+  Sensitivity check for the paper's appendix: when we fit A and t90 later, also fit with
+  these three points dropped, and report both. 4. Root cause: change the validation
+  writer so a resumed launch writes to results/raw/<run_id>/val_resumed/step_<n>.jsonl
+  and never overwrites the original files. Add a test that resuming at a validation step
+  leaves the original file byte-identical. 5. Log the decision as a DECISIONS.md entry
+  (Q36 resolved) and the three comparisons in OBSERVATIONS.md. Then continue with the
+  extractor fix plan from rule 1 onward."
+- **The three comparisons (O-053):** q05b__c2__s0 step 250, 0.564 on the saved text
+  against 0.572 standing, difference 0.008; q05b__c4__s1 step 0, 0.002 against 0.004,
+  difference 0.002; q05b__c4__s2 step 0, 0.004 against 0.002, difference 0.002. All
+  three are within 0.01, so the later launch's text is used for the fixed flex at all
+  three, and no fixed flex is left empty.
+- **Why (the user's rule, as understood):** the re-grade can only read saved text. Where
+  that text is a later launch's, it is used only if it scores like the validation that
+  stands; strict is the yardstick because the fix does not touch it. The column says
+  which rows this applies to, and the sensitivity fit shows whether they matter.
+- **How it is built (Claude's choices, open to correction):**
+  - *The rule in code, not by hand:* the summary builder finds a step whose
+    `validation/<step>.jsonl` was written over by a later launch with the logic of
+    `scripts/build_resume_checks.py`, re-grades strict on that file, and applies the 0.01
+    limit (with 1e-9 of slack for floating point). The three steps are not listed
+    anywhere in code.
+  - *`val_text_source` is "resumed" at eight run-steps, not three.* The file is a later
+    launch's at five more: q05b__c0__s0 steps 0 and 275, q05b__c0__s1 steps 25 and 100,
+    q05b__c0__s2 step 0 (Q36). Their strict and flex accuracies equal the standing ones
+    exactly, so the 0.01 rule passes at 0.000, but the text is still a resumed launch's
+    and the column says where the text came from. The three of the user's rule are the
+    ones whose text scores differently from the standing validation.
+  - *`val_acc_flex_v1` is the standing, logged value everywhere*, as the user's rule 3 of
+    the extractor fix says ("keep the old values"). At the three run-steps it therefore
+    comes from the first launch's text and the fixed `val_acc_flex` from the later
+    launch's; the change the fix makes at those rows is read on one text in the
+    per-problem table, not from the two summary columns.
+  - *The writer:* `MismatchTrainerSync` hands verl a folder inside `val_resumed/` for a
+    repeated validation and renames verl's `<step>.jsonl` to `step_<n>.jsonl` in verl's
+    own dump thread, right after the file is written (verl writes dumps asynchronously,
+    so a rename from the trainer's thread could run before the file exists). A second
+    repeat of one step, by a later launch, is named `step_<n>.launch_<k>.jsonl` so that
+    the first repeat is not written over either. This replaces D-052's
+    `validation_resume/launch_<n>/<step>.jsonl`, which no run ever wrote.
+    `scripts/modal_fetch.py` and `scripts/build_resume_checks.py` read the new place.
+  - *Tests:* `tests/test_trainer_resume.py` (needs verl; 6 passed against verl 0.9.1)
+    resumes twice at a validated step through verl's real dump queue and writer and
+    checks the original file's bytes and modification time are unchanged;
+    `tests/test_runlog.py` tests the renaming without verl.
+- **What this does not do:** it does not bring back the eight original files, and it
+  cannot stop a container that still runs code from before this entry (none is running).
+  A launch that re-trains a step an earlier launch also trained (resumed from an older
+  checkpoint) still replaces that step's record and its file together, as before: there
+  the later launch's validation is the standing one, and row and file agree.
+- **Sensitivity check, owed at the fit:** A and t90 are fitted with and without the three
+  run-steps above and both are reported in the appendix (the user's point 3). The five
+  identical-score run-steps can be dropped as a second variant from `val_text_source`.
+- **Alternatives considered (the user's Q36 options):** leave the fixed flex empty at the
+  three rows whatever the text scores (two are step 0, the fit's R0); add the fix's
+  change on the later text to the standing value (mixes two launches in one number).
+- **Revisit if:** a later resumed-text step differs by more than 0.01 in strict (its
+  fixed flex is then empty, and the user is told); the sensitivity fit moves A or t90.
+
+## D-056 — Q35 resolved: the flex extractor is fixed to read the last marked answer; every run is re-graded from its saved text; the old values are kept as val_acc_flex_v1
+
+- **Date:** 2026-12-18
+- **Phase:** P4
+- **Decision (the user's, Q35):** "Fix the extractor", under six rules: confirm the saved
+  text first (done, Q36, D-055); a labeled set built blind to condition; the fix made
+  against D-023's definition with every real failure pattern as a unit test and the
+  accuracy before and after; all twelve runs re-graded at every validation step, old
+  values kept as `val_acc_flex_v1`, new ones as `val_acc_flex`, strict unchanged; the
+  bug and the effects logged; no fit of A or t90 yet.
+- **The bug:** D-023 defines flex as "greedy validation accuracy under math-verify on the
+  last answer anywhere in the response". The first extractor handed the whole response
+  to math-verify and let it choose what to read. math-verify 0.9.0 does not choose the
+  last answer: it takes a `\boxed{}` if there is one, else the last LaTeX expression
+  (a pair of dollar signs counts as one, so two dollar amounts in a sentence are read as
+  LaTeX), else the last number in the text. So (1) a closing sentence after
+  `#### <answer>` that ends on another number is read as that number
+  ("#### 3 / So, Jon needs 3 tune-ups in that 30-day month." is read as 30); (2) a
+  `#### 120` at the very end is passed over for an earlier LaTeX result; (3) units,
+  currency and percent signs inside `\boxed{}` or after a minus sign make a right answer
+  unequal to the reference.
+- **Found after seeing results.** The bug was found on 2026-12-18 in the finished grid:
+  q05b__c0__s0's flex accuracy ran below its strict accuracy from step 100 on (O-051,
+  Q35), with all twelve runs done and their validation curves drawn (O-052). This is a
+  correction to the code of a pre-registered metric made after the data existed, and
+  the paper has to say so.
+- **Why the fix is not outcome-driven:**
+  1. *The definition did not change.* D-023's sentence stands word for word; the code
+     now does what it says. What counts as "the last answer" is fixed by rules written
+     below, not by any run's curve.
+  2. *The target was hand labels made blind.* 300 responses were drawn from all twelve
+     runs and labeled with the last answer each states and whether it equals the
+     reference. The labeling file held only an id, the problem, the reference answer
+     and the response: no run id, condition, seed, step or score. All 300 labels, and
+     45 more on a both-scorers-wrong set, were written before any line of the extractor
+     was changed. The extractor was then changed until it agreed with the labels, and
+     with nothing else.
+  3. *A held-out set.* 100 more responses were drawn before the fix and labeled only
+     after `src/mismatch_rl/reward.py` was frozen (its checksum was recorded at the
+     freeze and is unchanged). The extractor was not touched after those labels.
+  4. *Applied to every run by one script.* `scripts/regrade_validation.py` grades the
+     saved text of every run that has any (28 runs, 202 validation steps, 101,000
+     responses; the grid is 12 runs, 156 steps, 78,000 responses) with the same code.
+     No run or step is chosen. The first extractor's values are kept beside the new
+     ones in every row, and the appendix reports both.
+  5. *No outcome was consulted.* During the work the extractor was scanned over all
+     72,596 distinct (problem, response) pairs of the grid without run ids, to find
+     patterns; per-run and per-condition accuracies under the fixed extractor were
+     computed only after the freeze. A and t90 have not been fitted under either
+     extractor. Strict, which is also the training reward, is untouched.
+  - *Limits of this, stated plainly:* the labels are Claude's, one labeler; the user
+    spot-checks 20 (`results/flex_labelset/spot_check_20.md`). The labeler knew from
+    O-051 what kind of misreading prompted the fix and that it was concentrated in two
+    runs, and a run's style of answer can sometimes be recognised in a response, so
+    "blind" means the file carried no run information, not that none could be guessed.
+    The 300 are a development set: the extractor was tuned on them, so its score on
+    them flatters it. The held-out 100 is the clean number.
+- **Accuracy on the labeled sets** (extractor's 0/1 equals the label's; the sets
+  over-sample disagreements, so these are not population accuracies):
+
+  | Set | Stratum | n | Strict | Flex v1 (before) | Flex (after) |
+  |---|---|---|---|---|---|
+  | Main, labeled before the fix | all | 300 | 184 | 216 | 297 |
+  | | strict and v1 disagree, steps 25 to 300 | 150 | 84 | 66 | 147 |
+  | | strict and v1 disagree, step 0 | 50 | 0 | 50 | 50 |
+  | | strict and v1 agree (random) | 100 | 100 | 100 | 100 |
+  | Both wrong, labeled before the fix | all | 45 | 45 | 45 | 45 |
+  | Held out, labeled after the freeze | all | 100 | 65 | 75 | 98 |
+  | | strict and v1 disagree, steps 25 to 300 | 50 | 25 | 25 | 48 |
+  | | the other strata (10 + 20 + 20) | 50 | 40 | 50 | 50 |
+
+  Before and after: 216 to 297 of 300 (72.0% to 99.0%) on the main set, 75 to 98 of 100
+  on the held-out set, 45 to 45 of 45 on the both-wrong set. Scored by
+  `python scripts/score_flex_labelset.py`.
+- **How the sets were drawn (Claude's choices; the user asked for 200 disagreements and
+  100 others):** by distinct (problem, response) pair over all 156 grid files, seed
+  20261218, `scripts/make_flex_labelset.py`. The 200 disagreements are 150 from steps
+  25 to 300 and 50 from step 0, because step 0 holds 734 of the 1,159 disagreeing pairs
+  and all of one kind (no `####`, strict wrong, v1 right): drawn in proportion they
+  would have left about 73 for the kind the bug is about. The 100 others are random
+  pairs where the two agree. Two sets were added beyond what was asked: the both-wrong
+  set (45; a random "agree" draw is two-thirds both-right, and a fix that reads more
+  answers could start crediting wrong ones) and the held-out set (100). No pair is in
+  two sets. Labels: 254 of 300 correct in the main set, 0 of 45 in the both-wrong set,
+  67 of 100 in the held-out set.
+- **The fixed extractor** (`flex_answer_text` in `src/mismatch_rl/reward.py`,
+  `FLEX_VERSION = 2`): math-verify is given the last *marked* answer instead of the
+  whole response.
+  - An answer is marked by `####`, by "answer is" or "Answer:", or by `\boxed{}`. The
+    one that ends last in the response is taken.
+  - A marker counts only if a number follows it. "#### Conclusion:" and a list item
+    ("#### 1. First, ...") mark nothing.
+  - The answer is the number or expression right after the marker, up to the first word
+    ("16 hours" gives 16); if the marker is followed by an equation, the part after the
+    last "=".
+  - It is cleaned before math-verify sees it: currency signs, markdown, brackets and
+    LaTeX delimiters are removed, `\%` becomes `%`, a clock time H:MM becomes hours
+    (2:00 is 2, 2:40 is 2.6667), and an answer that is not a plain number is passed as
+    LaTeX so that "80 + x" is not read as 80.
+  - One exception, taken from three labeled cases: if the text after the marked answer
+    restates the same number with the other sign ("#### -100 ... the loss is 100"),
+    the restated one is the answer.
+  - A response with no marked answer is graded as before, whole. Every step-0 pair
+    gets the same score from v1 and the fixed extractor (1,852 distinct pairs).
+- **Known misses of the fixed extractor** (kept as tests under `KNOWN_MISSES`): an
+  intermediate result marked with `####` while the final answer is stated unmarked
+  (L069, L163); a response cut off before any answer, where the whole-response reading
+  takes a stray number (L107, H055; v1 has the same miss); `#### 74.00000000000001`
+  against 74, which math-verify calls unequal and the label calls right (H044); a
+  `####` followed by words, which falls back to the whole response.
+- **Judgement calls in the labels, for the spot check:** a clock time on the hour is the
+  reference's number ("2:00 pm" for 2 is right; "2:40 pm" is wrong); "230 miles for the
+  first train and 150 for the second" for a reference of 230 is right; where `####`
+  carries a negative number and the closing sentence the positive reference, the
+  closing sentence is the last answer; an answer stated in full before the response
+  restarts and is cut off is the answer.
+- **Noticed about strict, not changed:** strict gives math-verify the line after the
+  last `####`, and math-verify reads "2:20 pm" as 2 and "2M + 17" as the number in it.
+  So strict credits a few answers the labels call wrong: on the grid's later steps
+  strict is 1 and the fixed flex 0 on 24 distinct pairs of 70,744, a mix of these and
+  of the fixed extractor's own misses. Strict is the training reward of every run and
+  stays exactly as it was (the user's rule 3).
+- **Re-grade and summary (rules 3 and 5):**
+  - `scripts/regrade_validation.py` writes `results/validation_problems.parquet`, one
+    row per (run, step, problem): strict, flex v1 and fixed flex on the saved text,
+    whether the text is the original launch's, the file's checksum and the extractor
+    version. It refuses to write if today's strict and v1 do not reproduce the scores
+    stored in a file; they did on all 101,000 rows.
+  - `scripts/build_summary.py`, still the only writer of `results/summary.parquet`,
+    fills three columns on validation rows: `val_acc_flex` (fixed, the mean over the
+    step's 500 rows of the table), `val_acc_flex_v1` (the value the run logged) and
+    `val_text_source` (D-055). It stops if the table is not the re-grade of the files
+    on disk, or if text marked "original" does not give the step's standing strict and
+    v1 accuracies. Nothing else in the summary changed: 4,430 rows, every other column
+    identical to the file before.
+  - `val_acc_strict` is the standing first-launch value everywhere, as before.
+  - Runs made from now on log both: `acc_flex` (fixed) and `acc_flex_v1` per problem,
+    `val_acc_flex` and `val_acc_flex_v1` per step. The reward (`score`) is strict, as it
+    was; no condition field and nothing in `configs/base.yaml` is touched.
+  - `results/resume_checks.parquet` stays in the first extractor's terms: its flags
+    (D-052) were raised on the values the launches logged. A resume made by the new
+    code compares the fixed flex.
+  - `scripts/status.py` reads the raw logs and shows each run's value as logged, v1 for
+    the twelve grid runs; its column now says so.
+- **Tests:** `tests/test_reward.py` holds 31 real failure patterns found in the labeled
+  responses and the scan (each with its strict, fixed and v1 score), the known misses,
+  and the 20 earlier hand-written cases; case 11 of those expected the bug
+  (a number after the `####` line winning) and now expects the fix, with a note.
+  `tests/test_regrade.py` covers the re-grade, the three summary columns, D-055's 0.01
+  rule at and above the limit, and the refusals. Whole suite: 242 passed, 34 skipped
+  without verl; 249 passed, 32 skipped with verl 0.9.1.
+- **Effect on the grid (O-054):** on the same saved text, 267 of 78,000 responses change
+  score: 246 from wrong to right, 21 from right to wrong. 107 of the 246 are in
+  q05b__c0__s0 and 38 in q05b__c2__s1, the two runs of Q35; every run has some.
+- **Alternatives considered:** Q35's other options, keeping flex as it was and reporting
+  strict beside it, or making strict primary (D-023's reason against strict stands: at
+  step 0 strict is 0.002 to 0.006 because the model does not write `####`). A narrower
+  fix, the `####` line when there is one and the whole response otherwise: it leaves
+  `\boxed{25\%}`, "The answer is 12" after an earlier `####`, and clock times misread.
+  A last-number regular expression without math-verify: not the definition. An LLM as
+  judge: not reproducible, and a second model in the metric.
+- **Revisit if:** the user's spot check disagrees with labels; a larger model (1.5B and
+  up) writes answers in forms these rules do not cover, which is checked by labeling a
+  fresh blind sample for each new model before its runs are analysed; the known misses
+  turn out to be common in some run. Any further change to the extractor raises
+  `FLEX_VERSION`, needs a new entry, a re-grade of every run and a fresh held-out set.
+
 ## Open questions
 
 - **Q1 (2026-11-25, P0) — Where is the git remote?** This directory is not a git
@@ -2290,3 +2626,75 @@ revisit it, phase ID (P0-P11).
   differed by six problems. So a flag at 0.01 will fire on validation noise about as
   often as not for vLLM conditions. Whether C0's validation (HF `generate`, fp32) repeats
   more closely is not known yet. Nothing changes until the user says so. Not decided.
+- **Q35 (2026-12-18, P4) — The flex extractor misreads answers in two grid runs. Does
+  val_acc_flex stay the primary metric as it is?** D-023 made `val_acc_flex` (math-verify
+  on the last answer anywhere in the response) primary and said to revisit "if the flex
+  extractor turns out to misread answers often enough to bias the curve". In
+  q05b__c0__s0 the model writes a sentence after its `#### <answer>` line that ends on
+  another number from the problem; flex reads that number. Strict is right and flex
+  wrong on 107 of 6,000 validation answers (steps 25 to 300), 24 of 500 at step 175,
+  where flex is 0.502 and strict 0.550; at step 300 it is 6 of 500 (0.538 against 0.550).
+  q05b__c2__s1 has 45 such answers (0.038 at step 100, 0.004 at step 300); the other nine
+  finished runs have 4 to 13, and 6 to 35 the other way (O-051). The fit of D-021 uses
+  the whole curve, so A and t90 of these two runs would be pulled by it. Options: (a)
+  keep flex as defined and report strict alongside, as D-023 already says, noting the
+  two runs; (b) change the flex extractor to prefer the `####` line when there is one
+  and fall back to the last number otherwise, recomputed for every run from the saved
+  responses (a change to a pre-registered metric after seeing data, to be labelled as
+  such); (c) make strict primary. Nothing is changed and no comparison is drawn until
+  the user decides. Not decided.
+- **Q34, more data (2026-12-18):** every repeat under C0 has been exact: step 0 in all
+  launches of the three seeds and the three checkpoint resumes so far (steps 25 and 100
+  of q05b__c0__s1, step 275 of q05b__c0__s0; O-049 to O-051). The repeats that differ are
+  all vLLM conditions. Still not decided.
+- **Q33, more steps (2026-12-18):** the C0 runs' preemption restarts ran the code from
+  before D-052 and overwrote `validation/<step>.jsonl` at step 0 of q05b__c0__s0 and at
+  steps 25 and 100 of q05b__c0__s1 and step 275 of q05b__c0__s0, with identical
+  accuracies (O-050, O-051). Whether the per-problem answers are identical too cannot be
+  checked, the originals being gone. Still not decided.
+- **Q35, answered (2026-12-18):** the user: "Fix the extractor", under six rules: (0)
+  first confirm the validation generations (full text) are saved for every validation
+  step of all 12 runs, and stop if any are missing; (1) a labeled set built blind to
+  condition, 200 responses where flex and strict disagree plus 100 random others from
+  all runs, 20 shown to the user; (2) fix flex against D-023's definition (math-verify
+  on the last answer anywhere in the response), every real failure pattern as a unit
+  test, accuracy on the labeled set before and after; (3) re-grade all 12 runs at every
+  validation step, old values kept as `val_acc_flex_v1`, new ones as `val_acc_flex`,
+  strict unchanged; (4) log the bug, that it was found after seeing results, why the fix
+  is not outcome-driven, and before/after accuracy here, and per-step effects by run and
+  condition in OBSERVATIONS.md; (5) the appendix reports v1 against fixed flex for all
+  runs, no fit of A or t90 yet, only the summary and the twelve-run figure rebuilt. The
+  decision entry is written when the fix is made. Stopped at rule 0: see Q36.
+- **Q36 (2026-12-18, P4) — Rule 0 of the extractor fix: the generations behind three
+  standing validations are not saved. What should the re-grade use there?** Checked: all
+  156 files (12 runs x 13 validation steps) exist, each with 500 responses in full text
+  (78,000 responses, 6 to 4,830 characters, none empty, one reference answer each, the
+  same 500 problems in every file). But at three (run, step) pairs the file holds a later
+  launch's generations, not the ones the standing accuracy was computed from (Q33):
+  q05b__c2__s0 step 250 (standing 0.570 flex / 0.572 strict; file 0.562 / 0.564),
+  q05b__c4__s1 step 0 (0.472 / 0.004; file 0.484 / 0.002) and q05b__c4__s2 step 0
+  (0.462 / 0.002; file 0.474 / 0.004). The original launches' text is gone. At five more
+  pairs the file is also a later launch's but scores exactly the standing value, flex
+  and strict (q05b__c0__s0 steps 0 and 275, q05b__c0__s1 steps 25 and 100, q05b__c0__s2
+  step 0); whether the text is identical cannot be checked. Options for the three pairs:
+  (a) the later launch's file stands there for strict, `val_acc_flex_v1` and the fixed
+  `val_acc_flex` alike, so that all three numbers of a row come from one set of
+  generations (Q33's option c; it changes three standing rows of the summary and
+  amends D-052 for them); (b) keep the standing strict and v1, and leave the fixed
+  flex empty at those three rows (two of them are step 0, which the fit of D-021 uses
+  as R0); (c) keep the standing values and add to them the change the fix makes on the
+  later launch's file. Nothing is changed until the user decides. Not decided.
+- **Q36, answered (2026-12-18):** later launch stands, conditionally on its strict
+  accuracy being within 0.01 of the standing one; all three run-steps pass. Recorded as
+  D-055, comparisons in O-053.
+- **Q33, answered by D-055 (2026-12-18):** at the grid steps whose per-problem file is a
+  later launch's, that file is used for the fixed flex if it passes D-055's strict
+  comparison, the rows are marked `val_text_source = resumed`, strict and v1 stay the
+  standing values, and the fit is also run without the three differing points. The two
+  P2 steps of Q33 (p2_c1_qwen05b_gsm8k_s0, steps 50 and 275) are not grid runs; the same
+  rule is applied to them by the same code.
+- **Q35, resolved by D-056 (2026-12-18):** the flex extractor is fixed to read the last
+  marked answer, checked against labels made blind (216 to 297 of 300; held out, 75 to
+  98 of 100), and every run is re-graded from its saved text. `val_acc_flex` is the
+  fixed value, `val_acc_flex_v1` the first extractor's, strict is unchanged, and no fit
+  has been made. Effects per run and step are in O-054.

@@ -53,7 +53,8 @@ def notes(row: dict) -> str:
 
 
 def table(rows: list[dict]) -> str:
-    header = ("run", "state", "step", "val acc (flex)", "A100-hours", "notes")
+    # The run's own logged value: for a run from before D-056 that is the first flex extractor's.
+    header = ("run", "state", "step", "val acc (flex, as logged)", "A100-hours", "notes")
     body = []
     for r in rows:
         step = "-" if r["last_step"] is None else f"{r['last_step']}/{r['total_steps']}"

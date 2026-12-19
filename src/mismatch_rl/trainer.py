@@ -16,7 +16,9 @@ Settings come from the environment, set by scripts/launch.py:
 
 A launch that resumes validates its checkpoint before training, as verl does. The original
 launch already validated those weights, and that validation stands (DECISIONS.md D-052):
-the repeat is written as a resume check and never to metrics.jsonl or validation/.
+the repeat is written as a resume check and never to metrics.jsonl or validation/. Its
+per-problem dump goes to val_resumed/step_<n>.jsonl, so the original launch's file is never
+written over (D-055).
 """
 
 from __future__ import annotations
@@ -31,7 +33,13 @@ from verl.trainer.ppo.v1.trainer_sync import PPOTrainerSync
 from mismatch_rl.checkpoints import prune_checkpoints, restore_report
 from mismatch_rl.metrics import compute_mismatch_metrics, log_ratio_histogram, token_log_ratios
 from mismatch_rl.reward import named_validation_metrics
-from mismatch_rl.runlog import RESUME_FLAG_ABOVE, RESUME_VALIDATION_DIR, RunLogger, standing_validation
+from mismatch_rl.runlog import (
+    RESUME_FLAG_ABOVE,
+    RunLogger,
+    file_resumed_validation,
+    resumed_validation_incoming,
+    standing_validation,
+)
 
 PREFIX = "mismatch"
 _FIELDS = ["rollout_log_probs", "old_log_probs", "response_mask"]
@@ -135,14 +143,15 @@ class MismatchTrainerSync(PPOTrainerSync):
         """Validate the loaded weights again, beside the original launch's validation.
 
         Nothing of it goes to metrics.jsonl or validation/: the per-problem dump is sent to
-        validation_resume/launch_<n>/, the accuracies to resume_checks.jsonl, and the
-        metrics handed back to verl's trackers carry the prefix `resume_check/`.
+        val_resumed/ (and named step_<n>.jsonl by `_write_generations` below), the accuracies
+        to resume_checks.jsonl, and the metrics handed back to verl's trackers carry the
+        prefix `resume_check/`.
         """
         from omegaconf import OmegaConf
 
         step = self.global_steps
         launch = int(os.environ.get("MISMATCH_LAUNCH", "0")) or None
-        folder = self._run_log.run_dir / RESUME_VALIDATION_DIR / f"launch_{launch or 'unknown'}"
+        folder = resumed_validation_incoming(self._run_log.run_dir, launch)
         original_dir = self.config.trainer.get("validation_data_dir", None)
         OmegaConf.update(self.config, "trainer.validation_data_dir", str(folder), force_add=True)
         try:
@@ -171,6 +180,13 @@ class MismatchTrainerSync(PPOTrainerSync):
                     "not continuing (DECISIONS.md D-052)"
                 )
         return {f"resume_check/{key}": value for key, value in val_metrics.items()}
+
+    @staticmethod
+    def _write_generations(inputs, outputs, gts, scores, reward_extra_infos_dict, dump_path, global_steps):
+        # verl's writer, unchanged; it runs in verl's dump thread. A repeated validation's
+        # dump is then renamed inside val_resumed/. Any other dump is left where verl put it.
+        PPOTrainerSync._write_generations(inputs, outputs, gts, scores, reward_extra_infos_dict, dump_path, global_steps)
+        file_resumed_validation(dump_path, global_steps)
 
     def _save_checkpoint(self):
         super()._save_checkpoint()

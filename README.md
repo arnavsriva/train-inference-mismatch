@@ -127,7 +127,8 @@ response positions 0-127, 128-511 and 512+. Where this sits in verl's loop and w
 ## Figures
 
 ```bash
-python scripts/build_summary.py                       # raw logs -> results/summary.parquet
+python scripts/regrade_validation.py                  # saved validation text -> results/validation_problems.parquet
+python scripts/build_summary.py                       # raw logs + that table -> results/summary.parquet
 python scripts/plot_mismatch.py --run-id <run_id>     # summary -> results/smoke/<run_id>_mismatch_curve.png
 python scripts/plot_training.py --run-id <run_id>     # summary -> results/check/<run_id>_training_curve.png
 ```
@@ -136,11 +137,27 @@ Figures are made from `results/summary.parquet` only, and only `build_summary.py
 
 One validation stands per (run, step): the original launch's (DECISIONS.md D-052). A launch
 that resumes validates its checkpoint again; that repeat is a resume check, written to the
-run's `resume_checks.jsonl` and `validation_resume/`, never to `metrics.jsonl` or
+run's `resume_checks.jsonl` and `val_resumed/step_<n>.jsonl`, never to `metrics.jsonl` or
 `validation/`, and collected by `python scripts/build_resume_checks.py` into
-`results/resume_checks.parquet`. A repeat more than 0.01 from the original in `val_acc_flex`
-is flagged, and the run stops there unless the checkpoint restored model, optimizer, LR
-scheduler, RNG and dataloader position.
+`results/resume_checks.parquet`. A resume made by code from before this rule is read
+from the run's saved console (`modal_console*.log`) when no other file shows it (D-053).
+A repeat more than 0.01 from the original in `val_acc_flex` is flagged, and the run stops
+there unless the checkpoint restored model, optimizer, LR scheduler, RNG and dataloader
+position.
+
+Validation accuracy has three columns in the summary (DECISIONS.md D-055, D-056).
+`val_acc_strict` is the training reward's scorer. `val_acc_flex` is the fixed flex extractor
+(the last answer the response marks, graded by math-verify), computed by
+`regrade_validation.py` from the saved text of every validation step of every run.
+`val_acc_flex_v1` is the value the first flex extractor gave, as the twelve grid runs
+logged it; the paper's appendix reports both. `val_text_source` is `resumed` where a later
+launch overwrote a step's saved text: the fixed flex is then filled only if that text's
+strict accuracy is within 0.01 of the step's standing strict accuracy. `build_summary.py`
+stops if the table is not the re-grade of the files on disk, so run the re-grade first.
+
+The extractor was checked against hand labels made without run ids or conditions:
+`python scripts/score_flex_labelset.py` scores strict, flex v1 and flex on
+`results/flex_labelset/` (drawn by `scripts/make_flex_labelset.py`).
 
 ## The grid (P4)
 
@@ -149,7 +166,8 @@ Twelve runs: C0, C1, C2, C4 x seeds 0, 1, 2 x 300 steps, ids `q05b__<condition>_
 ```bash
 python scripts/make_grid.py        # write the 12 run files (or confirm them) and print the launch order
 python scripts/status.py           # one row per run: done / partial / not started, last step, val accuracy, A100-hours
-python scripts/build_summary.py    # after each finished run: rebuild results/summary.parquet from results/raw/
+python scripts/regrade_validation.py   # after each finished run: grade its saved validation text (all runs, cached)
+python scripts/build_summary.py    # then rebuild results/summary.parquet from results/raw/ and the re-grade
 python scripts/quicklook.py        # summary -> results/figures/quicklook_<date>.png
 ```
 

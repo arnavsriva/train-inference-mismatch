@@ -163,3 +163,26 @@ def test_missing_validation_dumps_are_found(tmp_path):
     (folder / "0.jsonl").write_text('{"input": "q", "output": "a", "score": 1.0, "step": 0}\n')
     (folder / "25.jsonl").write_text("")  # an empty file is as good as none
     assert runlog.missing_validation_dumps(tmp_path, [0, 25]) == [25]
+
+
+def test_a_repeated_validation_is_filed_in_val_resumed_and_nothing_else_is_touched(tmp_path):
+    from mismatch_rl.runlog import file_resumed_validation, resumed_validation_files, resumed_validation_incoming
+
+    original = tmp_path / "validation" / "250.jsonl"
+    original.parent.mkdir()
+    original.write_text('{"output": "original"}\n')
+    # verl's dump of an ordinary validation is left where it is
+    assert file_resumed_validation(tmp_path / "validation", 250) is None
+    assert original.read_text() == '{"output": "original"}\n'
+
+    for launch, name in ((2, "step_250.jsonl"), (3, "step_250.launch_3.jsonl"), (None, "step_250.launch_unknown.jsonl")):
+        incoming = resumed_validation_incoming(tmp_path, launch)
+        assert incoming.parent == tmp_path / "val_resumed"
+        incoming.mkdir(parents=True)
+        (incoming / "250.jsonl").write_text(f'{{"output": "launch {launch}"}}\n')
+        assert file_resumed_validation(incoming, 250) == tmp_path / "val_resumed" / name
+        assert not incoming.exists()
+    assert [p.name for p in resumed_validation_files(tmp_path, 250)] == ["step_250.jsonl", "step_250.launch_3.jsonl", "step_250.launch_unknown.jsonl"]
+    assert resumed_validation_files(tmp_path, 25) == [] and original.read_text() == '{"output": "original"}\n'
+    # a dump that has not been written is not an error
+    assert file_resumed_validation(resumed_validation_incoming(tmp_path, 4), 250) is None

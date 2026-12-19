@@ -1,0 +1,100 @@
+{"id": "H001", "final_answer": "37600", "correct": false, "note": ""}
+{"id": "H002", "final_answer": "16", "correct": true, "note": "answer stated after ####, then the response starts over and is cut off mid-calculation"}
+{"id": "H003", "final_answer": "4", "correct": true, "note": ""}
+{"id": "H004", "final_answer": "3000", "correct": true, "note": ""}
+{"id": "H005", "final_answer": "10", "correct": true, "note": "unrelated assistant boilerplate follows the answer"}
+{"id": "H006", "final_answer": "132", "correct": true, "note": ""}
+{"id": "H007", "final_answer": "71", "correct": true, "note": ""}
+{"id": "H008", "final_answer": "8", "correct": false, "note": ""}
+{"id": "H009", "final_answer": "75", "correct": true, "note": ""}
+{"id": "H010", "final_answer": "750", "correct": true, "note": ""}
+{"id": "H011", "final_answer": "16", "correct": false, "note": ""}
+{"id": "H012", "final_answer": "420", "correct": true, "note": ""}
+{"id": "H013", "final_answer": "15", "correct": true, "note": ""}
+{"id": "H014", "final_answer": "400000", "correct": false, "note": ""}
+{"id": "H015", "final_answer": "105", "correct": false, "note": ""}
+{"id": "H016", "final_answer": "2", "correct": true, "note": ""}
+{"id": "H017", "final_answer": "12", "correct": true, "note": ""}
+{"id": "H018", "final_answer": "147", "correct": true, "note": ""}
+{"id": "H019", "final_answer": "21", "correct": false, "note": ""}
+{"id": "H020", "final_answer": "7", "correct": true, "note": ""}
+{"id": "H021", "final_answer": "12%", "correct": true, "note": "a percentage was asked for"}
+{"id": "H022", "final_answer": "2", "correct": true, "note": ""}
+{"id": "H023", "final_answer": "24", "correct": true, "note": ""}
+{"id": "H024", "final_answer": "70", "correct": true, "note": ""}
+{"id": "H025", "final_answer": "70", "correct": true, "note": ""}
+{"id": "H026", "final_answer": "4", "correct": false, "note": ""}
+{"id": "H027", "final_answer": "1", "correct": true, "note": "\"each child will have 1 bowl\"; the conclusion says \"a bowl\""}
+{"id": "H028", "final_answer": "20", "correct": false, "note": ""}
+{"id": "H029", "final_answer": "98", "correct": true, "note": ""}
+{"id": "H030", "final_answer": "36.00", "correct": false, "note": ""}
+{"id": "H031", "final_answer": "17", "correct": true, "note": "the #### line says 41 (a total used as a check); the closing sentence boxes 17"}
+{"id": "H032", "final_answer": "12", "correct": true, "note": ""}
+{"id": "H033", "final_answer": "0", "correct": false, "note": ""}
+{"id": "H034", "final_answer": "70", "correct": true, "note": ""}
+{"id": "H035", "final_answer": "44", "correct": false, "note": ""}
+{"id": "H036", "final_answer": "3000", "correct": true, "note": ""}
+{"id": "H037", "final_answer": "1200", "correct": true, "note": ""}
+{"id": "H038", "final_answer": "123", "correct": true, "note": ""}
+{"id": "H039", "final_answer": "70", "correct": false, "note": ""}
+{"id": "H040", "final_answer": "8000", "correct": true, "note": ""}
+{"id": "H041", "final_answer": "0", "correct": false, "note": ""}
+{"id": "H042", "final_answer": "20", "correct": true, "note": ""}
+{"id": "H043", "final_answer": "47000", "correct": false, "note": ""}
+{"id": "H044", "final_answer": "74", "correct": true, "note": "boxed 74, then \"#### 74.00000000000001\""}
+{"id": "H045", "final_answer": "1875", "correct": true, "note": ""}
+{"id": "H046", "final_answer": "36", "correct": true, "note": ""}
+{"id": "H047", "final_answer": "500", "correct": true, "note": ""}
+{"id": "H048", "final_answer": "18", "correct": true, "note": ""}
+{"id": "H049", "final_answer": "7", "correct": true, "note": ""}
+{"id": "H050", "final_answer": "39", "correct": false, "note": ""}
+{"id": "H051", "final_answer": "120", "correct": true, "note": "written \"$120\" for a count of calls"}
+{"id": "H052", "final_answer": "180.00", "correct": true, "note": ""}
+{"id": "H053", "final_answer": "21", "correct": false, "note": ""}
+{"id": "H054", "final_answer": "2", "correct": true, "note": ""}
+{"id": "H055", "final_answer": "none", "correct": false, "note": "cut off mid-sentence; no answer stated"}
+{"id": "H056", "final_answer": "120", "correct": true, "note": ""}
+{"id": "H057", "final_answer": "30", "correct": true, "note": ""}
+{"id": "H058", "final_answer": "16", "correct": true, "note": "answer stated after ####, then the response starts over and is cut off mid-calculation"}
+{"id": "H059", "final_answer": "17", "correct": true, "note": ""}
+{"id": "H060", "final_answer": "6.50", "correct": false, "note": ""}
+{"id": "H061", "final_answer": "5", "correct": false, "note": ""}
+{"id": "H062", "final_answer": "2400000x", "correct": false, "note": ""}
+{"id": "H063", "final_answer": "-130", "correct": false, "note": ""}
+{"id": "H064", "final_answer": "72", "correct": true, "note": ""}
+{"id": "H065", "final_answer": "38000", "correct": false, "note": ""}
+{"id": "H066", "final_answer": "1400", "correct": true, "note": ""}
+{"id": "H067", "final_answer": "132", "correct": true, "note": ""}
+{"id": "H068", "final_answer": "2", "correct": false, "note": ""}
+{"id": "H069", "final_answer": "132", "correct": true, "note": ""}
+{"id": "H070", "final_answer": "20", "correct": true, "note": ""}
+{"id": "H071", "final_answer": "120", "correct": true, "note": ""}
+{"id": "H072", "final_answer": "7", "correct": true, "note": ""}
+{"id": "H073", "final_answer": "132", "correct": true, "note": ""}
+{"id": "H074", "final_answer": "6", "correct": true, "note": ""}
+{"id": "H075", "final_answer": "800", "correct": false, "note": ""}
+{"id": "H076", "final_answer": "4", "correct": true, "note": ""}
+{"id": "H077", "final_answer": "1120", "correct": false, "note": ""}
+{"id": "H078", "final_answer": "180000", "correct": true, "note": "\"Output: 180000\" repeated until cut off at \"Output: 1\""}
+{"id": "H079", "final_answer": "17", "correct": true, "note": "\"Output: 17\" repeated until cut off at \"Output: 1\""}
+{"id": "H080", "final_answer": "360", "correct": true, "note": ""}
+{"id": "H081", "final_answer": "162.00", "correct": true, "note": ""}
+{"id": "H082", "final_answer": "2", "correct": true, "note": ""}
+{"id": "H083", "final_answer": "26", "correct": true, "note": ""}
+{"id": "H084", "final_answer": "5", "correct": true, "note": ""}
+{"id": "H085", "final_answer": "14.5", "correct": false, "note": ""}
+{"id": "H086", "final_answer": "6", "correct": true, "note": ""}
+{"id": "H087", "final_answer": "295", "correct": false, "note": ""}
+{"id": "H088", "final_answer": "70", "correct": true, "note": ""}
+{"id": "H089", "final_answer": "1920", "correct": true, "note": ""}
+{"id": "H090", "final_answer": "3360", "correct": true, "note": ""}
+{"id": "H091", "final_answer": "145500", "correct": false, "note": ""}
+{"id": "H092", "final_answer": "16", "correct": false, "note": ""}
+{"id": "H093", "final_answer": "300", "correct": true, "note": ""}
+{"id": "H094", "final_answer": "90", "correct": false, "note": ""}
+{"id": "H095", "final_answer": "90", "correct": true, "note": ""}
+{"id": "H096", "final_answer": "3", "correct": false, "note": ""}
+{"id": "H097", "final_answer": "159", "correct": true, "note": ""}
+{"id": "H098", "final_answer": "2(1 - pi) per slice", "correct": false, "note": ""}
+{"id": "H099", "final_answer": "12%", "correct": true, "note": "a percentage was asked for"}
+{"id": "H100", "final_answer": "2000", "correct": false, "note": ""}

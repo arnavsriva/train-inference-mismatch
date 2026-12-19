@@ -2,11 +2,14 @@
 """One figure for the grid so far: validation accuracy and mismatch KL against the step.
 
     python scripts/quicklook.py [--date YYYY-MM-DD] [--out-dir results/figures]
+    python scripts/quicklook.py --val-column val_acc_flex_v1 --tag flex_v1   # the first extractor's values
 
 Reads results/summary.parquet (the only source for figures, CLAUDE.md) and writes
-<out-dir>/quicklook_<date>.png with two panels on a shared step axis:
+<out-dir>/quicklook_<date>.png (quicklook_<date>_<tag>.png with --tag) with two panels on a
+shared step axis:
 
-    validation accuracy (flex, the primary metric of D-023), every 25 steps
+    validation accuracy (flex, the primary metric of D-023; the fixed extractor of D-056
+    unless --val-column says otherwise), every 25 steps
     k3 estimate of KL(rollout || trainer) per token, every step, log scale
 
 One line per condition: the mean over that condition's finished runs, with a band from the
@@ -30,6 +33,12 @@ import pandas as pd  # noqa: E402
 from mismatch_rl.plotting import CONDITION_COLOURS, Panel, Series, small_multiples  # noqa: E402
 
 VAL, KL = "val_acc_flex", "mismatch/k3_kl"
+# The validation columns that can be drawn, and how the panel names each.
+VAL_COLUMNS = {
+    "val_acc_flex": "flex extractor (fixed, D-056)",
+    "val_acc_flex_v1": "first flex extractor (v1, as the runs logged it)",
+    "val_acc_strict": "strict extractor (the training reward's)",
+}
 CONDITION_NOTES = {"C0": "HF fp32", "C1": "vLLM bf16", "C2": "vLLM fp16", "C4": "C1 + importance sampling"}
 
 
@@ -42,7 +51,10 @@ def finished_runs(summary: pd.DataFrame, purpose: str = "grid") -> pd.DataFrame:
     for run_id, run in rows.groupby("run_id"):
         total = run["total_steps"].iloc[0]
         train = run[run["kind"] == "train"]
-        validated = run[run[VAL].notna()] if VAL in run.columns else run.iloc[:0]
+        # Validated at a step: any of the validation columns is there (the fixed flex is empty
+        # where the saved text of a step could not be used, D-055).
+        logged = [c for c in VAL_COLUMNS if c in run.columns]
+        validated = run[run[logged].notna().any(axis=1)] if logged else run.iloc[:0]
         if pd.notna(total) and not train.empty and train["step"].max() >= total and not validated.empty and validated["step"].max() >= total:
             keep.append(run_id)
     return rows[rows["run_id"].isin(keep)]
@@ -70,6 +82,8 @@ def main() -> int:
     parser.add_argument("--out-dir", type=Path, default=REPO_ROOT / "results" / "figures")
     parser.add_argument("--date", default=dt.date.today().isoformat(), help="the date in the file name (default: today)")
     parser.add_argument("--purpose", default="grid", help="which runs to draw (default: grid runs)")
+    parser.add_argument("--val-column", default=VAL, choices=list(VAL_COLUMNS), help="the validation accuracy to draw")
+    parser.add_argument("--tag", default=None, help="added to the file name: quicklook_<date>_<tag>.png")
     args = parser.parse_args()
     dt.date.fromisoformat(args.date)  # a malformed date stops here, before anything is written
 
@@ -83,10 +97,13 @@ def main() -> int:
         return 1
     counts = {c: rows[rows["condition"] == c]["run_id"].nunique() for c in conditions}
 
-    val = [s for c in conditions if (s := condition_series(rows, VAL, c, markers=True))]
+    if args.val_column not in rows.columns:
+        print(f"{args.summary} has no {args.val_column} column: rebuild it with scripts/build_summary.py")
+        return 1
+    val = [s for c in conditions if (s := condition_series(rows, args.val_column, c, markers=True))]
     kl = [s for c in conditions if (s := condition_series(rows[rows["kind"] == "train"], KL, c, markers=False))]
     panels = [
-        Panel("Validation accuracy", "greedy, 500 test problems, flex extractor", val, from_zero=True, legend=False),
+        Panel("Validation accuracy", f"greedy, 500 test problems, {VAL_COLUMNS[args.val_column]}", val, from_zero=True, legend=False),
         Panel("k3 estimate of KL(rollout ‖ trainer)", "nats per token, log scale", kl, log_scale=True, legend=False),
     ]
     n_runs = sum(counts.values())
@@ -94,7 +111,7 @@ def main() -> int:
         panels,
         f"Grid quicklook, {args.date}: {n_runs} finished run{'s' if n_runs != 1 else ''}",
         "line: mean over finished seeds · band: lowest to highest seed · not the pre-registered analysis",
-        args.out_dir / f"quicklook_{args.date}.png",
+        args.out_dir / f"quicklook_{args.date}{'_' + args.tag if args.tag else ''}.png",
         ncols=2,
         row_height=4.4,
         key=[(f"{c}  {CONDITION_NOTES.get(c, '')}  (n={counts[c]})", CONDITION_COLOURS[c]) for c in conditions],

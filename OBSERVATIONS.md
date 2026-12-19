@@ -1660,3 +1660,500 @@ ends belong here too.
   Q34 (the size of the flag). q05b__c0__s0 is likely to reach its 16-hour limit (O-047);
   its relaunch will be the first resume under the new code, and its check goes in an
   entry of its own with the step, the reason and both values.
+
+## O-049 — Modal preempted all three C0 runs in their first three hours; two started again from step 0, one resumed from step 25 with an identical validation
+
+- **Date:** 2026-12-17
+- **Phase:** P4
+- **Run id(s):** q05b__c0__s0, q05b__c0__s1, q05b__c0__s2 (all still training when this
+  was written, 22:50 UTC; nothing fetched, nothing settled)
+- **What was seen:** five times a console printed `Container terminated due to
+  preemption. Your Function will be restarted with the same input.`, and Modal started
+  the same function call again in a new container within 10 to 20 s (tests run again,
+  222 passed each time, then `scripts/launch.py`). Read from the consoles
+  (`modal app logs <app> --since 2026-12-17T18:30:00Z --timestamps`; copies go to
+  `results/raw/<run>/modal_console.log` when the runs are fetched):
+
+  | Run | Preempted (UTC) | Last step printed | Checkpoint then | Started again from |
+  |---|---|---|---|---|
+  | q05b__c0__s0 | 20:06:50 | 22 | none | step 0 |
+  | q05b__c0__s1 | 20:38:13 | 39 | step 25 | step 25 (`Resuming from .../global_step_25`, `Loaded model`, `Loaded optimizer`) |
+  | q05b__c0__s2 | 19:55:39 | 15 | none | step 0 |
+  | q05b__c0__s2 | 20:06:05 | none (step-0 validation done) | none | step 0 |
+  | q05b__c0__s2 | 21:04:36 | 18 | none | step 0 |
+
+  Work lost: about 1.5 h for seed 0, 0.55 h for seed 1 (steps 26 to 39 and a restart),
+  2.15 h for seed 2; about 4.2 A100-hours, $12.7 at $3.007/h, if Modal bills the
+  preempted time (its preemption page does not say).
+- **Where they stand at 22:50 UTC:**
+
+  | Run | Step | s/step now | Host now | Val acc (flex) so far |
+  |---|---|---|---|---|
+  | q05b__c0__s0 | 67 | 124 to 131 | A100-SXM4-80GB | 0.468 (0), 0.496 (25), 0.514 (50) |
+  | q05b__c0__s1 | 91 | 123 to 125 | A100-SXM4-80GB | 0.468 (0), 0.480 (25), 0.494 (50), 0.542 (75) |
+  | q05b__c0__s2 | 35 | 144 to 147 | A100-SXM4-80GB (first launch was on A100 80GB PCIe) | 0.468 (0), 0.470 (25) |
+
+  k3 KL at the validation steps: 1.3e-11 to 2.4e-11. At these speeds, and with no
+  further preemption, the runs end near 07:10, 06:10 and 09:40 UTC on 2026-12-18: 12.6,
+  11.3 and 14.7 hours after their launches, against approvals of 16, 18 and 18 hours.
+- **The resume of q05b__c0__s1, as D-052 asks:** step 25; reason: Modal preemption at
+  20:38:13 UTC. First validation at step 25 (20:09:18 UTC): val_acc_flex 0.480,
+  val_acc_strict 0.496. Resumed launch's validation of the same checkpoint (20:41:58
+  UTC): 0.480 and 0.496. Difference 0.000; not flagged. This container ran the code as
+  it was at launch, before D-052: the repeat overwrote `validation/25.jsonl` and wrote
+  no `resume_checks.jsonl`. `scripts/build_resume_checks.py` finds an overwritten file
+  only when its accuracy differs from the standing record, so as it is it will write no
+  row for this resume; the two values above are from the console.
+- **Step 0 repeats:** every launch of every seed scored 0.468 (flex) and 0.002 (strict)
+  at step 0: seven launches, three seeds. The two step-0 repeats in the C4 runs differed
+  by 0.012 (O-048).
+- **Speed:** q05b__c0__s0's first launch took 223 s/step over steps 1 to 22; its second,
+  on another SXM4 host, took 164 s/step over steps 1 to 23, then 131 (steps 26 to 51)
+  and 124 (steps 51 to 67) as responses shortened (217 tokens at step 25, 180 at step
+  50). O-046's projection of 15.8 to 16.2 hours came from the first launch's first
+  steps and did not allow for either effect.
+- **Possible explanation:** Modal runs GPU functions on preemptible capacity and its
+  docs say `nonpreemptible` is not supported for GPU functions. The nine C1, C2 and C4
+  runs lasted about 2 hours each and none was preempted; the C0 runs last 11 to 15
+  hours. A run that is preempted before step 25 has no checkpoint and loses everything.
+  The identical validations are consistent with C0's validation being reproducible
+  where the vLLM conditions' is not (Q34), but one checkpoint resume is one case.
+- **Not known:** whether the function's time limit starts again after a preemption.
+  Modal's timeout page says the limit is "per execution attempt" for retries and says
+  nothing about preemption. If it starts again, the limit no longer holds a run to its
+  approved hours: q05b__c0__s2's fourth container started at 21:04:44 UTC, so its own
+  18 hours would end at 15:05 UTC on 2026-12-18, two hours after the approval's.
+- **Follow-up:** the actual hours settled for each run count from the first launch, lost
+  time included. If any run is still going when its approved hours end (10:35, 12:55
+  and 12:56 UTC on 2026-12-18), that is a question for the user before more is spent. A
+  restart inside the same function call runs the old code; only a new launch runs
+  D-052's. The missing resume-check row for q05b__c0__s1 is to be settled when the run
+  is fetched.
+
+## O-050 — q05b__c0__s1 finished 300 steps on Modal after two preemptions; both resumes repeated their validation exactly
+
+- **Date:** 2026-12-18
+- **Phase:** P4
+- **Run id(s):** q05b__c0__s1 (fallback batch F6, approval d3cb9a50ddf8)
+- **What was seen:** the run's own check passed (`OK: 300 steps, every required metric
+  logged at every step, 13 validations saved per problem`, then `[modal] launch.py
+  exited with code 0` at 06:13:43 UTC on 2026-12-18). Three launches in
+  `run_meta.json`, all on NVIDIA A100-SXM4-80GB. Fetched to `results/raw/q05b__c0__s1/`
+  with its console (`modal_console.log`, from the launch on). The console's last lines
+  before the check are the wandb teardown traceback that ends in `DataLoader worker ...
+  is killed by signal: Killed`; eight of the nine finished C1, C2 and C4 consoles have
+  the same traceback.
+- **The two resumes, as D-052 asks:**
+
+  | Resumed from step | Reason | Last step before | First validation (flex / strict) | Resumed launch's | Difference | Flag |
+  |---|---|---|---|---|---|---|
+  | 25 | Modal preemption, 20:38:13 UTC 2026-12-17 | 39 | 0.480 / 0.496 | 0.480 / 0.496 | 0.000 | no |
+  | 100 | Modal preemption, 23:22:18 UTC 2026-12-17 | 106 | 0.556 / 0.556 | 0.556 / 0.556 | 0.000 | no |
+
+  Both launches ran the code from before D-052, so both rows of
+  `results/resume_checks.parquet` come from the console (D-053); the table now has seven
+  rows. Each resume's console shows `Loaded model`, `Loaded optimizer`, `Loaded rng` and
+  `Loaded lr_scheduler` from the checkpoint. `validation/25.jsonl` and
+  `validation/100.jsonl` are the resumed launches' files (Q33).
+- **Key numbers** (`results/summary.parquet`, 301 rows for this run, one per step, no
+  step twice; the other 3,527 rows are unchanged):
+  - val_acc_flex at steps 0 to 300 by 25: 0.468, 0.480, 0.494, 0.542, 0.556, 0.556,
+    0.536, 0.544, 0.536, 0.560, 0.564, 0.572, 0.556. Highest 0.572 at step 275; 0.556 at
+    step 300.
+  - k3 KL: 1.3e-11 to 3.7e-11 over the 300 steps (mean 1.9e-11). Mean |log ratio|
+    1.5e-6 to 3.2e-6; p99 of |log ratio| at most 4.0e-5; max importance ratio at most
+    1.001; no token with |log ratio| above 0.1 at any step.
+  - Train reward: 0.140 over the first 10 steps, 0.720 over the last 25. Entropy 0.66 to
+    0.082 (same windows). Grad norm 0.26 to 2.0. Mean response length 310 tokens over
+    the first 10 steps, 187 over the last 25.
+- **Recorded, not concluded:** step 300 of the nine vLLM runs is 0.564 to 0.578 (C1),
+  0.558 to 0.570 (C2) and 0.562 to 0.584 (C4); this run's is 0.556. One C0 seed.
+- **Time and cost:** 18:55:48 UTC to 06:13:43 UTC, 11.30 hours against 18 approved;
+  settled at $33.98 (reserved $54.12). `status.py` counts 11.19 A100-hours for the run.
+  Steps took 115 to 130 s outside the two restarts. The second preemption lost steps 101
+  to 106 and about 20 minutes.
+- **Possible explanation:** none needed for the run. On the identical repeats: every
+  repeat under C0 has been exact so far (the two checkpoint resumes here, and step 0 in
+  all seven launches of the three seeds, O-049), where the five repeats under vLLM
+  differed by 0.008 to 0.012 (O-048). That bears on Q34.
+- **Other two C0 runs at 06:17 UTC:** q05b__c0__s0 at step 248 (about 150 to 160 s/step
+  now), q05b__c0__s2 at step 223 (141 s/step); no preemption since O-049. At these
+  speeds they end near 08:30 and 09:20 UTC, before their approved hours end (10:35 and
+  12:56 UTC).
+- **Follow-up:** the batch entry and the twelve-run quicklook figure when the other two
+  finish.
+
+## O-051 — q05b__c0__s0 finished 300 steps on Modal after two preemptions; its flex accuracy runs below its strict accuracy from step 100 on
+
+- **Date:** 2026-12-18
+- **Phase:** P4
+- **Run id(s):** q05b__c0__s0 (fallback batch F6, approval 52117d0db0e3)
+- **What was seen:** the run's own check passed (`OK: 300 steps, every required metric
+  logged at every step, 13 validations saved per problem`, then `[modal] launch.py
+  exited with code 0` at 09:12:17 UTC). Three launches in `run_meta.json`, all on
+  NVIDIA A100-SXM4-80GB. Fetched to `results/raw/q05b__c0__s0/` with its console
+  (`modal_console.log`, from the launch on). The tracebacks at the end of the console
+  are the wandb teardown one of O-050.
+- **The restart and the resume, as D-052 asks:**
+
+  | From step | Reason | Last step before | First validation (flex / strict) | Later launch's | Difference | Flag |
+  |---|---|---|---|---|---|---|
+  | 0 (no checkpoint yet) | Modal preemption, 20:06:50 UTC 2026-12-17 | 22 | 0.468 / 0.002 | 0.468 / 0.002 | 0.000 | no |
+  | 275 | Modal preemption, 08:01:15 UTC 2026-12-18 | 289 | 0.576 / 0.578 | 0.576 / 0.578 | 0.000 | no |
+
+  Both launches ran the code from before D-052. The step-0 row of
+  `results/resume_checks.parquet` comes from the second step-0 record in
+  `metrics.jsonl`, the step-275 row from the console (D-053); the table now has nine
+  rows. The step-275 resume's console shows `Loaded model`, `Loaded optimizer`, `Loaded
+  rng` and `Loaded lr_scheduler`. `validation/0.jsonl` and `validation/275.jsonl` are the
+  later launches' files (Q33).
+- **Key numbers** (`results/summary.parquet`, 301 rows for this run, no step twice; the
+  other 3,828 rows are unchanged):
+
+  | Step | 0 | 25 | 50 | 75 | 100 | 125 | 150 | 175 | 200 | 225 | 250 | 275 | 300 |
+  |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+  | val_acc_flex | 0.468 | 0.496 | 0.514 | 0.538 | 0.556 | 0.548 | 0.516 | 0.502 | 0.522 | 0.512 | 0.584 | 0.576 | 0.538 |
+  | val_acc_strict | 0.002 | 0.488 | 0.514 | 0.534 | 0.560 | 0.572 | 0.556 | 0.550 | 0.564 | 0.542 | 0.586 | 0.578 | 0.550 |
+
+  - k3 KL: 1.2e-11 to 2.8e-11 over the 300 steps (mean 1.7e-11). Mean |log ratio|
+    1.6e-6 to 3.2e-6; p99 at most 3.6e-5; max importance ratio at most 1.001; no token
+    with |log ratio| above 0.1 at any step.
+  - Train reward: 0.148 over the first 10 steps, 0.721 over the last 25. Entropy 0.65 to
+    0.110 (same windows). Grad norm 0.31 to 1.24. Mean response length 301 tokens over
+    the first 10 steps, 251 over the last 25 (q05b__c0__s1: 310 and 187).
+- **Surprising:** flex accuracy is below strict accuracy at every validation from step
+  100 to step 300, by up to 0.048 (step 175: 0.502 against 0.550; step 200: 0.522 against
+  0.564), and it falls from 0.556 at step 100 to 0.502 at step 175 while strict stays at
+  0.55 to 0.57. In q05b__c0__s1 the two differ by at most 0.016 (step 25) and by 0.004
+  or less from step 50 on. The last value, 0.538 flex at step 300, is 0.046 below the
+  run's step-250 value.
+- **Explanation, checked in the per-problem files**
+  (`results/raw/q05b__c0__s0/validation/<step>.jsonl`): in this run the model took to
+  writing one more sentence after its `#### <answer>` line, and that sentence often ends
+  on another number from the problem ("#### 1400 / So, the zookeeper needs to order 1400
+  bananas to last for 2 months."; "#### 3 / So, Jon needs 3 tune-ups in that 30-day
+  month."). Strict reads the `####` line and is right; flex reads the last number in the
+  response and is wrong. Problems that strict marks right and flex marks wrong: 3 of 500
+  at step 100, 24 at step 175, 1 at step 250, 6 at step 300; none goes the other way at
+  steps 175, 250 and 300. So the fall of flex from step 100 to step 225, and part of the low
+  step-300 value, is the extractor and not the answers.
+- **The same count in every grid run so far** (12 validations of 500 problems, steps 25
+  to 300; strict right and flex wrong / flex right and strict wrong):
+
+  | Run | strict only | flex only | Largest strict minus flex |
+  |---|---|---|---|
+  | q05b__c0__s0 | 107 | 11 | +0.048 (step 175) |
+  | q05b__c0__s1 | 12 | 6 | +0.016 (step 25) |
+  | q05b__c1__s0 | 7 | 22 | +0.000 |
+  | q05b__c1__s1 | 13 | 30 | +0.010 (step 50) |
+  | q05b__c1__s2 | 10 | 32 | +0.002 |
+  | q05b__c2__s0 | 4 | 9 | +0.002 |
+  | q05b__c2__s1 | 45 | 9 | +0.038 (step 100) |
+  | q05b__c2__s2 | 6 | 8 | +0.002 |
+  | q05b__c4__s0 | 9 | 20 | +0.002 |
+  | q05b__c4__s1 | 11 | 35 | +0.004 |
+  | q05b__c4__s2 | 10 | 12 | +0.004 |
+
+  Two runs of eleven have it to a visible degree (this one and q05b__c2__s1); it follows
+  the run, not obviously the condition. At step 300 the two accuracies differ by 0.012
+  here, 0.004 in q05b__c2__s1 and 0.000 in the other nine.
+- **Recorded, not concluded:** step 300 flex of the nine vLLM runs is 0.558 to 0.584;
+  the two C0 runs so far are 0.538 and 0.556.
+- **Time and cost:** 18:35:23 UTC to 09:12:17 UTC, 14.62 hours against 16 approved;
+  settled at $43.96 (reserved $48.11). `status.py` counts 14.48 A100-hours. The second
+  preemption lost steps 276 to 289, about 0.65 hours with the restart; the third
+  container took about 158 s/step.
+- **Follow-up:** Q35: D-023 makes val_acc_flex the primary metric and names this as its
+  reason to revisit. Until the user answers, both accuracies are reported side by side
+  and nothing is changed. q05b__c0__s2 was at step 295 at 09:12 UTC.
+
+## O-052 — Grid, third batch: the three C0 runs finished 300 steps; all twelve grid runs are done; numbers recorded, no conclusions drawn
+
+- **Date:** 2026-12-18
+- **Phase:** P4
+- **Run id(s):** q05b__c0__s0, q05b__c0__s1, q05b__c0__s2 (fallback batch F6); figure and
+  tables cover all twelve grid runs
+- **Figure:** `results/figures/quicklook_2026-12-18.png` (twelve runs: validation
+  accuracy by the flex extractor and k3 KL against step, mean and lowest-to-highest band
+  per condition; drawn from `results/summary.parquet`, 4,430 rows). It plots
+  val_acc_flex, which Q35 puts in question; strict is in the tables below.
+- **q05b__c0__s2, the run not yet logged:** its own check passed (`OK: 300 steps, every
+  required metric logged at every step, 13 validations saved per problem`, exit code 0
+  at 09:25:47 UTC). Four launches: the first on NVIDIA A100 80GB PCIe, the other three
+  on A100-SXM4-80GB. The three preemptions of O-049 were all before its first
+  checkpoint, so each later launch started again from step 0; all four step-0
+  validations are 0.468 flex and 0.002 strict (three rows in
+  `results/resume_checks.parquet`, none flagged, from the step-0 records in
+  `metrics.jsonl`). No preemption after 21:04 UTC on 2026-12-17. k3 KL 1.2e-11 to
+  2.4e-11; mean |log ratio| 1.4e-6 to 3.1e-6; max importance ratio at most 1.001. Train
+  reward 0.144 over the first 10 steps, 0.729 over the last 25; entropy 0.61 to 0.085;
+  grad norm 0.25 to 1.03; mean response length 298 to 229 tokens. Strict right and flex
+  wrong on 7 of 6,000 validation answers, 5 the other way (O-051's count). 14.50 hours
+  against 18 approved, settled at $43.60. `results/raw/q05b__c0__s2/modal_console.log`.
+- **Validation accuracy, flex / strict, C0 runs:**
+
+  | Step | 0 | 25 | 50 | 75 | 100 | 125 | 150 | 175 | 200 | 225 | 250 | 275 | 300 |
+  |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+  | s0 flex | 0.468 | 0.496 | 0.514 | 0.538 | 0.556 | 0.548 | 0.516 | 0.502 | 0.522 | 0.512 | 0.584 | 0.576 | 0.538 |
+  | s0 strict | 0.002 | 0.488 | 0.514 | 0.534 | 0.560 | 0.572 | 0.556 | 0.550 | 0.564 | 0.542 | 0.586 | 0.578 | 0.550 |
+  | s1 flex | 0.468 | 0.480 | 0.494 | 0.542 | 0.556 | 0.556 | 0.536 | 0.544 | 0.536 | 0.560 | 0.564 | 0.572 | 0.556 |
+  | s1 strict | 0.002 | 0.496 | 0.494 | 0.538 | 0.556 | 0.556 | 0.534 | 0.546 | 0.534 | 0.560 | 0.564 | 0.574 | 0.556 |
+  | s2 flex | 0.468 | 0.470 | 0.538 | 0.536 | 0.532 | 0.558 | 0.566 | 0.546 | 0.558 | 0.578 | 0.574 | 0.566 | 0.560 |
+  | s2 strict | 0.002 | 0.464 | 0.538 | 0.538 | 0.532 | 0.556 | 0.566 | 0.546 | 0.560 | 0.580 | 0.576 | 0.568 | 0.562 |
+
+- **Condition means over three seeds (recorded, not concluded):**
+
+  | Step | 0 | 25 | 50 | 75 | 100 | 125 | 150 | 175 | 200 | 225 | 250 | 275 | 300 |
+  |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+  | C0 flex | 0.468 | 0.482 | 0.515 | 0.539 | 0.548 | 0.554 | 0.539 | 0.531 | 0.539 | 0.550 | 0.574 | 0.571 | 0.551 |
+  | C1 flex | 0.471 | 0.470 | 0.480 | 0.497 | 0.507 | 0.527 | 0.539 | 0.547 | 0.531 | 0.546 | 0.546 | 0.545 | 0.570 |
+  | C2 flex | 0.473 | 0.475 | 0.497 | 0.513 | 0.513 | 0.533 | 0.550 | 0.553 | 0.551 | 0.553 | 0.551 | 0.552 | 0.564 |
+  | C4 flex | 0.469 | 0.461 | 0.486 | 0.495 | 0.516 | 0.543 | 0.547 | 0.537 | 0.549 | 0.557 | 0.567 | 0.566 | 0.573 |
+  | C0 strict | 0.002 | 0.483 | 0.515 | 0.537 | 0.549 | 0.561 | 0.552 | 0.547 | 0.553 | 0.561 | 0.575 | 0.573 | 0.556 |
+  | C1 strict | 0.004 | 0.436 | 0.482 | 0.499 | 0.507 | 0.525 | 0.537 | 0.546 | 0.531 | 0.545 | 0.545 | 0.546 | 0.570 |
+  | C2 strict | 0.002 | 0.471 | 0.496 | 0.515 | 0.525 | 0.534 | 0.550 | 0.554 | 0.553 | 0.553 | 0.553 | 0.555 | 0.565 |
+  | C4 strict | 0.003 | 0.433 | 0.484 | 0.493 | 0.517 | 0.545 | 0.549 | 0.538 | 0.551 | 0.559 | 0.568 | 0.565 | 0.573 |
+
+  Step 300, lowest to highest seed: C0 0.538 to 0.560 flex (0.550 to 0.562 strict), C1
+  0.564 to 0.578, C2 0.558 to 0.570 (0.558 to 0.574), C4 0.562 to 0.584. Highest value
+  of each run: C0 0.584, 0.572, 0.578 flex; C1 0.578, 0.564, 0.568; C2 0.570, 0.570,
+  0.560; C4 0.572, 0.566, 0.596. Every C0 run's highest value is at step 225 to 275 and
+  its step-300 value is 0.012 to 0.046 below it (flex; 0.018 to 0.036 strict); every C1
+  run's highest value is at step 300.
+- **Mismatch over steps 1 to 300, all seeds:**
+
+  | Condition | k3 KL, min / mean / max | Mean abs log ratio, mean | Max importance ratio, max | Tokens with abs log ratio above 0.1, mean |
+  |---|---|---|---|---|
+  | C0 | 1.2e-11 / 1.7e-11 / 3.7e-11 | 1.8e-6 | 1.0008 | 0 |
+  | C2 | 7.2e-6 / 1.2e-5 / 2.0e-5 | 0.0012 | 1.71 | 0.0001 |
+  | C1 | 4.8e-4 / 7.1e-4 / 1.7e-3 | 0.0094 | 25.1 | 0.027 |
+  | C4 | 5.1e-4 / 7.1e-4 / 1.1e-3 | 0.0096 | 12.3 | 0.028 |
+
+- **Train reward (recorded, not concluded):** mean over steps 1 to 10, per seed: C0
+  0.148, 0.140, 0.144; C2 0.081, 0.083, 0.085; C1 0.034, 0.040, 0.039; C4 0.046, 0.040,
+  0.049. Over steps 1 to 25: C0 0.309 to 0.344; C2 0.238 to 0.267; C1 0.127 to 0.140; C4
+  0.116 to 0.150. Over steps 276 to 300: 0.710 to 0.729 in all twelve runs. The early
+  order is the order of the mismatch table, but the conditions also differ in sampler
+  (C0), trainer precision (C2) and micro-batch size (C0), so this entry draws nothing
+  from it.
+- **Resume checks, whole grid:** twelve rows in `results/resume_checks.parquet`. The
+  seven from C0 runs differ by 0.000; the five from vLLM runs by 0.008 to 0.012 (two
+  flagged, both at step 0, O-048).
+- **Hosts, time and cost, batch F6:** 14.62, 11.30 and 14.50 hours (40.42 in all)
+  against 16, 18 and 18 approved; settled at $43.96, $33.98 and $43.60, $121.54 against
+  $156.35 reserved. Seven preemptions in all (two, two and three), about 5.2 hours of
+  lost work with restarts. `status.py`: 12 done of 12, 59.78 A100-hours for the grid.
+  Fallback line after settling: $200.77 of $250 committed, $49.23 left; main line $2.35
+  of $30.
+- **Surprising:** the preemptions (O-049); the flex extractor's misses in q05b__c0__s0
+  and q05b__c2__s1 (O-051, Q35); C0's validation repeating exactly where the vLLM
+  conditions' does not; every C0 run ending below its own best by more than any C1 run.
+- **Possible explanation:** none offered for the comparisons; they wait for the
+  pre-registered analysis and for Q35.
+- **Follow-up:** Q33, Q34 and Q35 are open. P4's acceptance is recorded in D-054.
+
+## O-053 — The three run-steps whose original validation text is gone: the later launch's text scores within 0.01 of the standing strict accuracy at all three
+
+- **Date:** 2026-12-18
+- **Phase:** P4
+- **Run id(s):** q05b__c2__s0 (step 250), q05b__c4__s1 (step 0), q05b__c4__s2 (step 0)
+- **What was seen:** first, the check of rule 0 of the extractor fix: all 156 validation
+  files of the grid exist (12 runs x 13 steps), 500 responses each in full text (78,000;
+  6 to 4,830 characters, none empty, one reference answer each, the same 500 problems in
+  every file). At three run-steps the file is a later launch's and scores differently
+  from the standing validation (Q36). The later launch's saved text, re-graded with the
+  strict scorer of `src/mismatch_rl/reward.py` as D-055 asks:
+
+  | Run | Step | Strict on the saved text | Standing strict (first launch) | Difference | Used for the fixed flex |
+  |---|---|---|---|---|---|
+  | q05b__c2__s0 | 250 | 0.564 (282 of 500) | 0.572 | 0.008 | yes |
+  | q05b__c4__s1 | 0 | 0.002 (1 of 500) | 0.004 | 0.002 | yes |
+  | q05b__c4__s2 | 0 | 0.004 (2 of 500) | 0.002 | 0.002 | yes |
+
+  The re-grade reproduces the file's own `acc_strict` and `acc_flex` on 500 of 500 rows
+  at each, so the scorer run today is the one that ran in the containers.
+- **Also seen, not part of the rule:** the old flex extractor on the same text gives
+  0.562, 0.484 and 0.474, against standing values of 0.570, 0.472 and 0.462: differences
+  of 0.008, 0.012 and 0.012 (the resume checks of O-048). At step 0 strict is 0.002 to
+  0.004 in every run because the pretrained model does not write `####`, so a strict
+  comparison at step 0 can hardly fail; the two step-0 texts differ from the first
+  launch's by six problems under flex.
+- **Five more run-steps have a later launch's text** with exactly the standing strict and
+  flex accuracies: q05b__c0__s0 steps 0 and 275, q05b__c0__s1 steps 25 and 100,
+  q05b__c0__s2 step 0 (O-049 to O-052). They pass the same comparison at 0.000 and are
+  marked `val_text_source = resumed` as well (D-055).
+- **Possible explanation:** as O-048: validation under vLLM is not repeatable to better
+  than about six problems of 500 between launches; under HF sampling it has repeated
+  exactly every time.
+- **Follow-up:** the fit is also run without the three run-steps (D-055). A resumed
+  launch now writes to `val_resumed/step_<n>.jsonl`, so no further validation text can be
+  lost this way.
+
+## O-054 — Fixed flex against the first extractor, all twelve grid runs at every validation step: 267 of 78,000 responses change score, 107 of them in q05b__c0__s0
+
+- **Date:** 2026-12-18
+- **Phase:** P4
+- **Run id(s):** q05b__c0__s0, s1, s2; q05b__c1__s0, s1, s2; q05b__c2__s0, s1, s2;
+  q05b__c4__s0, s1, s2 (and, re-graded by the same script, the 16 earlier runs with
+  saved validation text)
+- **What was seen:** the re-grade of D-056, from `results/validation_problems.parquet`
+  and `results/summary.parquet`. Numbers are recorded here, not compared between
+  conditions as conclusions. Strict is unchanged in every row.
+
+  **Responses of 500 whose flex score changed, on the same saved text** (+ wrong under
+  v1 and right under the fixed extractor, − the reverse; 0 none):
+
+  | Run | 0 | 25 | 50 | 75 | 100 | 125 | 150 | 175 | 200 | 225 | 250 | 275 | 300 | All steps |
+  |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+  | q05b__c0__s0 | 0 | +3 | 0 | 0 | +3 | +13 | +20 | +24 | +21 | +15 | +1 | +1 | +6 −1 | +107 −1 |
+  | q05b__c0__s1 | 0 | +10 | 0 | +0 −1 | +0 −1 | 0 | +0 −2 | +1 | 0 | 0 | 0 | +1 | 0 | +12 −4 |
+  | q05b__c0__s2 | 0 | 0 | 0 | +1 | 0 | 0 | 0 | +1 | +1 | +1 | +1 −1 | +1 | +1 | +7 −1 |
+  | q05b__c1__s0 | 0 | +3 −1 | +3 −1 | 0 | 0 | +2 | 0 | +1 | 0 | 0 | 0 | 0 | 0 | +9 −2 |
+  | q05b__c1__s1 | 0 | +1 | +9 −2 | +4 | +1 | 0 | +1 | 0 | 0 | 0 | 0 | 0 | 0 | +16 −2 |
+  | q05b__c1__s2 | 0 | +5 | +3 −1 | 0 | 0 | +1 | 0 | +1 | 0 | 0 | 0 | +1 | +1 | +12 −1 |
+  | q05b__c2__s0 | 0 | 0 | 0 | +0 −1 | +1 | 0 | +1 | +1 | 0 | 0 | +1 | +1 | 0 | +5 −1 |
+  | q05b__c2__s1 | 0 | +8 | +2 −1 | +3 | +20 −1 | +1 | 0 | 0 | +1 | +1 | 0 | 0 | +2 | +38 −2 |
+  | q05b__c2__s2 | 0 | +1 | 0 | 0 | 0 | +1 | 0 | +1 | +1 | +1 | +1 | 0 | 0 | +6 −0 |
+  | q05b__c4__s0 | 0 | +4 −3 | +2 | +1 | 0 | +1 −1 | 0 | 0 | +1 | +1 | 0 | 0 | 0 | +10 −4 |
+  | q05b__c4__s1 | 0 | +7 | +1 | +0 −1 | +1 | +1 | +2 | +1 | 0 | +1 | 0 | 0 | +1 | +15 −1 |
+  | q05b__c4__s2 | 0 | +4 −1 | +0 −1 | 0 | +1 | +1 | +1 | +1 | 0 | 0 | +1 | 0 | 0 | +9 −2 |
+
+  Totals: 246 up and 21 down of 78,000. By condition (three runs, 19,500 responses
+  each): C0 +126 −6, C1 +37 −5, C2 +49 −3, C4 +34 −7. No response changes at step 0 in
+  any run.
+
+  **`val_acc_flex` minus `val_acc_flex_v1` in the summary** (0 where equal):
+
+  | Run | 0 | 25 | 50 | 75 | 100 | 125 | 150 | 175 | 200 | 225 | 250 | 275 | 300 |
+  |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+  | q05b__c0__s0 | 0 | +0.006 | 0 | 0 | +0.006 | +0.026 | +0.040 | +0.048 | +0.042 | +0.030 | +0.002 | +0.002 | +0.010 |
+  | q05b__c0__s1 | 0 | +0.020 | 0 | -0.002 | -0.002 | 0 | -0.004 | +0.002 | 0 | 0 | 0 | +0.002 | 0 |
+  | q05b__c0__s2 | 0 | 0 | 0 | +0.002 | 0 | 0 | 0 | +0.002 | +0.002 | +0.002 | 0 | +0.002 | +0.002 |
+  | q05b__c1__s0 | 0 | +0.004 | +0.004 | 0 | 0 | +0.004 | 0 | +0.002 | 0 | 0 | 0 | 0 | 0 |
+  | q05b__c1__s1 | 0 | +0.002 | +0.014 | +0.008 | +0.002 | 0 | +0.002 | 0 | 0 | 0 | 0 | 0 | 0 |
+  | q05b__c1__s2 | 0 | +0.010 | +0.004 | 0 | 0 | +0.002 | 0 | +0.002 | 0 | 0 | 0 | +0.002 | +0.002 |
+  | q05b__c2__s0 | 0 | 0 | 0 | -0.002 | +0.002 | 0 | +0.002 | +0.002 | 0 | 0 | -0.006 | +0.002 | 0 |
+  | q05b__c2__s1 | 0 | +0.016 | +0.002 | +0.006 | +0.038 | +0.002 | 0 | 0 | +0.002 | +0.002 | 0 | 0 | +0.004 |
+  | q05b__c2__s2 | 0 | +0.002 | 0 | 0 | 0 | +0.002 | 0 | +0.002 | +0.002 | +0.002 | +0.002 | 0 | 0 |
+  | q05b__c4__s0 | 0 | +0.002 | +0.004 | +0.002 | 0 | 0 | 0 | 0 | +0.002 | +0.002 | 0 | 0 | 0 |
+  | q05b__c4__s1 | +0.012 | +0.014 | +0.002 | -0.002 | +0.002 | +0.002 | +0.004 | +0.002 | 0 | +0.002 | 0 | 0 | +0.002 |
+  | q05b__c4__s2 | +0.012 | +0.006 | -0.002 | 0 | +0.002 | +0.002 | +0.002 | +0.002 | 0 | 0 | +0.002 | 0 | 0 |
+
+  80 of the 156 run-steps change, between −0.006 and +0.048. The largest are
+  q05b__c0__s0 at steps 125 to 225 (+0.026, +0.040, +0.048, +0.042, +0.030) and
+  q05b__c2__s1 at step 100 (+0.038); then q05b__c0__s1 at step 25 (+0.020),
+  q05b__c2__s1 at step 25 (+0.016), q05b__c1__s1 at step 50 and q05b__c4__s1 at step 25
+  (+0.014). On the same text, averaged over a run's 13 steps, the net change is 1.63
+  points of accuracy in q05b__c0__s0, 0.55 in q05b__c2__s1 and 0.06 to 0.22 in each of
+  the other ten.
+  At step 300 the changes are +0.010 (q05b__c0__s0), +0.004 (q05b__c2__s1), +0.002
+  (q05b__c0__s2, q05b__c1__s2, q05b__c4__s1) and 0 in the other seven.
+
+  This table differs from the first at three run-steps, where the fixed value comes
+  from a later launch's text and the v1 value is the first launch's logged one (D-055):
+  q05b__c2__s0 step 250 (−0.006 here; on the saved text, +1 response, 0.562 to 0.564),
+  q05b__c4__s1 step 0 and q05b__c4__s2 step 0 (+0.012 each here; on the saved text, no
+  response changes). Those three differences are between launches, not between
+  extractors.
+
+  **`val_acc_flex` (fixed) per run and step:**
+
+  | Run | 0 | 25 | 50 | 75 | 100 | 125 | 150 | 175 | 200 | 225 | 250 | 275 | 300 |
+  |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+  | q05b__c0__s0 | 0.468 | 0.502 | 0.514 | 0.538 | 0.562 | 0.574 | 0.556 | 0.550 | 0.564 | 0.542 | 0.586 | 0.578 | 0.548 |
+  | q05b__c0__s1 | 0.468 | 0.500 | 0.494 | 0.540 | 0.554 | 0.556 | 0.532 | 0.546 | 0.536 | 0.560 | 0.564 | 0.574 | 0.556 |
+  | q05b__c0__s2 | 0.468 | 0.470 | 0.538 | 0.538 | 0.532 | 0.558 | 0.566 | 0.548 | 0.560 | 0.580 | 0.574 | 0.568 | 0.562 |
+  | q05b__c1__s0 | 0.460 | 0.478 | 0.488 | 0.514 | 0.518 | 0.550 | 0.532 | 0.552 | 0.522 | 0.550 | 0.540 | 0.538 | 0.578 |
+  | q05b__c1__s1 | 0.470 | 0.472 | 0.504 | 0.488 | 0.514 | 0.538 | 0.566 | 0.556 | 0.556 | 0.554 | 0.564 | 0.562 | 0.564 |
+  | q05b__c1__s2 | 0.482 | 0.476 | 0.470 | 0.498 | 0.490 | 0.500 | 0.520 | 0.536 | 0.516 | 0.534 | 0.534 | 0.538 | 0.570 |
+  | q05b__c2__s0 | 0.474 | 0.482 | 0.478 | 0.500 | 0.538 | 0.524 | 0.536 | 0.554 | 0.550 | 0.568 | 0.564 | 0.558 | 0.564 |
+  | q05b__c2__s1 | 0.474 | 0.476 | 0.506 | 0.514 | 0.508 | 0.522 | 0.556 | 0.556 | 0.550 | 0.542 | 0.538 | 0.550 | 0.574 |
+  | q05b__c2__s2 | 0.470 | 0.484 | 0.508 | 0.530 | 0.534 | 0.556 | 0.560 | 0.552 | 0.558 | 0.554 | 0.546 | 0.550 | 0.558 |
+  | q05b__c4__s0 | 0.474 | 0.468 | 0.492 | 0.512 | 0.522 | 0.534 | 0.546 | 0.558 | 0.534 | 0.562 | 0.540 | 0.568 | 0.572 |
+  | q05b__c4__s1 | 0.484 | 0.462 | 0.504 | 0.486 | 0.524 | 0.564 | 0.542 | 0.502 | 0.552 | 0.562 | 0.566 | 0.552 | 0.564 |
+  | q05b__c4__s2 | 0.474 | 0.476 | 0.466 | 0.488 | 0.506 | 0.536 | 0.560 | 0.556 | 0.564 | 0.552 | 0.598 | 0.578 | 0.584 |
+
+  **Mean of the three seeds, by condition** (recorded, not a comparison). First
+  extractor:
+
+  | Condition | 0 | 25 | 50 | 75 | 100 | 125 | 150 | 175 | 200 | 225 | 250 | 275 | 300 |
+  |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+  | C0 | 0.468 | 0.482 | 0.515 | 0.539 | 0.548 | 0.554 | 0.539 | 0.531 | 0.539 | 0.550 | 0.574 | 0.571 | 0.551 |
+  | C1 | 0.471 | 0.470 | 0.480 | 0.497 | 0.507 | 0.527 | 0.539 | 0.547 | 0.531 | 0.546 | 0.546 | 0.545 | 0.570 |
+  | C2 | 0.473 | 0.475 | 0.497 | 0.513 | 0.513 | 0.533 | 0.550 | 0.553 | 0.551 | 0.553 | 0.551 | 0.552 | 0.564 |
+  | C4 | 0.469 | 0.461 | 0.486 | 0.495 | 0.516 | 0.543 | 0.547 | 0.537 | 0.549 | 0.557 | 0.567 | 0.566 | 0.573 |
+
+  Fixed:
+
+  | Condition | 0 | 25 | 50 | 75 | 100 | 125 | 150 | 175 | 200 | 225 | 250 | 275 | 300 |
+  |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+  | C0 | 0.468 | 0.491 | 0.515 | 0.539 | 0.549 | 0.563 | 0.551 | 0.548 | 0.553 | 0.561 | 0.575 | 0.573 | 0.555 |
+  | C1 | 0.471 | 0.475 | 0.487 | 0.500 | 0.507 | 0.529 | 0.539 | 0.548 | 0.531 | 0.546 | 0.546 | 0.546 | 0.571 |
+  | C2 | 0.473 | 0.481 | 0.497 | 0.515 | 0.527 | 0.534 | 0.551 | 0.554 | 0.553 | 0.555 | 0.549 | 0.553 | 0.565 |
+  | C4 | 0.477 | 0.469 | 0.487 | 0.495 | 0.517 | 0.545 | 0.549 | 0.539 | 0.550 | 0.559 | 0.568 | 0.566 | 0.573 |
+
+  Fixed minus first:
+
+  | Condition | 0 | 25 | 50 | 75 | 100 | 125 | 150 | 175 | 200 | 225 | 250 | 275 | 300 |
+  |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+  | C0 | 0 | +0.0087 | 0 | 0 | +0.0013 | +0.0087 | +0.0120 | +0.0173 | +0.0147 | +0.0107 | +0.0007 | +0.0020 | +0.0040 |
+  | C1 | 0 | +0.0053 | +0.0073 | +0.0027 | +0.0007 | +0.0020 | +0.0007 | +0.0013 | 0 | 0 | 0 | +0.0007 | +0.0007 |
+  | C2 | 0 | +0.0060 | +0.0007 | +0.0013 | +0.0133 | +0.0013 | +0.0007 | +0.0013 | +0.0013 | +0.0013 | -0.0013 | +0.0007 | +0.0013 |
+  | C4 | +0.0080 | +0.0073 | +0.0013 | 0 | +0.0013 | +0.0013 | +0.0020 | +0.0013 | +0.0007 | +0.0013 | +0.0007 | 0 | +0.0007 |
+
+  At step 300 the three-seed means are, first extractor / fixed / strict: C0 0.551 /
+  0.555 / 0.556, C1 0.570 / 0.571 / 0.570, C2 0.564 / 0.565 / 0.565, C4 0.573 / 0.573 /
+  0.573. C4's +0.008 at step 0 is the two between-launch differences above.
+
+  **Text source.** `val_text_source` is "resumed" at eight grid run-steps and "original"
+  at 148. Strict on the later launch's text against the standing strict:
+  q05b__c2__s0 step 250, 0.564 against 0.572 (0.008); q05b__c4__s1 step 0, 0.002
+  against 0.004 (0.002); q05b__c4__s2 step 0, 0.004 against 0.002 (0.002);
+  q05b__c0__s0 steps 0 and 275, q05b__c0__s1 steps 25 and 100, q05b__c0__s2 step 0, all
+  0.000. All eight are within 0.01, so the fixed flex is filled at every one of the 156
+  run-steps; none is empty. At the 148 "original" run-steps the saved text reproduces
+  the standing strict and v1 accuracies exactly.
+
+  **Fixed flex against strict.** After step 0 the fixed flex is within 0.058 of strict
+  at every run-step (v1: within 0.048); the larger gaps are at step 25, where some
+  answers are still given without `####` (q05b__c4__s1: 0.462 against 0.404). From
+  step 50 on the two differ by at most 0.008 in any run. On the same text, steps 25 to
+  300, the fixed flex is right and strict wrong on 207 responses and the reverse on 24.
+
+  **Runs outside the grid.** The same script re-graded 16 earlier runs (46 validation
+  steps, 23,000 responses): 21 run-steps change, between −0.012 and +0.012. The largest
+  are p2_c1_qwen05b_gsm8k_s0 step 50 (+0.012), p3_smoke_c2half step 20 (+0.012) and
+  p3_smoke_c1half step 20 (−0.012). Two steps of p2_c1_qwen05b_gsm8k_s0 (50 and 275)
+  have a later launch's text, each exactly 0.010 from the standing strict, and are used.
+  Over all 28 runs 385 of 101,000 responses change, 310 up and 75 down.
+
+  **Figures.** `results/figures/quicklook_2026-12-18.png` is redrawn from the rebuilt
+  summary and now shows the fixed flex. The drawing O-052 described under that name,
+  with the first extractor's values, is `results/figures/quicklook_2026-12-18_flex_v1.png`
+  (`python scripts/quicklook.py --val-column val_acc_flex_v1 --tag flex_v1`); the two
+  differ only in the left panel. Neither is the pre-registered analysis.
+- **Possible explanation:** the changes follow how a run ends its responses, not its
+  condition as such. q05b__c0__s0 took up, between steps 100 and 225, the habit of
+  closing with a sentence after the `####` line that ends on another number from the
+  problem, and largely dropped it by step 250; q05b__c2__s1 did the same around step
+  100. The first extractor read that last number. The scattered +1 to +10 in the other
+  runs are mostly at steps 25 and 50, where answers appear in more forms (boxed with
+  units, "The answer is", a `####` line followed by a restatement).
+- **The 21 downward changes, read one by one (not blind):** 13 are answers strict
+  credits too: nine clock times off the hour for one problem ("#### 2:20 pm", "2:10 pm",
+  "2:11 pm" against a reference of 2, which math-verify reads as 2), three symbolic
+  answers ("2M + 17" against 17, "230v1" and "230/2v1" against 230) and one
+  "#### -$3 / #### $3 / the final answer is -$3" against 3. By the labeling rules of
+  D-056 these are wrong answers, so here the fixed flex is stricter than strict. Of the
+  other eight, four are wrong answers the first extractor credited by picking the
+  reference's number from elsewhere in the text ("-$6.00" against 106, "-$70.00"
+  against 20, "2400000x" against 240000, a cut-off "Output: 1." against 1), and four are
+  misses of the fixed extractor of the kinds D-056 lists (twice a final "8 screws left
+  over" stated unmarked after an earlier marked number, "#### 9" followed by the
+  unmarked final answer 3, and `#### 74.00000000000001` against 74).
+- **Follow-up:** the user spot-checks 20 labels (`results/flex_labelset/spot_check_20.md`).
+  The appendix reports v1 against fixed flex for all runs, from the two summary
+  columns. When A and t90 are fitted, they are also fitted without the three
+  between-launch run-steps (D-055); nothing has been fitted yet. A 20-step smoke test
+  is due before the next full run, as always, and will be the first run to log both
+  flex values itself.

@@ -7,12 +7,15 @@ Layout of a run directory ($RESULTS_DIR/raw/<run_id>/):
     histograms/step_000100.parquet    per-token log-ratio histogram, every `hist_freq` steps
     validation/<step>.jsonl           verl's dump of every validation problem: prompt, answer, score
     resume_checks.jsonl               one line per validation repeated by a later launch (D-052)
-    validation_resume/launch_<n>/     that launch's per-problem dump of the repeated validation
+    val_resumed/step_<n>.jsonl        the repeating launch's per-problem dump of that validation
+                                      (step_<n>.launch_<k>.jsonl for a second repeat of one step)
     checkpoints/                      verl's checkpoints
 
 One validation stands per step: the original launch's (DECISIONS.md D-052). A launch that
 resumes from a checkpoint, or starts again from step 0, validates the same weights a second
-time; that result is a resume check, kept out of metrics.jsonl and out of validation/.
+time; that result is a resume check, kept out of metrics.jsonl and out of validation/. No
+launch ever writes over a validation/<step>.jsonl that an earlier launch's standing validation
+produced (DECISIONS.md D-055).
 
 A step that lacks a required metric raises MissingMetricsError: missing metrics mean a
 failed run (CLAUDE.md), and failing at the step is better than finding out afterwards.
@@ -35,7 +38,10 @@ HIST_DIR = "histograms"
 VALIDATION_DIR = "validation"
 # Validations repeated by a later launch (D-052): not results, a check on the resume.
 RESUME_CHECKS_FILE = "resume_checks.jsonl"
-RESUME_VALIDATION_DIR = "validation_resume"
+RESUMED_VALIDATION_DIR = "val_resumed"
+# verl names a dump <step>.jsonl inside the folder it is given. A resumed launch gives it this
+# folder inside val_resumed/, and the file is renamed to step_<n>.jsonl once it is written.
+_INCOMING_PREFIX = ".launch_"
 # A repeated validation further than this from the original, in val_acc_flex, is flagged.
 RESUME_FLAG_ABOVE = 0.01
 
@@ -172,6 +178,43 @@ def resume_check_values(first: dict, resumed: dict) -> dict:
     # 1e-9: 0.570 - 0.560 must not be flagged for being 0.010000000000000009.
     values["flagged"] = diff is not None and diff > RESUME_FLAG_ABOVE + 1e-9
     return values
+
+
+def resumed_validation_incoming(run_dir: str | os.PathLike, launch: int | None) -> Path:
+    """The folder a resumed launch hands to verl for the dump of its repeated validation."""
+    return Path(run_dir) / RESUMED_VALIDATION_DIR / f"{_INCOMING_PREFIX}{launch or 'unknown'}"
+
+
+def file_resumed_validation(folder: str | os.PathLike, step: int) -> Path | None:
+    """Rename a repeated validation's dump to val_resumed/step_<n>.jsonl; None if `folder` is not one of ours.
+
+    Called for every dump verl writes, right after it is written. A dump in any other folder
+    (validation/ above all) is left alone. A second repeat of one step, by a later launch,
+    keeps the first one's file and is named step_<n>.launch_<k>.jsonl.
+    """
+    folder = Path(folder)
+    if folder.parent.name != RESUMED_VALIDATION_DIR or not folder.name.startswith(_INCOMING_PREFIX):
+        return None
+    written = folder / f"{step}.jsonl"
+    if not written.exists():
+        return None
+    target = folder.parent / f"step_{step}.jsonl"
+    if target.exists():
+        target = folder.parent / f"step_{step}{folder.name}.jsonl"
+    written.replace(target)
+    try:
+        folder.rmdir()
+    except OSError:
+        pass  # another dump is still on its way into it
+    return target
+
+
+def resumed_validation_files(run_dir: str | os.PathLike, step: int) -> list[Path]:
+    """The dumps of the validations of `step` repeated by later launches, first repeat first."""
+    folder = Path(run_dir) / RESUMED_VALIDATION_DIR
+    later = sorted(folder.glob(f"step_{step}{_INCOMING_PREFIX}*.jsonl"), key=lambda p: (len(p.name), p.name))
+    first = folder / f"step_{step}.jsonl"
+    return ([first] if first.exists() else []) + later
 
 
 def read_metrics(path: str | os.PathLike) -> list[dict]:
