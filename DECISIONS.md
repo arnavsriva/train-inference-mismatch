@@ -3330,6 +3330,57 @@ revisit it, phase ID (P0-P11).
 - **Revisit if:** Colab assigns an A100 with more memory; the user allows a smaller
   vLLM share for the smoke test.
 
+## D-073 — The launcher checks a model's files before it starts training; the Colab smoke test keeps its model and checkpoints on the VM's disk
+
+- **Date:** 2026-12-21
+- **Phase:** P6
+- **Decision (Claude's, after the failed launch of O-065; nothing in `base.yaml`, the
+  condition files, the model files or any run file changes, and every config hash is the
+  same):**
+  1. **`scripts/launch.py` checks the model it downloaded** (`src/mismatch_rl/modelfiles.py`),
+     for every run on every platform: no link in the snapshot without its target, a
+     `config.json`, and the weights file, or every shard named in
+     `model.safetensors.index.json`, present, not empty, and exactly as long as its
+     safetensors header says. If the check fails, the launcher prints what is wrong and
+     the folder's listing, downloads a plain copy of the same repository and revision to
+     `$DATA_DIR/models/` (outside the cache), checks that, and trains from it. If that copy
+     fails too, it exits with "ERROR" before anything starts on the GPU. The model path
+     is a launcher field and not part of a run's configuration.
+  2. **`notebooks/colab_p6_smoke.ipynb` keeps the model cache and the run's files on the
+     VM's disk** (`/content/p6_smoke`), not on Drive. Its last cell copies the run's folder
+     to Drive without the checkpoints, and its run cell first copies the logs of earlier
+     launches from Drive, so one run folder holds every launch, the failed one of O-065
+     included. `colab_runner.ipynb` and every real run are unchanged: their checkpoints
+     stay on Drive, where a later session can resume them.
+  3. **`stop_after_step`:** a launch stops itself while the run has no checkpoint at that
+     step, whichever launch it is. (D-072 had "only the first launch".) A launch that
+     failed before the step leaves the resume test to the next one.
+  4. **The notebook's report** also shows the lines the launcher itself printed, reads
+     only the last launch's part of `train.log` when it decides between out-of-memory and
+     another failure, and prints the state of the model in the Drive cache.
+- **Why:** the failure of O-065 was found by a Ray worker a minute into the launch, with an
+  error that named neither the file's state nor the cause, and it costs a half-hour
+  round trip on Colab each time (on Modal it would cost GPU minutes on two H100s). A
+  check takes milliseconds and names the file. The smoke test has no use for Drive: it
+  resumes within the session, and by Claude's arithmetic a 1.5B checkpoint with its
+  optimizer is about 19 GB (16 bytes a parameter minus the gradients: 12 bytes x 1.54
+  billion), of which it writes two.
+- **Alternatives considered:** moving the Hugging Face cache off Drive in
+  `colab_runner.ipynb` too (its 0.5B runs worked with it; to be decided once the cause is
+  known, before P8 uses Colab again); downloading again into the same cache (the same
+  filesystem); failing with a message and no second download; asking the user to run a
+  diagnostic cell before changing anything (one more round trip, and nothing gained if the
+  fault does not repeat).
+- **Checked:** 369 tests pass locally, 7 of them new and one changed
+  (`tests/test_modelfiles.py`, `tests/test_selfstop.py`, one in `tests/test_grid.py`); the
+  check passes the real snapshots of Qwen2.5-0.5B-Instruct, Qwen2.5-Math-1.5B and the
+  four-shard Qwen2.5-7B-Instruct in the local cache and names two incomplete ones; the
+  notebook's own cells run against a fake launcher for six outcomes (pass, fallback pass,
+  both out of memory, another failure, each of the last two with an earlier launch's logs
+  on Drive). Not run on Colab or on a GPU.
+- **Revisit if:** the report shows why the file was unreadable; P8 loads 1.5B checkpoints
+  on Colab.
+
 ## Open questions
 
 - **Q1 (2026-11-25, P0) — Where is the git remote?** This directory is not a git

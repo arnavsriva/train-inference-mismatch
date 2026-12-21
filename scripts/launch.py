@@ -48,7 +48,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 load_dotenv(REPO_ROOT / ".env", override=False)
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from mismatch_rl import gpu_usage, runconfig, selfstop  # noqa: E402
+from mismatch_rl import gpu_usage, modelfiles, runconfig, selfstop  # noqa: E402
 from mismatch_rl.pins import installed_version, read_pins  # noqa: E402
 from mismatch_rl.provenance import git_info  # noqa: E402
 
@@ -250,8 +250,6 @@ def main() -> int:
     meta["launches"].append(launch_record)
     meta_path.write_text(json.dumps(meta, indent=2) + "\n")
 
-    from huggingface_hub import snapshot_download
-
     from mismatch_rl.data import prepare_gsm8k, prepare_math, prepare_val_subset
 
     if task["name"] == "math":
@@ -262,7 +260,13 @@ def main() -> int:
         val_file = prepare_val_subset(files, REPO_ROOT / task["val_ids"]) if task.get("val_ids") else files["test"]
     print(f"train set  {files['train']}")
     print(f"val set    {val_file}")
-    model_path = snapshot_download(model["hf_repo"], revision=model["hf_revision"])
+    # A snapshot with an unreadable weights file fails here, with the file named, and not
+    # minutes later inside a Ray worker (D-073).
+    try:
+        model_path = modelfiles.fetch(model["hf_repo"], model["hf_revision"], data_dir / "models")
+    except modelfiles.ModelFilesError as error:
+        print(f"ERROR: {error}")
+        return 1
 
     overrides = runconfig.hydra_overrides(
         {
@@ -280,7 +284,7 @@ def main() -> int:
     ) + [f"hydra.run.dir={run_dir / 'hydra'}"]
     command = [sys.executable, "-m", "mismatch_rl.train", *overrides]
     # A smoke test's resume test (D-072): this launch stops itself after that step.
-    stop_after = selfstop.wanted(run, run_dir, launch=len(meta["launches"]))
+    stop_after = selfstop.wanted(run, run_dir)
     stopped = threading.Event()
 
     log_path = run_dir / "train.log"

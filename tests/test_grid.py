@@ -201,3 +201,22 @@ def test_the_colab_notebook_rebuilds_the_summary_after_each_run_and_skips_finish
     launch, summary, status = (run_cell.index(f'sh([PY, "scripts/{name}.py"') for name in ("launch", "build_summary", "status"))
     assert launch < summary < status  # in the loop, in this order
     assert run_cell.index("if finished(config)") < launch and "aggregate" not in run_cell  # D-044: no aggregate.py
+
+
+@pytest.mark.repo_files  # the notebook is not copied into the Modal image
+def test_the_smoke_notebook_keeps_its_run_off_drive_and_tries_the_fallback_only_on_out_of_memory():
+    notebook = json.loads((rc.REPO_ROOT / "notebooks" / "colab_p6_smoke.ipynb").read_text())
+    code = ["".join(cell["source"]) for cell in notebook["cells"] if cell["cell_type"] == "code"]
+    for source in code:
+        compile(source, "cell", "exec")
+    parameters, local, run_cell, report = code[0], code[-3], code[-2], code[-1]
+    configs = [line.strip().strip('",') for line in parameters.splitlines() if line.strip().startswith('"configs/runs/')]
+    assert [rc.resolve(rc.REPO_ROOT / c)["run"]["run_id"] for c in configs] == [
+        "p6_smoke_colab_c1_qwen15b_math_s0",
+        "p6_smoke_colab_offload_c1_qwen15b_math_s0",
+    ]
+    # D-073: the model cache and the checkpoints stay on the VM's disk; Drive gets the small files.
+    assert 'os.environ["HF_HOME"] = str(LOCAL / "hf_home")' in local and 'os.environ["RESULTS_DIR"] = str(LOCAL / "results")' in local
+    assert 'ignore_patterns("checkpoints")' in run_cell and "small_files(RAW_DIR / run_id, DRIVE_RESULTS" in report
+    assert run_cell.index("if outcome[config] != OOM:") < run_cell.index("free_gpu()\nprint")  # the fallback only after out-of-memory
+    assert "VERDICT" in report and "aggregate" not in report

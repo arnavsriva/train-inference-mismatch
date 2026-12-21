@@ -88,6 +88,10 @@ verl fields under `smoke_overrides`, and `stop_after_step` to stop itself at a c
 resume (D-072). A run file that opens with "SMOKE ONLY" is a cut-down configuration that
 checks the code path; its speed, memory and accuracies are not measurements of anything.
 
+Before training starts, the launcher checks that the model it downloaded is complete (every
+weights file present and as long as its header says). If the cached copy is not, it says what
+is wrong and downloads a plain copy to `$DATA_DIR/models/` once (D-073).
+
 GPU type (D-019): grid runs use an A100, the 80GB model where there is one. The launcher
 refuses to start a run on any other GPU unless the run is a smoke test (`purpose: smoke`,
 which may use an L4) or its YAML names the GPU type with `allow_gpu` (C3 and its matched C1

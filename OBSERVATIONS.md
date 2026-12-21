@@ -2881,3 +2881,48 @@ ends belong here too.
 - **Follow-up:** the step-0 validation of the Colab smoke test gives the real rates
   (`val_acc_strict`, `val_acc_flex`, `val_has_boxed`, share of responses cut at 2,048
   tokens) on all 500 problems; if few answers are boxed, D-069's revisit clause applies.
+
+## O-065 — The first Colab launch of the 1.5B smoke test failed before training: the weights file it had just downloaded into the Drive cache could not be read
+
+- **Date:** 2026-12-21
+- **Phase:** P6
+- **Run id(s):** `p6_smoke_colab_c1_qwen15b_math_s0`, launch 1, on Colab from
+  `notebooks/colab_p6_smoke.ipynb` (config hash `ff8a30483480`; the commit is in the run's
+  `run_meta.json` on Drive, which was not fetched). SMOKE ONLY.
+- **What was seen** (the launcher's output as the user pasted it into the session; the same
+  text is in the run's `train.log` on Drive under `results/raw/`):
+  - **The GPU was an A100 with 80 GB** ("NVIDIA A100-SXM4-80GB, 81920 MiB"). All five
+    earlier Colab A100 launches of this project had the 40 GB model, which Q49 and the
+    reduced configuration of D-072 were written for.
+  - The launcher resolved the run, printed the SMOKE ONLY block with the eight changed
+    fields, prepared the MATH files, and downloaded the model: "Fetching 10 files" ended
+    after 15 s.
+  - verl composed the configuration as intended (micro-batch 1 in the update and in the
+    scoring pass, gradient checkpointing on, `gpu_memory_utilization` 0.4, 8 x 4, 512
+    response tokens, 1 GPU, `save_freq` 2, `test_freq` 2, 3 steps).
+  - The data loaded: 5,584 training problems, 5,578 after the filter at 1,024 prompt
+    tokens (the 6 over 1,024 counted in D-069); 500 of 500 validation problems kept. The
+    tokenizer was read from the same snapshot folder for this, so its small files were
+    readable.
+  - At 06:04 UTC, about a minute after Ray started, the worker failed in
+    `actor_rollout_init_model` with "OSError: Error no file named model.safetensors, or
+    pytorch_model.bin, found in directory
+    /content/drive/MyDrive/mismatch-rl/hf_home/hub/models--Qwen--Qwen2.5-Math-1.5B/snapshots/4a83ca6e4526a4f2da3aa259ec36c259f66b2ab2".
+    The launcher ended with "FAILED: training exited with code 1" and "FAILED: ...
+    metrics.jsonl does not exist".
+  - No validation, no rollout, no update ran. This is not the out-of-memory failure of
+    Q49, and it says nothing about whether the configuration fits in 40 GB.
+- **Possible explanation:** not known. In this notebook the Hugging Face cache is on Google
+  Drive; a snapshot there is a folder of links into a folder of blobs. The one file that
+  could not be found is the one large file (3,087,467,144 bytes). Candidates, none checked:
+  the link was written and its blob was not visible to the worker process through the Drive
+  mount; the write of the large file to Drive failed after the download had reported
+  success; Drive was out of space. The 0.5B model (a 988 MB weights file) was loaded from
+  the same Drive cache in every Colab run of this project.
+- **A second fault, found reading the code for this and not seen in a run:** a second try
+  of this run would not have stopped itself at step 2, because `selfstop.wanted` (D-072)
+  let only a run's first launch stop itself; it would then have failed its resume test for
+  lack of a record. Claude's error in D-072's code. Fixed in D-073.
+- **Follow-up:** D-073. The notebook's report now prints what the Drive cache holds of the
+  model (each entry, what it links to, its size) and Drive's free space; the explanation
+  is to be completed from that output.

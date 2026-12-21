@@ -21,12 +21,13 @@ def write(run_dir, steps=(), latest=None, checks=()):
     return run_dir
 
 
-def test_only_the_first_launch_of_a_run_without_that_checkpoint_stops_itself(tmp_path):
-    assert selfstop.wanted(RUN, tmp_path, launch=1) == 2
-    assert selfstop.wanted(RUN, tmp_path, launch=2) is None
-    assert selfstop.wanted({"run_id": "r"}, tmp_path, launch=1) is None
-    write(tmp_path, latest=2)
-    assert selfstop.wanted(RUN, tmp_path, launch=1) is None  # already checkpointed there: nothing to stop for
+def test_a_launch_stops_itself_only_while_the_run_has_no_checkpoint_at_that_step(tmp_path):
+    assert selfstop.wanted(RUN, tmp_path) == 2
+    assert selfstop.wanted({"run_id": "r"}, tmp_path) is None
+    # A launch that failed before the step leaves nothing behind that changes this (O-065).
+    assert selfstop.wanted(RUN, write(tmp_path, steps=(1,))) == 2
+    assert selfstop.wanted(RUN, write(tmp_path, steps=(1,), latest=1)) == 2
+    assert selfstop.wanted(RUN, write(tmp_path, steps=(1, 2), latest=2)) is None  # checkpointed there: the next launch resumes
 
 
 def test_the_stop_waits_for_the_step_to_be_logged_and_checkpointed(tmp_path):

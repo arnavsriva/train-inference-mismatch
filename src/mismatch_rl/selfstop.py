@@ -1,9 +1,9 @@
 """A smoke test that stops itself once a step is checkpointed, to test the resume (D-072).
 
-A run file with `stop_after_step: N` (smoke tests only) makes scripts/launch.py stop its
-first launch as soon as step N is logged and checkpointed, and start the run again. The
-second launch resumes from that checkpoint; the trainer repeats the validation of step N
-on the restored weights and writes the comparison to resume_checks.jsonl (D-052).
+A run file with `stop_after_step: N` (smoke tests only) makes scripts/launch.py stop the
+launch that reaches step N as soon as that step is logged and checkpointed, and start the
+run again. The next launch resumes from that checkpoint; the trainer repeats the validation
+of step N on the restored weights and writes the comparison to resume_checks.jsonl (D-052).
 
 Standard library only.
 """
@@ -35,11 +35,12 @@ def _records(path: Path) -> list[dict]:
     return records
 
 
-def wanted(run: dict, run_dir: Path, launch: int) -> int | None:
-    """The step this launch must stop itself after, or None. Only the first launch of a run
-    that has no checkpoint at that step yet stops itself, so the run cannot stop twice."""
+def wanted(run: dict, run_dir: Path) -> int | None:
+    """The step this launch must stop itself after, or None. A launch stops itself only
+    while the run has no checkpoint at that step, so the run cannot stop twice; a launch
+    that failed before the step (D-073) leaves the test to the next one."""
     step = run.get("stop_after_step")
-    if step is None or launch != 1:
+    if step is None:
         return None
     latest = latest_step(Path(run_dir) / "checkpoints")
     return None if latest is not None and latest >= step else int(step)
