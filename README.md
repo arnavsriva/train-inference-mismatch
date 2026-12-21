@@ -83,7 +83,10 @@ validation on MATH-500, the reward on the last `\boxed{...}` of the response. A 
 changes a `base.yaml` value only by naming it under `replaces_base` (for 1.5B: 2,048 response
 tokens, 1,024 prompt tokens, 2 GPUs); anything else it sets must be a field `base.yaml` does
 not set. The launcher requires exactly the run's number of GPUs. A smoke test, and only a
-smoke test, may also set `train_batch_size`, `n_gpus` and `save_freq` in its run file.
+smoke test, may also set `train_batch_size`, `n_gpus` and `save_freq` in its run file, other
+verl fields under `smoke_overrides`, and `stop_after_step` to stop itself at a checkpoint and
+resume (D-072). A run file that opens with "SMOKE ONLY" is a cut-down configuration that
+checks the code path; its speed, memory and accuracies are not measurements of anything.
 
 GPU type (D-019): grid runs use an A100, the 80GB model where there is one. The launcher
 refuses to start a run on any other GPU unless the run is a smoke test (`purpose: smoke`,

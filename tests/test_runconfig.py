@@ -548,18 +548,16 @@ def test_a_models_task_is_checked_and_is_part_of_the_run_identity(configs):
 
 
 def test_only_a_smoke_test_may_change_the_batch_or_the_number_of_gpus(tmp_path):
-    colab = rc.resolve(rc.CONFIG_DIR / "runs" / "p6_smoke_c1_qwen15b_math_a100_s0.yaml")
-    assert [colab["verl"][k] for k in rc.BATCH_KEYS] == [16, 16] and rc.gpu_count(colab["verl"]) == 1
-    assert colab["run"]["total_steps"] == 10 and colab["verl"]["trainer.save_freq"] == 5 and rc.required_gpu(colab["run"]) is None
     # The Modal smoke test is the full run's configuration but for its length and checkpoints.
     full, modal = (rc.resolve(rc.CONFIG_DIR / "runs" / f"{n}.yaml") for n in ("q15b__c1__s0", "p6_smoke_c1_qwen15b_math_h100x2_s0"))
     assert {k for k in full["verl"] if full["verl"][k] != modal["verl"][k]} == {"trainer.save_freq"}
     assert modal["run"]["total_steps"] == 20 and rc.gpu_count(modal["verl"]) == 2 and rc.required_gpu(modal["run"]) == "H100"
+    assert not rc.is_reduced(modal["run"]) and not rc.is_reduced(full["run"])  # its speed is the full run's
 
     def run_file(**keys):
         run = {"run_id": "x", "phase": "P6", "condition": "c1", "model": M15, "seed": 0, "total_steps": 10, **keys}
         path = tmp_path / "x.yaml"
-        path.write_text("".join(f"{k}: {v}\n" for k, v in run.items()))
+        path.write_text(yaml.safe_dump(run))
         return path
 
     for key in ("train_batch_size", "n_gpus"):
@@ -571,4 +569,83 @@ def test_only_a_smoke_test_may_change_the_batch_or_the_number_of_gpus(tmp_path):
             rc.resolve(run_file(purpose="smoke", **{key: 0}))
     plain = rc.resolve(run_file(purpose="smoke"))
     small = rc.resolve(run_file(purpose="smoke", train_batch_size=16))
+    assert [small["verl"][k] for k in rc.BATCH_KEYS] == [16, 16] and rc.is_reduced(small["run"])
     assert small["config_hash"] != plain["config_hash"] != rc.resolve(run_file(purpose="smoke", n_gpus=1))["config_hash"]
+
+
+# --- The Colab smoke test: a reduced configuration, smoke only (D-072) ---
+
+COLAB, COLAB_OFFLOAD = "p6_smoke_colab_c1_qwen15b_math_s0", "p6_smoke_colab_offload_c1_qwen15b_math_s0"
+OFFLOAD = "actor_rollout_ref.actor.fsdp_config.optimizer_offload"
+
+
+def test_the_colab_smoke_test_is_what_the_user_specified():
+    full = rc.resolve(rc.CONFIG_DIR / "runs" / "q15b__c1__s0.yaml")
+    colab = rc.resolve(rc.CONFIG_DIR / "runs" / f"{COLAB}.yaml")
+    v, run = colab["verl"], colab["run"]
+    assert run["purpose"] == "smoke" and rc.is_reduced(run) and rc.required_gpu(run) is None and rc.gpu_count(v) == 1
+    assert (v["data.train_batch_size"], v["actor_rollout_ref.actor.ppo_mini_batch_size"], v["actor_rollout_ref.rollout.n"]) == (8, 8, 4)
+    assert v[RESPONSE] == 512 and v["actor_rollout_ref.model.enable_gradient_checkpointing"] is True
+    assert v["actor_rollout_ref.rollout.gpu_memory_utilization"] == 0.4
+    # One sequence per micro-batch, in the update and in the scoring pass.
+    assert v["actor_rollout_ref.actor.use_dynamic_bsz"] is False
+    assert v["actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu"] == 1 and v["actor_rollout_ref.rollout.log_prob_micro_batch_size_per_gpu"] == 1
+    # 3 steps, a checkpoint and a validation at step 2, and the launcher stops it there once.
+    assert (run["total_steps"], v["trainer.save_freq"], v["trainer.test_freq"], run["stop_after_step"]) == (3, 2, 2, 2)
+    # Everything else is the full run's: the conditions' fields, the task, the model.
+    assert all(v[k] == full["verl"][k] for k in colab["condition_fields"])
+    assert colab["task"] == full["task"] and colab["model"] == full["model"]
+    text = (rc.CONFIG_DIR / "runs" / f"{COLAB}.yaml").read_text()
+    assert text.startswith("# SMOKE ONLY") and "no projection" in text
+    # The fallback is the same test with the optimizer state offloaded, and nothing else.
+    offload = rc.resolve(rc.CONFIG_DIR / "runs" / f"{COLAB_OFFLOAD}.yaml")
+    assert {k for k in offload["verl"] if offload["verl"].get(k) != v.get(k)} == {OFFLOAD} and offload["verl"][OFFLOAD] is True
+    assert offload["run"] | {"run_id": COLAB, "smoke_overrides": run["smoke_overrides"]} == run
+
+
+def test_smoke_overrides_are_for_smoke_tests_and_never_touch_a_condition(tmp_path):
+    def run_file(**keys):
+        run = {"run_id": "x", "phase": "P6", "condition": "c1", "model": M15, "seed": 0, "total_steps": 10, **keys}
+        path = tmp_path / "x.yaml"
+        path.write_text(yaml.safe_dump(run))
+        return path
+
+    smaller = {"data.max_response_length": 512}
+    assert rc.resolve(run_file(purpose="smoke", smoke_overrides=smaller))["verl"][RESPONSE] == 512
+    assert rc.resolve(run_file(purpose="smoke", smoke_overrides=smaller))["config_hash"] != rc.resolve(run_file(purpose="smoke"))["config_hash"]
+    for purpose in ({"purpose": "grid"}, {}):
+        with pytest.raises(rc.ConfigError, match="smoke_overrides is for smoke tests only"):
+            rc.resolve(run_file(**purpose, smoke_overrides=smaller))
+    with pytest.raises(rc.ConfigError, match="must be a mapping"):
+        rc.resolve(run_file(purpose="smoke", smoke_overrides=[1]))
+    with pytest.raises(rc.ConfigError, match="belong to a condition"):
+        rc.resolve(run_file(purpose="smoke", smoke_overrides={rc.UPDATE_TOKENS: 1024}))
+    with pytest.raises(rc.ConfigError, match="belong to a condition"):
+        rc.resolve(run_file(purpose="smoke", smoke_overrides={"actor_rollout_ref.rollout.dtype": "float16"}))
+    with pytest.raises(rc.ConfigError, match="launcher-owned"):
+        rc.resolve(run_file(purpose="smoke", smoke_overrides={"data.seed": 1}))
+    # Mismatch stays the only off-policy source, in a smoke test too (D-013).
+    with pytest.raises(rc.ConfigError, match="only off-policy source"):
+        rc.resolve(run_file(purpose="smoke", smoke_overrides={"actor_rollout_ref.actor.ppo_epochs": 2}))
+    with pytest.raises(rc.ConfigError, match="only off-policy source"):
+        rc.resolve(run_file(purpose="smoke", smoke_overrides={"data.train_batch_size": 8}))  # train_batch_size sets both
+
+
+def test_a_run_stops_itself_only_in_a_smoke_test_and_only_at_a_checkpoint(tmp_path):
+    def run_file(**keys):
+        run = {"run_id": "x", "phase": "P6", "condition": "c1", "model": M15, "seed": 0, "total_steps": 3, **keys}
+        path = tmp_path / "x.yaml"
+        path.write_text(yaml.safe_dump(run))
+        return path
+
+    ok = rc.resolve(run_file(purpose="smoke", save_freq=2, stop_after_step=2))
+    # How a run is stopped is not part of what it is.
+    assert ok["config_hash"] == rc.resolve(run_file(purpose="smoke", save_freq=2))["config_hash"]
+    with pytest.raises(rc.ConfigError, match="stop_after_step is for smoke tests only"):
+        rc.resolve(run_file(purpose="grid", stop_after_step=2))
+    with pytest.raises(rc.ConfigError, match="must be before the last step"):
+        rc.resolve(run_file(purpose="smoke", save_freq=3, stop_after_step=3))
+    with pytest.raises(rc.ConfigError, match="must be a step that is checkpointed"):
+        rc.resolve(run_file(purpose="smoke", stop_after_step=2))  # checkpoints every 25 steps
+    with pytest.raises(rc.ConfigError, match="must be a step that is checkpointed"):
+        rc.resolve(run_file(purpose="smoke", save_freq=2, stop_after_step=1))

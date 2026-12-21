@@ -47,6 +47,8 @@ def main() -> int:
     run_dir = Path(os.environ.get("RESULTS_DIR", REPO_ROOT / "results")).resolve() / "raw" / args.run_id
     freq = verl["trainer.test_freq"]
     val_steps = sorted({0} | {s for s in range(freq, through + 1, freq)} | ({total} if through >= total else set()))
+    if not verl.get("trainer.val_before_train", True):
+        val_steps.remove(0)
     val_rows = 500  # both tasks validate on 500 problems (D-025, D-069)
     r = stepcheck.report(run_dir, through, val_steps, val_rows)
     n_gpus = runconfig.gpu_count(verl)
@@ -70,7 +72,11 @@ def main() -> int:
         print(f"  {key:<38}  {fmt(v['first']):>12}  {fmt(v['last']):>12}  {fmt(v['all']):>10}")
 
     problems = list(r["problems"])
-    if args.gpu and r["seconds_per_step"]:
+    if runconfig.is_reduced(run):
+        print("  SMOKE ONLY          a reduced configuration, not its model's: these timings go into no projection (D-072)")
+        if args.gpu or args.cap_left is not None:
+            problems.append("no bill is projected from a reduced smoke test: its speed is not a real run's (D-072)")
+    elif args.gpu and r["seconds_per_step"]:
         import modal_budget as mb
 
         budget = mb.load_budget()

@@ -22,7 +22,9 @@ Rules enforced here (CLAUDE.md, DECISIONS.md D-011 and D-013):
     `replaces_base:`, where every key must be one base.yaml sets. base.yaml itself is
     frozen (D-018); a second model changes what its size and task need, in plain sight;
   * only a smoke test may change the batch size, the number of GPUs or the checkpoint
-    interval in its run file (D-061, D-069).
+    interval in its run file (D-061, D-069), set other verl fields under `smoke_overrides`,
+    or stop itself to test the resume (D-072). A smoke test that changes its model's
+    configuration is "reduced": its speed is not the model's and feeds no projection.
 
 Standard library plus PyYAML only.
 """
@@ -40,7 +42,7 @@ CONFIG_DIR = REPO_ROOT / "configs"
 
 RUN_KEYS = {
     "run_id", "phase", "purpose", "condition", "model", "seed", "total_steps", "hist_freq", "allow_gpu",
-    "save_freq", "train_batch_size", "n_gpus",
+    "save_freq", "train_batch_size", "n_gpus", "smoke_overrides", "stop_after_step",
 }  # fmt: skip
 # A smoke test may checkpoint more often than base.yaml's every 25 steps, so that a 20-step
 # run has something to resume from (DECISIONS.md D-061). No other run may set it.
@@ -54,7 +56,16 @@ SMOKE_ONLY_KEYS = {
     "save_freq": "every other run checkpoints as base.yaml says (D-061)",
     "train_batch_size": "every other run uses its model's batch size (D-069)",
     "n_gpus": "every other run uses its model's number of GPUs (D-069)",
+    "stop_after_step": "every other run stops only when it is stopped (D-072)",
 }
+# `smoke_overrides` (D-072): verl fields a smoke test sets for itself, whatever base.yaml and
+# its model file say, to fit a machine the model's runs are not meant for. Never a
+# condition's field, a seed field or a launcher field. `stop_after_step` makes the first
+# launch stop itself once that step is checkpointed and start again, to test the resume;
+# it is not part of the config hash (how a run is stopped does not change what it computes).
+SMOKE_OVERRIDES = "smoke_overrides"
+# Run keys that make a smoke test something other than its model's configuration.
+REDUCING_KEYS = ("train_batch_size", "n_gpus", SMOKE_OVERRIDES)
 # What a model file may hold. `task` replaces base.yaml's task for this model; `replaces_base`
 # changes values base.yaml sets (D-069).
 MODEL_KEYS = {"id", "scale", "hf_repo", "hf_revision", "verl", "replaces_base", "task"}
@@ -203,6 +214,12 @@ def off_policy_problems(verl: dict) -> list[str]:
     return problems
 
 
+def is_reduced(run: dict) -> bool:
+    """True for a smoke test that is not its model's configuration (D-072): fewer prompts,
+    fewer GPUs, or fields of its own. What it measures says nothing about a real run."""
+    return any(key in run for key in REDUCING_KEYS)
+
+
 def gpu_count(verl: dict) -> int:
     """How many GPUs a run uses: verl's GPUs per node times its nodes."""
     return int(verl.get(N_GPUS_KEY, 1)) * int(verl.get("trainer.nnodes", 1))
@@ -254,8 +271,19 @@ def resolve(run_path: Path, config_dir: Path = CONFIG_DIR) -> dict:
         if run.get("purpose") not in ANY_GPU_PURPOSES:
             raise ConfigError(f"{run_path}: {key} is for smoke tests only; {rule}")
         if not (isinstance(run[key], int) and not isinstance(run[key], bool) and run[key] >= 1):
-            what = "steps" if key == "save_freq" else "prompts" if key == "train_batch_size" else "GPUs"
+            what = {"train_batch_size": "prompts", "n_gpus": "GPUs"}.get(key, "steps")
             raise ConfigError(f"{run_path}: {key} must be a whole number of {what}, got {run[key]!r}")
+    if SMOKE_OVERRIDES in run:
+        if run.get("purpose") not in ANY_GPU_PURPOSES:
+            raise ConfigError(f"{run_path}: {SMOKE_OVERRIDES} is for smoke tests only; every other run is its model's configuration (D-072)")
+        if not (isinstance(run[SMOKE_OVERRIDES], dict) and run[SMOKE_OVERRIDES]):
+            raise ConfigError(f"{run_path}: {SMOKE_OVERRIDES} must be a mapping of verl fields to values")
+    if "stop_after_step" in run:
+        if not run["stop_after_step"] < run["total_steps"]:
+            raise ConfigError(f"{run_path}: stop_after_step ({run['stop_after_step']}) must be before the last step ({run['total_steps']})")
+        saves = run.get("save_freq")
+        if not saves or run["stop_after_step"] % saves:
+            raise ConfigError(f"{run_path}: stop_after_step ({run['stop_after_step']}) must be a step that is checkpointed: set save_freq to a divisor of it")
     if Path(run_path).stem != run["run_id"]:
         raise ConfigError(f"{run_path}: file name must match run_id {run['run_id']!r}")
     return resolve_run(run, config_dir)
@@ -297,6 +325,10 @@ def resolve_run(run: dict, config_dir: Path = CONFIG_DIR) -> dict:
         verl.update({key: run["train_batch_size"] for key in BATCH_KEYS})
     if "n_gpus" in run:
         verl[N_GPUS_KEY] = run["n_gpus"]
+    if overrides := run.get(SMOKE_OVERRIDES):
+        if clash := sorted(set(overrides) & allowed):
+            raise ConfigError(f"{SMOKE_OVERRIDES} sets fields that belong to a condition: {clash}")
+        verl.update(overrides)
     if reserved := sorted(set(verl) & (set(SEED_KEYS) | set(LAUNCHER_KEYS))):
         raise ConfigError(f"config files may not set launcher-owned fields: {reserved}")
     if problems := off_policy_problems(verl):

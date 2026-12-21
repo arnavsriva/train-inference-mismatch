@@ -1,0 +1,56 @@
+# SMOKE ONLY. Not a result, not a measurement, not the 1.5B configuration.
+#
+# FALLBACK, to be run only if p6_smoke_colab_c1_qwen15b_math_s0 runs out of memory: the
+# same smoke test with the trainer's optimizer state offloaded to the CPU (verl's
+# fsdp_config.optimizer_offload). verl moves the state to the CPU after each update and
+# back to the GPU for the next one, so it frees GPU memory during rollouts and scoring,
+# not during the update itself. If this one runs out of memory too, Colab is skipped and
+# the smoke test is the first minutes of the P6 run on Modal (the user, 2026-12-21).
+#
+# Colab smoke test of the 1.5B port (P6, DECISIONS.md D-072): 3 steps of C1 with
+# Qwen2.5-Math-1.5B on MATH on one Colab A100 (40 GB), cut down until one gradient update
+# has a chance to fit beside vLLM. It checks that the code runs end to end before any Modal
+# credit is spent: install, data, model, vLLM, the \boxed reward, MATH-500 validation,
+# rollouts, the scoring pass and the mismatch metrics, one update, a checkpoint, a resume.
+#
+# Its speed and memory say nothing about a real run: no projection, budget or
+# recommendation may use them (scripts/step_check.py refuses to project from it), and its
+# rewards and accuracies are not results. configs/base.yaml and the model file are not
+# changed by it; everything it changes is in this file.
+#
+# What it changes from q15b__c1__s0 (the user's instruction, 2026-12-21):
+#   prompts x rollouts   8 x 4 (64 x 8)
+#   response tokens      512 (2,048)
+#   micro-batch          1 sequence, in the update and in the scoring pass (4,096 / 8,192 tokens)
+#   gradient checkpointing on (off)
+#   GPUs                 1 (2)
+#   steps                3 (400), checkpoint at step 2 (every 25)
+#   validation           at steps 0, 2 and 3 (every 25), so that the resume has a
+#                        validation of step 2 to compare with (D-052)
+# Unchanged: vLLM's share of the GPU, 0.4, and every condition field.
+#
+# Resume test: the first launch stops itself once step 2 is checkpointed, and the launcher
+# starts the run again; the second launch resumes from step 2 and runs step 3.
+run_id: p6_smoke_colab_offload_c1_qwen15b_math_s0
+phase: P6
+purpose: smoke
+condition: c1
+model: qwen15b_math
+seed: 0
+total_steps: 3
+hist_freq: 1
+save_freq: 2
+stop_after_step: 2
+train_batch_size: 8
+n_gpus: 1
+smoke_overrides:
+  actor_rollout_ref.rollout.n: 4
+  data.max_response_length: 512
+  actor_rollout_ref.actor.use_dynamic_bsz: false
+  actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu: 1
+  actor_rollout_ref.rollout.log_prob_micro_batch_size_per_gpu: 1
+  actor_rollout_ref.model.enable_gradient_checkpointing: true
+  actor_rollout_ref.rollout.gpu_memory_utilization: 0.4
+  trainer.test_freq: 2
+  # The fallback: the optimizer state is kept on the CPU between updates.
+  actor_rollout_ref.actor.fsdp_config.optimizer_offload: true

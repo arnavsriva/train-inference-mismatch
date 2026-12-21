@@ -3242,6 +3242,94 @@ revisit it, phase ID (P0-P11).
 - **Revisit if:** the sampler is seen to cost time in a step, or utilisation needs to
   be split by the phase of the step (rollout, scoring, update).
 
+## D-072 — The Colab smoke test of the 1.5B port is a reduced, smoke-only configuration with a resume test; its timing feeds no projection (answers Q49)
+
+- **Date:** 2026-12-21
+- **Phase:** P6
+- **Decision (the user's):** "Don't run it as is. Make a smoke-only config for Colab:
+  micro-batch 1, max_response 512, 8 prompts × 4 rollouts, gradient checkpointing on,
+  vLLM gpu_memory_utilization 0.4, 3 steps with a checkpoint at step 2 and a resume
+  test. Mark it clearly as smoke only. It doesn't touch base.yaml and its timing isn't
+  used in any projection. If it still runs out of memory, add FSDP CPU offload for the
+  optimizer. If it still fails after that, skip Colab and tell me; we'll do the smoke
+  test as the first minutes of the P6 run on Modal under the $120 cap."
+  1. **The run file** `configs/runs/p6_smoke_colab_c1_qwen15b_math_s0.yaml`
+     (hash `ff8a30483480`), which opens with "SMOKE ONLY". Against `q15b__c1__s0`:
+     8 prompts x 4 rollouts (64 x 8); 512 response tokens (2,048); one sequence per
+     micro-batch in the update and in the scoring pass (`use_dynamic_bsz: false`,
+     `ppo_micro_batch_size_per_gpu: 1`, `log_prob_micro_batch_size_per_gpu: 1`, in place
+     of the conditions' 4,096 and 8,192 tokens, which are still set and no longer read);
+     gradient checkpointing on (off); 1 GPU (2); 3 steps (400); a checkpoint at step 2
+     (`save_freq: 2`; verl also saves at the last step). vLLM's share stays 0.4.
+     `base.yaml`, the model file and the condition files are not changed, and
+     `q15b__c1__s0` keeps its hash (`3f02d960b2f9`).
+  2. **Validation at steps 0, 2 and 3** (`trainer.test_freq: 2`): Claude's addition. A
+     resume is tested in this project by repeating the validation of the checkpoint's
+     step on the restored weights and comparing it with the original (D-052); without a
+     validation at step 2 there would be nothing to compare, and the resumed launch
+     would leave a stray `validation/2.jsonl` (Q43).
+  3. **`smoke_overrides`**, a new block of a run file, for `purpose: smoke` only: verl
+     fields the smoke test sets for itself over `base.yaml` and its model file. It may
+     not set a condition field, a seed field or a launcher field, and the one-update
+     rule of D-013 is checked on the result. A smoke test that sets it, or
+     `train_batch_size`, or `n_gpus`, is "reduced" (`runconfig.is_reduced`):
+     `scripts/launch.py` prints "SMOKE ONLY" with each changed field, and
+     `scripts/step_check.py` refuses to project a bill from it. Nothing reads its timing:
+     `modal/budget.yaml`'s measured hours are entered by hand from named runs, and this
+     run is not one of them.
+  4. **The resume test** is `stop_after_step: 2`, a new run-file key for smoke tests
+     only (it must be a checkpointed step before the last one; it is not in the config
+     hash). The first launch watches the run's own files, and once step 2 is logged and
+     its checkpoint is the one a resume would load, `scripts/launch.py` stops the
+     training process with everything it started (Ray, vLLM) and starts itself again.
+     The second launch resumes from step 2, repeats the validation of step 2 as a resume
+     check, and runs step 3. The run then passes only if, besides the usual completeness
+     check, it took two launches, `resume_checks.jsonl` has the check of step 2, and the
+     checkpoint restored the model and the optimizer. A difference between the two
+     validations above the trainer's limit (0.01 in `val_acc_flex`) is printed as
+     FLAGGED and is not by itself a failure, which is the trainer's own rule (D-052):
+     greedy answers of up to 512 tokens can differ between two vLLM engines.
+  5. **The fallback** `configs/runs/p6_smoke_colab_offload_c1_qwen15b_math_s0.yaml`
+     (hash `5b50b2f1f613`): the same file plus
+     `actor_rollout_ref.actor.fsdp_config.optimizer_offload: true`. Run only if the
+     first runs out of memory. What it does in verl 0.9.1
+     (`workers/engine/fsdp/transformer_impl.py`): the optimizer state is moved to the
+     CPU after each update and back to the GPU for the next, so GPU memory is freed
+     during rollouts and scoring and not during the update. verl disables FSDP's own
+     `CPUOffload` for the actor ("it causes incorrect results when using grad
+     accumulation"), so that is not offered.
+  6. **If the fallback also runs out of memory,** Colab is skipped, Claude tells the
+     user, and the smoke test is the first minutes of the P6 run on Modal under the
+     $120 cap of D-070.
+  7. **The first Colab smoke file** of D-069 item 10
+     (`p6_smoke_c1_qwen15b_math_a100_s0`, 16 prompts x 8 rollouts at 2,048 tokens) is
+     removed. It was never run, and by the estimate of Q49 it could not finish.
+- **Why:** the Colab A100 has 40 GiB and a 1.5B update with AdamW in fp32 does not fit
+  beside vLLM at the full configuration (Q49). The smoke test is there to catch errors
+  in the code path before Modal credit is spent, and a cut-down configuration walks the
+  same path: data, reward, validation, rollouts, scoring, update, checkpoint, resume.
+- **Claude's estimate of whether it fits, for the record (not a measurement):** vLLM
+  reserves 0.4 x 40 = 16 GiB. The trainer holds fp32 weights, their gradients and
+  AdamW's two moments, 16 bytes a parameter: 23 GiB for 1.54 billion parameters, and
+  the bf16 copy of the forward pass about 3 GiB more, before any activation. That is 39
+  to 42 GiB of 40 at the first optimizer step, whatever the micro-batch. The settings
+  of item 1 remove nearly all of the activation memory, which is what they can do. The
+  optimizer offload of item 5 does not lower the peak inside the update. So both runs
+  may still fail at step 1; the test decides, and item 6 covers that outcome.
+- **Alternatives considered:** lowering vLLM's share (the user fixed it at 0.4; it is
+  the one setting that would give the update room); a separate smoke model file (a
+  file in `configs/models/` could be named by a grid run; a block that only a smoke run
+  may hold cannot); stopping the run by hand in the notebook for the resume test (not
+  repeatable, and "Run all" would not finish); failing the smoke test on a flagged
+  resume check (stricter than the trainer's rule, on the noisiest setting yet).
+- **Checked (nothing on a GPU yet):** 362 tests pass locally and 369 with verl
+  installed, 7 of them new; verl composes both files' overrides into its full config
+  with the micro-batch sizes, gradient checkpointing and the offload flag where
+  expected; the re-grading behind `build_summary.py` reproduces the scores of a MATH
+  validation file; every earlier run file resolves to the hash it had.
+- **Revisit if:** Colab assigns an A100 with more memory; the user allows a smaller
+  vLLM share for the smoke test.
+
 ## Open questions
 
 - **Q1 (2026-11-25, P0) — Where is the git remote?** This directory is not a git
@@ -3817,4 +3905,8 @@ revisit it, phase ID (P0-P11).
   checkpointing) so that it might finish, which by the same estimate is still at the
   edge of 40 GB; (c) skip Colab. Claude recommends (a). Blocking for P6's step 2 only
   in that the user runs or approves it; the code must be on GitHub first either way.
+  Q43 and Q44 are still open.
+- **Q49, answered (2026-12-21):** the user: "Don't run it as is. Make a smoke-only
+  config for Colab ...", quoted in full in D-072, with the fallbacks in order: optimizer
+  offload, then no Colab and the smoke test as the first minutes of the P6 run on Modal.
   Q43 and Q44 are still open.

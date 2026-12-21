@@ -15,6 +15,10 @@ What it does:
   6. checks that every step logged every required metric and every validation saved its
      per-problem results. If not, the run has failed.
 
+A smoke test whose run file sets `stop_after_step` (D-072) is stopped by this script once
+that step is checkpointed and started again by it; the second launch resumes, and step 6
+also requires the resume check of that step to have passed.
+
 Outputs go to $RESULTS_DIR/raw/<run_id>/ (default: results/raw/<run_id>/). Re-running the
 same command resumes from the latest checkpoint.
 
@@ -31,6 +35,7 @@ import os
 import platform
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -43,7 +48,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 load_dotenv(REPO_ROOT / ".env", override=False)
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from mismatch_rl import gpu_usage, runconfig  # noqa: E402
+from mismatch_rl import gpu_usage, runconfig, selfstop  # noqa: E402
 from mismatch_rl.pins import installed_version, read_pins  # noqa: E402
 from mismatch_rl.provenance import git_info  # noqa: E402
 
@@ -163,6 +168,11 @@ def main() -> int:
     print(f"wandb      {wandb_mode()}: project {resolved['verl']['trainer.project_name']}, name {run_id}, "
           f"group {resolved['wandb']['group']}, tags {resolved['wandb']['tags']}")  # fmt: skip
     print(f"gpu rule   {runconfig.required_gpu(run) or 'any GPU (smoke test)'}")
+    if runconfig.is_reduced(run):
+        print("SMOKE ONLY reduced configuration, not its model's: it checks that the code runs. Its speed and memory")
+        print("           say nothing about a real run and go into no projection (DECISIONS.md D-072).")
+        for key, value in (run.get(runconfig.SMOKE_OVERRIDES) or {}).items():
+            print(f"           {key} = {value}")
     if resolved["condition"].get("requires_gpu"):
         print(f"           condition {resolved['condition']['id']} runs only on {resolved['condition']['requires_gpu']}")
     if args.dry_run:
@@ -269,6 +279,9 @@ def main() -> int:
         }
     ) + [f"hydra.run.dir={run_dir / 'hydra'}"]
     command = [sys.executable, "-m", "mismatch_rl.train", *overrides]
+    # A smoke test's resume test (D-072): this launch stops itself after that step.
+    stop_after = selfstop.wanted(run, run_dir, launch=len(meta["launches"]))
+    stopped = threading.Event()
 
     log_path = run_dir / "train.log"
     print(f"log        {log_path}")
@@ -284,12 +297,29 @@ def main() -> int:
             stderr=subprocess.STDOUT,
             text=True,
             errors="replace",
+            start_new_session=stop_after is not None,  # so that it can be stopped with all it started
         )
+        if stop_after is not None:
+
+            def watch() -> None:
+                while process.poll() is None:
+                    if selfstop.reached(run_dir, stop_after):
+                        stopped.set()
+                        selfstop.stop_group(process)
+                        return
+                    stopped.wait(2.0)
+
+            print(f"resume test: this launch stops itself once step {stop_after} is checkpointed, then the run starts again", flush=True)
+            threading.Thread(target=watch, daemon=True).start()
         for line in process.stdout:
             sys.stdout.write(line)
             sys.stdout.flush()
             log.write(line)
         code = process.wait()
+
+    if stopped.is_set():
+        print(f"resume test: stopped after step {stop_after}; starting the run again to resume from its checkpoint", flush=True)
+        os.execv(sys.executable, [sys.executable, *sys.argv])
 
     if pending := unsynced_wandb_dirs(run_dir):
         print(f"wandb      {len(pending)} offline segment(s) not uploaded yet; upload with:")
@@ -298,6 +328,8 @@ def main() -> int:
         run["total_steps"], resolved["verl"]["trainer.test_freq"], bool(resolved["verl"].get("trainer.val_before_train", True))
     )
     problems = check_complete(run_dir, run["total_steps"], val_steps)
+    if code == 0:
+        problems += selfstop.resume_problems(run, run_dir, launches=len(meta["launches"]))
     if code != 0:
         print(f"FAILED: training exited with code {code}")
     for problem in problems[:20]:
@@ -306,6 +338,9 @@ def main() -> int:
         return code or 1
     print(f"OK: {run['total_steps']} steps, every required metric logged at every step, "
           f"{len(val_steps)} validations saved per problem. {run_dir}")  # fmt: skip
+    if "stop_after_step" in run:
+        print(f"OK: resume test: stopped after step {run['stop_after_step']}, resumed from its checkpoint with the model and "
+              f"the optimizer restored; {selfstop.resume_line(selfstop.resume_check(run, run_dir))}")  # fmt: skip
     return 0
 
 
