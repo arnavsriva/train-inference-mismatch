@@ -2926,3 +2926,86 @@ ends belong here too.
 - **Follow-up:** D-073. The notebook's report now prints what the Drive cache holds of the
   model (each entry, what it links to, its size) and Drive's free space; the explanation
   is to be completed from that output.
+
+## O-066 — The Colab smoke test of the 1.5B port passed, resume included, on an 80 GB A100; and why the weights file of O-065 could not be read
+
+- **Date:** 2026-12-21
+- **Phase:** P6
+- **Run id(s):** `p6_smoke_colab_c1_qwen15b_math_s0`, launches 2 and 3 (launch 1 is O-065),
+  commit `1ba5aac`, Colab, one NVIDIA A100-SXM4-80GB (81,920 MiB, driver 580.82.07).
+  **SMOKE ONLY: the reduced configuration of D-072. None of these numbers is a result or
+  a measurement of a real run, and none goes into a projection.**
+- **What was seen** (the report cell of `notebooks/colab_p6_smoke.ipynb` as the user pasted
+  it; the run's files without checkpoints are on Drive under
+  `results/raw/p6_smoke_colab_c1_qwen15b_math_s0/`):
+  - **Passed.** "OK: 3 steps, every required metric logged at every step, 3 validations
+    saved per problem." `scripts/step_check.py`: 3 of 3 steps logged, every validation
+    with all 500 problems.
+  - **Resume test passed.** Launch 2 stopped itself after step 2 was checkpointed; launch 3
+    resumed from that checkpoint. The repeated validation of step 2: strict 0.396 then
+    0.396, flex 0.442 then 0.438 (difference 0.004, limit 0.01, not flagged). Restored:
+    model, optimizer, lr scheduler, rng, dataloader.
+  - **Validation, 500 MATH-500 problems, greedy, cut at 512 tokens in this test:**
+
+    | step | strict | flex | flex v1 | boxed |
+    |---|---|---|---|---|
+    | 0 | 0.390 | 0.440 | 0.440 | 0.548 |
+    | 2 | 0.396 | 0.442 | 0.442 | 0.550 |
+    | 3 | 0.390 | 0.432 | 0.432 | 0.540 |
+
+  - **Training, 8 prompts x 4 rollouts, cut at 512 tokens:** reward mean 0.125 at step 1
+    and at step 3, 0.1875 over the three steps; response length 453 then 488 tokens on
+    average, with 62.5% then 87.5% of the rollouts cut at the limit; entropy 0.395 then
+    0.564; gradient norm 0.2758 at step 1 and **0.0000 at step 3**.
+  - **Mismatch metrics were logged at every step** (recorded, not compared with anything):
+    mean |log ratio| 0.0089, k3 KL 0.0003, importance ratio p99 1.096 and max 1.27 to 1.30,
+    1.7% of tokens with |log ratio| above 0.1.
+  - **Memory:** trainer peak 28.8 GB allocated; the GPU's peak by nvidia-smi, vLLM
+    included, 52,499 MiB (51.3 GiB).
+  - **Time (for the record only):** 93.4 s a step on the wall clock; medians: generation
+    4.1 s, scoring 6.0 s, update 11.6 s, validation 21.4 s, saving a checkpoint 50.8 s.
+    GPU utilisation 11% on average.
+  - **The report's summary rebuild failed:** "step 0: results/validation_problems.parquet
+    is not the re-grade of its saved text; run scripts/regrade_validation.py".
+  - **The model in the Drive cache, as launch 1 left it:** nine of the ten files are links
+    to blobs that are there. `model.safetensors` links to
+    `blobs/f7aa8d665ab4...857b`, which is not there; the folder holds
+    `f7aa8d665ab4....incomplete` with 3,087,467,144 bytes, the file's full size. Drive
+    had 175.3 GiB free of 235.7.
+- **Possible explanation:**
+  - **O-065's unreadable weights file:** the download finished (the temporary file has the
+    full size), and the rename to its final name at the end of the download did not take
+    effect on the Drive mount, without an error from huggingface_hub; the link to the
+    final name was then written. Not a lack of space. Why the rename had no effect is not
+    known; the 0.5B model's 988 MB file went through the same steps in earlier sessions.
+    The launcher's check (D-073) now catches this state on any platform.
+  - **Memory:** this test would not have fit on the 40 GB A100 that Colab assigned in the
+    five earlier launches: the trainer alone peaked at 28.8 GB (26.8 GiB), and vLLM's 0.4
+    share of a 40 GiB card is 16 GiB. That agrees with the estimate in Q49 and D-072 and
+    is still an inference: the test has not run on a 40 GB card. On this card vLLM's share
+    was 32 GiB, so the 51.3 GiB peak is not what a 40 GB card would have shown.
+  - **Gradient norm of exactly 0 at step 3, the first step after the resume:** most likely
+    every advantage was 0. With 28 of the 32 rollouts cut off and a mean reward of 0.125
+    (4 of 32), the four complete rollouts are plausibly the four of one easy prompt, all
+    correct, and the other seven prompts' all wrong; GRPO's advantage is each reward minus
+    its prompt's mean, so all are 0 and the loss and its gradient are exactly 0. **Not
+    confirmed:** the per-rollout rewards are in the run's files on Drive and were not
+    read. A fault in the resume is the other candidate; the restore report and the equal
+    strict accuracy before and after say the weights were loaded, which does not rule out
+    a fault in the update.
+  - **Summary rebuild:** the notebook called `scripts/build_summary.py` without
+    `scripts/regrade_validation.py` before it; `scripts/modal_sync.py` runs both. An
+    omission in the notebook (Claude's), not a grading result. It means the re-grade has
+    not yet run on real MATH validation text; `colab_runner.ipynb` had the same omission
+    since D-056.
+- **Follow-up:**
+  - Both notebooks now run the re-grade before the summary. The first re-grade of real
+    MATH text is the sync of the Modal smoke test.
+  - After the real run's stop and relaunch at step 25 (D-070), the gradient norm of the
+    first steps after the resume must be above 0; at 64 prompts x 8 rollouts an all-zero
+    batch of advantages is not a plausible reading.
+  - The step-0 accuracy at the real limit of 2,048 tokens (O-064's follow-up) comes from
+    the Modal smoke test, not from this one.
+  - Before P8 uses `colab_runner.ipynb` again: decide whether its Hugging Face cache stays
+    on Drive. The 3 GB `.incomplete` file is still on the user's Drive; nothing was
+    deleted.

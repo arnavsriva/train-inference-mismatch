@@ -198,9 +198,9 @@ def test_the_colab_notebook_rebuilds_the_summary_after_each_run_and_skips_finish
     for source in code:
         compile(source, "cell", "exec")
     run_cell = code[-1]
-    launch, summary, status = (run_cell.index(f'sh([PY, "scripts/{name}.py"') for name in ("launch", "build_summary", "status"))
-    assert launch < summary < status  # in the loop, in this order
-    assert run_cell.index("if finished(config)") < launch and "aggregate" not in run_cell  # D-044: no aggregate.py
+    order = [run_cell.index(f'sh([PY, "scripts/{name}.py"') for name in ("launch", "regrade_validation", "build_summary", "status")]
+    assert order == sorted(order)  # in the loop, in this order: the summary is built on the re-grade's table (D-056)
+    assert run_cell.index("if finished(config)") < order[0] and "aggregate" not in run_cell  # D-044: no aggregate.py
 
 
 @pytest.mark.repo_files  # the notebook is not copied into the Modal image
@@ -220,3 +220,4 @@ def test_the_smoke_notebook_keeps_its_run_off_drive_and_tries_the_fallback_only_
     assert 'ignore_patterns("checkpoints")' in run_cell and "small_files(RAW_DIR / run_id, DRIVE_RESULTS" in report
     assert run_cell.index("if outcome[config] != OOM:") < run_cell.index("free_gpu()\nprint")  # the fallback only after out-of-memory
     assert "VERDICT" in report and "aggregate" not in report
+    assert report.index('sh([PY, "scripts/regrade_validation.py"])') < report.index('sh([PY, "scripts/build_summary.py"])')
