@@ -32,3 +32,6 @@ venv/
 # Prepared datasets (regenerated from the pinned dataset revision)
 data/
 .env
+
+# Claude Code's project rules stay on this machine (DECISIONS.md D-064)
+CLAUDE.md

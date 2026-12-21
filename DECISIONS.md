@@ -2841,6 +2841,31 @@ revisit it, phase ID (P0-P11).
   again (O-060: with the two stop tests the fit's multiplier is 1.149, which would add
   about $43 to the plan); the user reads a different credit from the dashboard.
 
+## D-064 — CLAUDE.md is no longer kept in git
+
+- **Date:** 2026-12-20
+- **Phase:** P5
+- **Decision:** the user asked to put `CLAUDE.md` in `.gitignore`. `.gitignore` now lists
+  it, and the user removes it from the index with `git rm --cached CLAUDE.md` (the file
+  was tracked, so the ignore line alone would change nothing). The file stays on this
+  machine, unchanged, and Claude Code goes on loading it; the rules in it are in force
+  as before.
+- **Why:** the user asked for it; no reason was given.
+- **What follows from it:**
+  1. The commits up to `150af6b` still hold the file as it was; this does not remove it
+     from the history or from the remote's past commits.
+  2. A fresh clone (a Colab runtime, another machine) no longer gets the file. Nothing
+     reads it as a file: code, configs and tests only cite it in comments and messages.
+  3. Changes to the rules are no longer recorded by git, so a change to a rule in
+     `CLAUDE.md` needs its own entry here, as hyperparameter changes already do.
+  4. `README.md` still calls `CLAUDE.md` the source of truth; a reader of the remote
+     will not find it there. Not changed, the user did not ask.
+- **Alternatives considered:** leaving it tracked (the state until now);
+  `.git/info/exclude` or `git update-index --skip-worktree`, which keep the committed
+  copy on the remote and only hide local edits (not what was asked).
+- **Revisit if:** a collaborator or a second machine needs the rules, or a script or
+  test comes to read the file.
+
 ## Open questions
 
 - **Q1 (2026-11-25, P0) — Where is the git remote?** This directory is not a git
