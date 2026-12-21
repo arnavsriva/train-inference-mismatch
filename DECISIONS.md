@@ -2733,6 +2733,114 @@ revisit it, phase ID (P0-P11).
   credit figure on the dashboard (the guard's figure is then replaced, with a decision
   entry); a smoke test's speed changes the projection.
 
+## D-062 — Modal cost is estimated as Modal's bill, $0.20 a launch + 1.12 x GPU-hours x the GPU's price; stops go through checked scripts; a local preflight, with the container's tests run in a copy of the image's files, precedes every launch
+
+- **Date:** 2026-12-19
+- **Phase:** P5
+- **Decision:** the user's instructions after the P5 smoke test ("Before P6, fix these
+  three things": billing overhead, stopping, startup failure), carried out as follows.
+  1. **Billed-cost formula.** Every dollar figure of `scripts/modal_budget.py` (worst
+     case, estimate from `--sec-per-step`, `--max-usd`, the caps, the 85% stop) is now an
+     estimate of what Modal bills:
+     `billed = fixed_per_launch + rate_multiplier x (GPU-hours x the GPU's price)`,
+     with GPU-hours = the launch's hours x its GPU count. Least squares over the three
+     H100 launches of this morning (O-058, O-059) gives fixed $0.1304 and multiplier
+     1.1144. Both are rounded up as the user asked: the multiplier to 1.12, the fixed
+     part to $0.20. At the next cent, $0.14, the formula is $0.06 under the second
+     bill; at $0.20 it is at or above all three. The numbers are in `modal/budget.yaml`
+     (`billed_cost`); `modal_budget.py --fit-billed H100` repeats the fit from the
+     ledger. For a GPU type with no bills of its own the multiplier is the larger of
+     1.12 and that type's own cores-and-memory ratio (1.19 on an A100-80GB), so no
+     launch is estimated below its container's rate.
+  2. **The ledger holds the estimate and the bill of each launch.** An approval records
+     the formula it was made with; settling writes `estimated_usd` (the formula at the
+     hours used) beside `actual_usd` (hours x the container's rate); `billed` records
+     hold Modal's bill. The three launches settled before the formula got an `estimated`
+     record each, appended. `results/modal_ledger.csv` has the columns
+     `estimated_billed_usd` and `billed_usd`. A settled launch counts at its estimate
+     until its bill is read, then at the bill.
+  3. **The plan is in `modal/budget.yaml` (`plan`)** and `modal_budget.py --projection`
+     costs it with the formula against the credit: the playbook's GPU-hours (D-060), and
+     the measured hours where a smoke test has given a speed (so far 0.5B C3). It
+     approves nothing.
+  4. **Stops.** `scripts/modal_stop.py --container ta-...` (the call is rescheduled; the
+     run resumes) and `--app ap-...` (final), and `scripts/modal_stop_all.py`, which
+     stops every running app named `mismatch-rl` and no other app of the workspace.
+     Each passes `--yes`, then checks in Modal's listing that what it stopped is gone,
+     and exits 1 with the reason if the stop is refused, fails, is accepted but not
+     carried out, or the listing cannot be read. The working commands, `modal container
+     stop --yes ta-...` and `modal app stop --yes ap-...`, are in README.md,
+     modal/README.md and CLAUDE.md, as the user asked. `modal_sync.py
+     --settle-unfinished` now refuses while the launch's app is running and counts a
+     cut-off launch's hours up to the time its app stopped, never past `--max-hours`.
+  5. **Preflight.** `scripts/modal_preflight.py`, run by `modal_launch.py` before it
+     records an approval or calls Modal (`--preflight-only` runs it alone): the files
+     `modal/app.py` sends to the image exist (the list is read from `app.py`); the
+     ledger is well formed and inside both caps and `results/modal_ledger.csv` is that
+     ledger; the run YAML is in `configs/runs/`, named after its run id, and resolves;
+     the pinned Modal CLI is there; **the tests the container will run pass first in a
+     temporary copy of exactly the files the image gets**; the budget approves. Tests
+     that need the checkout are marked `repo_files` (pytest.ini) and the container runs
+     `pytest -m "not repo_files"`. The launcher now needs pytest where it runs.
+- **Why:** (1) Modal billed 9% more than hours x rate for the smoke launches. The fit
+  shows where: the rate is right (1.1144 fitted against 1.119 for an H100 with 4 cores
+  and 40 GiB), and the difference is a fixed amount per launch, the time Modal bills
+  before a container's first record and after its last. (4) The first forced stop of
+  this morning was refused for want of `--yes` and the watcher went on as if it had
+  worked (O-058). (5) Two launches today started a container only to fail a test that
+  needed a file the image does not have: this morning's ledger table (O-058), and this
+  afternoon a test of the new preflight itself, which read `modal/app.py` (O-059).
+  Marking tests is not enough, because the mark can be forgotten, as it was the second
+  time; running the container's own test selection in a copy of the image's files
+  catches the unmarked case too, in five seconds and for nothing.
+- **Alternatives considered:** fixed part at the next cent, $0.14 (under one of the
+  three bills); a fixed part per container rather than per launch (closer to the cause,
+  but the user specified per launch, and the third launch, with two containers, was
+  billed less overhead than the second, with one); multiplying the container's rate
+  instead of the GPU's price (the same thing on an H100; the user specified the GPU's
+  price); skipping absent files inside the image's tests (what O-058's fix did: it
+  hides the check rather than making it where it can be made); a preflight that needs
+  no pytest (it could not run the container's tests); a CPU-only container for the stop
+  test (it would be a launch outside the budget guard and the run-file rule; the test
+  used the C3 smoke configuration on an H100 for about three minutes instead).
+- **Revisit if:** the 0.5B runs have bills: fit again (`--fit-billed H100`), since three
+  launches of at most 32 minutes say little about a 2-hour or a 15-hour one; a
+  multi-GPU launch is billed (the formula assumes cores and memory scale with GPUs, and
+  nothing has run on more than one); Modal's prices change (`modal billing rates`); a
+  test fails in a container that passed in the local copy.
+
+## D-063 — The user approves the projection made with the billed-cost formula; the budget rules of D-061 stand unchanged (answers Q45)
+
+- **Date:** 2026-12-19
+- **Phase:** P5
+- **Decision:** asked "Do you approve the projection, with the D-061 budget rules
+  unchanged?", the user answered "Approve". So:
+  1. The projection of O-059 is the plan of record: $1,689.76 at the playbook's hours
+     with the formula $0.20 a launch + 1.12 x GPU-hours x $4.29 (D-062), 89% of the
+     $1,900 of credit and about $80 past the $1,615 stop with what is already committed
+     ($4.77 once the stop tests were billed, O-060).
+  2. Nothing of D-061 changes. Main cap $130, for the 0.5B work on the H100. Caps for
+     the 1.5B grid and the 7B runs are proposed after their smoke tests give a speed.
+     Cut 1 stays a condition: the third seed of 1.5B C3 is launched last, and only if
+     the projection from measured speeds is under $1,615. Cut 2, shorter 7B runs, is
+     decided after the 7B smoke test. The core C1/C2/C4 comparison at 1.5B keeps 3 seeds.
+  3. The guard still refuses any launch that would take what is committed past $1,615
+     and says to stop and ask.
+  This approves a projection and the rules. It launches nothing: each launch still goes
+  through the preflight and the guard, and each new cap needs the user.
+- **Why:** the formula moved the plan by about $6 against D-060's figure, so the
+  conclusions of D-061 hold: the plan fits in the credit, passes the 85% line at the
+  playbook's hours, and comes under it with cut 1 once measured speeds replace the
+  playbook's. Only one row has a measured speed so far.
+- **Alternatives considered:** cutting 1.5B C3 to two seeds now (offered to the user;
+  it may prove unnecessary once the 1.5B smoke test gives a speed, and the third seed
+  is launched last in any case); raising the stop above 85% (the playbook's rule; not
+  proposed).
+- **Revisit if:** a smoke test gives a speed for C1 on the H100, for 1.5B or for 7B
+  (`plan` in `modal/budget.yaml` takes `measured_gpu_hours_each`); the formula is fitted
+  again (O-060: with the two stop tests the fit's multiplier is 1.149, which would add
+  about $43 to the plan); the user reads a different credit from the dashboard.
+
 ## Open questions
 
 - **Q1 (2026-11-25, P0) — Where is the git remote?** This directory is not a git
@@ -3237,3 +3345,14 @@ revisit it, phase ID (P0-P11).
   will reach it. A smoke run launched with `--attempt-hours 0.25` would reach its
   limit after about ten minutes and show the retry; about $2 on an H100. Not run:
   the user asked for the forced stop.
+- **Q45 (2026-12-19, P5) — Does the user approve the projection made with the billed-cost
+  formula (D-062, O-059)?** At the playbook's hours the plan is $1,689.76, and $1,694.89
+  with the $5.13 committed since the credit was read: 89% of $1,900 and $79.89 over the
+  $1,615 stop. With the measured speed for 0.5B C3 it is $1,667.93, $52.93 over. Without
+  the third seed of 1.5B C3 (cut 1): $1,617.81 and $1,590.86, the second $24.14 under
+  the stop. Proposed: nothing changes from D-061. Main cap stays $130; caps for 1.5B
+  and 7B after their smoke tests; the third 1.5B C3 seed is launched last and only if
+  the projection from measured speeds is under $1,615; the 7B cut is decided after the
+  7B smoke test. Waiting for the user. Q43 and Q44 are still open.
+- **Q45, answered (2026-12-19):** the user: "Approve". The projection stands and the
+  rules of D-061 are unchanged. Recorded in D-063.

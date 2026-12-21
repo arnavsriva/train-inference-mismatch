@@ -221,7 +221,7 @@ def test_c3_goes_to_an_h100_only():
 
 def test_a_launch_above_max_usd_is_refused():
     # 2.5 h on an A100 40GB is $6.52 at the worst.
-    with pytest.raises(mb.BudgetRefused, match=r"worst case \$6.52 .* is above --max-usd \$5.00"):
+    with pytest.raises(mb.BudgetRefused, match=r"worst-case bill \$6.52 .* is above --max-usd \$5.00; \$5.00 buys 1.92 h"):
         mb.evaluate(CHECK, "A100-40GB", 2.5, budget=BUDGET, ledger=[], max_usd=5.0)
     r = mb.evaluate(CHECK, "A100-40GB", 2.5, budget=BUDGET, ledger=[], max_usd=7.0)
     assert r["max_usd"] == 7.0 and r["worst_case_usd"] == pytest.approx(6.52, abs=0.01)
@@ -303,7 +303,9 @@ def test_modals_bill_replaces_hours_times_rate_once_the_launch_is_settled(ledger
     assert [r["event"] for r in mb.read_ledger()] == ["approved", "launched", "started", "billed", "settled", "billed"]
 
 
-def test_a_line_is_reconciled_with_modals_bill_for_launches_without_an_app_id(ledger):
+def test_a_line_is_reconciled_with_modals_bill_for_launches_without_an_app_id(ledger, monkeypatch):
+    # The clock is fixed: the reconciliation below covers launches approved up to a named day.
+    monkeypatch.setattr(mb, "now", lambda: mb.dt.datetime(2026, 12, 19, 12, tzinfo=mb.dt.timezone.utc))
     old = mb.approve(CHECK, "A100-40GB", 2.5)
     mb.claim(old["approval_id"])
     mb.settle(old["approval_id"], 1.0)  # $2.61 by hours x rate
@@ -321,19 +323,17 @@ def test_a_line_is_reconciled_with_modals_bill_for_launches_without_an_app_id(le
     assert mb.committed(mb.read_ledger()) == pytest.approx(2.95)
 
 
-def test_the_repo_ledger_adds_up():
-    """Every record names an approval or a line; each launch is settled at most once."""
-    ledger = mb.read_ledger(mb.LEDGER_FILE)
-    approvals = {r["approval_id"] for r in ledger if r["event"] == "approved"}
-    for r in ledger:
-        assert r["event"] in ("approved", "launched", "started", "settled", "billed", "reconciled")
-        assert r["event"] == "reconciled" or r["approval_id"] in approvals
-    settled = [r["approval_id"] for r in ledger if r["event"] == "settled"]
-    assert len(settled) == len(set(settled))
+@pytest.mark.repo_files
+def test_the_repo_ledger_adds_up_and_its_table_is_that_ledger():
+    """The launcher's preflight check, on the repository's own files: every record names an
+    approval or a line, each launch is settled at most once, both lines are inside their
+    caps, and results/modal_ledger.csv is what write_csv gives for modal/ledger.jsonl now."""
+    import modal_preflight
+
+    assert mb.REPO_LEDGER_FILE.exists() and mb.CSV_FILE.exists()
+    assert modal_preflight.ledger_problems() == []
     budget = mb.load_budget(mb.BUDGET_FILE)
-    assert budget["attempt_hours"] == 8
-    for line in (mb.MAIN, mb.FALLBACK):
-        assert 0 <= mb.committed(ledger, line) <= mb.line_cap(budget, line)
+    assert budget["attempt_hours"] == 8 and budget["credit"]["stop_fraction"] == 0.85 and budget["total_cap_usd"] == 130.0
 
 
 # --- The credit stop, the estimate from a measured speed, and the ledger as a table (D-061) ---
@@ -368,7 +368,7 @@ def test_a_launch_is_estimated_from_measured_seconds_per_step():
     r = mb.evaluate(CHECK, "A100-40GB", 2.5, budget=budget, ledger=[], sec_per_step=36.0, max_usd=4.0)
     assert (r["estimate_hours"], r["estimate_usd"], r["sec_per_step"]) == (1.25, 3.26, 36.0)
     assert r["worst_case_usd"] == pytest.approx(6.52, abs=0.01)  # the reservation is still the worst case
-    with pytest.raises(mb.BudgetRefused, match=r"estimated \$3.26 .* is above --max-usd \$3.00"):
+    with pytest.raises(mb.BudgetRefused, match=r"estimated bill \$3.26 .* is above --max-usd \$3.00"):
         mb.evaluate(CHECK, "A100-40GB", 2.5, budget=budget, ledger=[], sec_per_step=36.0, max_usd=3.0)
     with pytest.raises(mb.BudgetRefused, match="does not fit in --max-hours 1.0"):
         mb.evaluate(CHECK, "A100-40GB", 1.0, budget=budget, ledger=[], sec_per_step=36.0)
@@ -396,18 +396,106 @@ def test_the_ledger_table_has_one_row_per_launch_and_one_per_reconciliation(ledg
     assert mb.LEDGER_FILE != mb.REPO_LEDGER_FILE
 
 
-def test_the_repo_table_is_the_repo_ledger():
-    """results/modal_ledger.csv is what write_csv gives for modal/ledger.jsonl now."""
-    import csv
+# --- Cost is an estimate of Modal's bill: fixed per launch + multiplier x GPU-hours x price (D-062) ---
 
-    if not (mb.CSV_FILE.exists() and mb.REPO_LEDGER_FILE.exists()):
-        pytest.skip("the ledger is not part of the Modal image")
-    with open(mb.CSV_FILE, newline="") as f:
-        table = list(csv.DictReader(f))
-    rows = mb.ledger_rows(mb.read_ledger(mb.REPO_LEDGER_FILE))
-    assert len(table) == len(rows)
-    for got, want in zip(table, rows):
-        assert got["run_id"] == want["run_id"] and got["cost_source"] == want["cost_source"]
-        assert float(got["cost_usd"]) == pytest.approx(want["cost_usd"])
-    budget = mb.load_budget(mb.BUDGET_FILE)
-    assert budget["credit"]["stop_fraction"] == 0.85 and budget["total_cap_usd"] == 130.0
+FITTED = {**BUDGET, "billed_cost": {"fixed_per_launch_usd": 0.20, "rate_multiplier": 1.30}}
+H100_HOUR = 0.001097 * 3600  # $3.9492
+
+
+def test_without_a_fit_the_formula_is_hours_times_the_containers_rate():
+    assert mb.billed_terms(BUDGET, "H100") == (0.0, pytest.approx(mb.hourly_rate(BUDGET, "H100") / H100_HOUR))
+    assert mb.billed_estimate(BUDGET, "H100", 2, 3.0) == pytest.approx(3.0 * mb.hourly_rate(BUDGET, "H100", 2))
+
+
+def test_the_guard_estimates_the_bill_with_the_fitted_formula():
+    assert mb.billed_terms(FITTED, "H100") == (0.20, 1.30)
+    assert mb.billed_estimate(FITTED, "H100", 1, 2.0) == pytest.approx(0.20 + 1.30 * 2.0 * H100_HOUR)
+    # GPU-hours are hours x GPUs; the fixed part is per launch, not per GPU.
+    assert mb.billed_estimate(FITTED, "H100", 4, 2.0) == pytest.approx(0.20 + 1.30 * 8.0 * H100_HOUR)
+    r = mb.evaluate(CHECK, "A100-40GB", 2.5, budget=FITTED, ledger=[])
+    assert (r["billed_fixed_usd"], r["billed_multiplier"], r["gpu_hourly_usd"]) == (0.20, 1.30, 2.0988)
+    assert r["worst_case_usd"] == pytest.approx(0.20 + 1.30 * 2.5 * 2.0988, abs=0.01)  # 7.02, not 2.5 h x $2.61 = 6.52
+    with pytest.raises(mb.BudgetRefused, match=r"worst-case bill \$7.02 \(\$0.20 \+ 1.3 x 1 x 2.5 h x \$2.10/A100-40GB-hour\) is above --max-usd \$7.00"):
+        mb.evaluate(CHECK, "A100-40GB", 2.5, budget=FITTED, ledger=[], max_usd=7.0)
+
+
+def test_the_multiplier_is_never_below_what_cores_and_memory_add():
+    low = {**BUDGET, "billed_cost": {"fixed_per_launch_usd": 0.20, "rate_multiplier": 1.01}}
+    container = mb.hourly_rate(BUDGET, "L4") / (0.000222 * 3600)  # 1.64 on an L4
+    assert mb.billed_terms(low, "L4") == (0.20, pytest.approx(container))
+    assert mb.billed_estimate(low, "L4", 1, 1.0) == pytest.approx(0.20 + mb.hourly_rate(BUDGET, "L4"))
+
+
+def test_a_settled_launch_holds_its_estimate_and_then_modals_bill(ledger, monkeypatch):
+    monkeypatch.setattr(mb, "load_budget", lambda path=None: FITTED)
+    record = mb.approve(CHECK, "A100-40GB", 2.5)
+    aid = record["approval_id"]
+    mb.claim(aid)
+    mb.record_started(aid, "ap-1", "fc-1")
+    settled = mb.settle(aid, 1.0, attempts=1, ended="finished")
+    assert settled["estimated_usd"] == pytest.approx(0.20 + 1.30 * 2.0988, abs=0.01) == 2.93
+    assert settled["actual_usd"] == 2.61  # hours x the container's rate, kept beside it
+    assert mb.cost_of(record, mb.read_ledger()) == (2.93, "estimated")
+    mb.record_billed(aid, 2.80)
+    assert mb.cost_of(record, mb.read_ledger()) == (2.8, "billed")
+    row = mb.ledger_rows(mb.read_ledger())[0]
+    assert (row["hours_x_rate_usd"], row["estimated_billed_usd"], row["billed_usd"], row["cost_usd"]) == (2.61, 2.93, 2.8, 2.8)
+
+
+def test_a_launch_settled_before_the_formula_gets_its_estimate_added(ledger):
+    old = {"event": "approved", "approval_id": "old", "run_id": "r", "gpu": "H100", "n_gpus": 1, "time_utc": "2026-12-19T09:00:00+00:00",
+           "max_hours": 1.0, "hourly_usd": 4.8, "worst_case_usd": 4.8}  # fmt: skip
+    for r in (old, {"event": "started", "approval_id": "old", "app_id": "ap-1", "time_utc": "2026-12-19T09:00:01+00:00"},
+              {"event": "settled", "approval_id": "old", "actual_hours": 0.5, "actual_usd": 2.4, "time_utc": "2026-12-19T10:00:00+00:00"}):  # fmt: skip
+        mb.append_ledger(r)
+    assert mb.estimate_for(old, 0.5) is None and mb.estimated_of(old, mb.read_ledger()) is None
+    assert mb.cost_of(old, mb.read_ledger()) == (2.4, "settled")
+    added = mb.estimate_settled(FITTED)
+    assert [r["approval_id"] for r in added] == ["old"] and added[0]["event"] == "estimated"
+    assert added[0]["estimated_usd"] == pytest.approx(0.20 + 1.30 * 0.5 * H100_HOUR, abs=0.01)
+    assert mb.cost_of(old, mb.read_ledger()) == (added[0]["estimated_usd"], "estimated")
+    assert mb.estimate_settled(FITTED) == []  # once
+
+
+def test_the_fit_is_least_squares_of_the_bill_on_gpu_hours_times_price():
+    ledger = []
+    for i, (hours, billed) in enumerate([(0.0, 0.1), (1.0, 0.1 + 1.2 * H100_HOUR), (2.0, 0.1 + 2.4 * H100_HOUR)]):
+        aid = f"a{i}"
+        ledger += [
+            {"event": "approved", "approval_id": aid, "run_id": "r", "gpu": "H100", "n_gpus": 1},
+            {"event": "settled", "approval_id": aid, "actual_hours": hours, "actual_usd": 0.0},
+            {"event": "billed", "approval_id": aid, "billed_usd": billed},
+        ]
+    ledger.append({"event": "approved", "approval_id": "unbilled", "run_id": "r", "gpu": "H100"})
+    fit = mb.fit_billed(ledger, BUDGET, "H100")
+    assert (fit["fixed_usd"], fit["multiplier"]) == (pytest.approx(0.1), pytest.approx(1.2)) and len(fit["points"]) == 3
+    assert mb.fit_billed(ledger, BUDGET, "L4") is None
+    assert (mb.round_up(0.1304, 0.1), mb.round_up(1.1144, 0.01), mb.round_up(0.2, 0.1)) == (0.2, 1.12, 0.2)
+
+
+def test_the_plan_is_costed_with_the_formula_against_the_credit():
+    budget = {**FITTED, "credit": CREDIT, "plan": [
+        {"name": "a", "gpu": "H100", "launches": 3, "gpu_hours_each": 4.0, "measured_gpu_hours_each": 2.0},
+        {"name": "b", "gpu": "H100", "n_gpus": 2, "launches": 1, "gpu_hours_each": 16.0, "cut": 1},
+        {"name": "smoke", "allowance_usd": 10.0},
+    ]}  # fmt: skip
+    p = mb.projection(budget, [])
+    a, b, smoke = p["rows"]
+    assert a["usd"] == pytest.approx(3 * (0.20 + 1.30 * 4.0 * H100_HOUR)) and a["usd_measured"] == pytest.approx(3 * (0.20 + 1.30 * 2.0 * H100_HOUR))
+    # Two GPUs for 8 hours are 16 GPU-hours, and one launch: one fixed part.
+    assert b["usd"] == b["usd_measured"] == pytest.approx(0.20 + 1.30 * 16.0 * H100_HOUR) and b["gpu_hours"] == 16.0
+    assert (smoke["usd"], smoke["usd_measured"]) == (10.0, 10.0)
+    assert (p["stop_usd"], p["credit_usd"], p["spent_usd"]) == (85.0, 100.0, 0)
+
+
+@pytest.mark.repo_files
+def test_the_repo_formula_covers_every_bill_it_was_fitted_to():
+    budget, ledger = mb.load_budget(mb.BUDGET_FILE), mb.read_ledger(mb.REPO_LEDGER_FILE)
+    fixed, multiplier = mb.billed_terms(budget, "H100")
+    assert (fixed, multiplier) == (0.20, 1.12)
+    fit = mb.fit_billed(ledger, budget, "H100")
+    fitted_to = budget["billed_cost"]["least_squares"]["launches"]
+    points = [p for p in fit["points"] if p["approval_id"] in fitted_to]
+    assert len(points) == len(fitted_to) == 3
+    for p in points:
+        assert fixed + multiplier * p["base_usd"] >= p["billed_usd"] - 0.005

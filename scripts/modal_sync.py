@@ -34,6 +34,7 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 import modal_budget  # noqa: E402
 import modal_fetch  # noqa: E402
+import modal_stop  # noqa: E402
 from modal_launch import modal_command  # noqa: E402
 
 HOURLY_REPORT_DAYS = 7  # Modal's limit for an hourly report; a daily one may span 31 days
@@ -95,8 +96,25 @@ def open_approvals(ledger: list[dict], now: dt.datetime) -> list[dict]:
     return todo
 
 
-def settle_from_attempts(approval: dict, attempts: list[dict], force: bool = False) -> str:
-    """Settle one launch from its attempt records, if they say it has ended. Returns what happened."""
+def app_stop(app_id: str | None) -> tuple[bool, dt.datetime | None]:
+    """Is this app still running, and when did it stop (None if Modal no longer lists it)?"""
+    if app_id is None:
+        return False, None
+    for row in modal_stop.listing("app", "list", "--limit", "0"):
+        if modal_stop.field(row, "app_id") == app_id:
+            stopped_at = modal_stop.field(row, "stopped_at")
+            running = str(modal_stop.field(row, "state") or "").lower() != modal_stop.STOPPED
+            return running, dt.datetime.fromisoformat(stopped_at).astimezone(dt.timezone.utc) if stopped_at else None
+    return False, None
+
+
+def settle_from_attempts(approval: dict, attempts: list[dict], force: bool = False, cut_off_at: dt.datetime | None = None) -> str:
+    """Settle one launch from its attempt records, if they say it has ended. Returns what happened.
+
+    With `force`, a launch whose last container left no final record is settled too. Its
+    last record is then that container's start, so its hours run to `cut_off_at` (when
+    its app was stopped), and never past the approval's --max-hours.
+    """
     aid = approval["approval_id"]
     summary = modal_budget.attempts_summary(attempts, aid)
     if summary is None:
@@ -104,9 +122,15 @@ def settle_from_attempts(approval: dict, attempts: list[dict], force: bool = Fal
     if summary["ended"] not in modal_budget.ATTEMPT_FINAL and not force:
         state = f"attempt {summary['attempts']} " + ("is running or was cut off" if summary["ended"] is None else f"ended ({summary['ended']}) and resumes")
         return f"not settled: {state}; pass --settle-unfinished once the app has stopped"
-    hours = round(summary["hours"], 3)
-    record = modal_budget.settle(aid, hours, attempts=summary["attempts"], ended=summary["ended"], hours_from="modal_attempts.jsonl")
-    return f"settled: {hours} h in {summary['attempts']} container(s), ended {summary['ended']}; hours x rate ${record['actual_usd']:.2f}"
+    hours, source = summary["hours"], "modal_attempts.jsonl"
+    if summary["ended"] not in modal_budget.ATTEMPT_FINAL and cut_off_at is not None:
+        first = min(dt.datetime.fromisoformat(r["time_utc"]) for r in attempts if r.get("approval_id") == aid)
+        hours = max(hours, min((cut_off_at - first).total_seconds() / 3600, approval["max_hours"]))
+        source = "modal_attempts.jsonl, to the time the app stopped"
+    hours = round(hours, 3)
+    record = modal_budget.settle(aid, hours, attempts=summary["attempts"], ended=summary["ended"], hours_from=source)
+    cost = f"estimated bill ${record['estimated_usd']:.2f}" if "estimated_usd" in record else f"hours x rate ${record['actual_usd']:.2f}"
+    return f"settled: {hours} h in {summary['attempts']} container(s), ended {summary['ended']}; {cost}"
 
 
 def main() -> int:
@@ -114,7 +138,7 @@ def main() -> int:
     parser.add_argument("run_ids", nargs="*", help="default: every run with a launch that is not settled or not fully billed")
     parser.add_argument("--no-fetch", action="store_true", help="use the logs already in results/raw/")
     parser.add_argument("--no-summary", action="store_true", help="do not re-grade and rebuild results/summary.parquet")
-    parser.add_argument("--settle-unfinished", action="store_true", help="settle a launch whose last container left no final record (the app must have stopped)")
+    parser.add_argument("--settle-unfinished", action="store_true", help="settle a launch whose last container left no final record, up to the time its app stopped (refused while the app runs)")
     args = parser.parse_args()
 
     now = modal_budget.now()
@@ -129,8 +153,18 @@ def main() -> int:
             print(f"{run_id}: fetched into {modal_fetch.run_dir(run_id)}" + (f"; not on the Volume (yet): {missing}" if missing else ""))
         attempts = read_attempts(run_id)
         for approval in (a for a in todo if a["run_id"] == run_id):
-            if not any(r["event"] == "settled" and r["approval_id"] == approval["approval_id"] for r in modal_budget.read_ledger()):
-                print(f"  {approval['approval_id']}  {settle_from_attempts(approval, attempts, args.settle_unfinished)}")
+            if any(r["event"] == "settled" and r["approval_id"] == approval["approval_id"] for r in modal_budget.read_ledger()):
+                continue
+            cut_off_at = None
+            if args.settle_unfinished:
+                # Only a launch whose app has stopped: a running one is still spending.
+                app_id = modal_budget.app_of(approval["approval_id"], ledger)
+                running, stopped_at = app_stop(app_id)
+                if running:
+                    print(f"  {approval['approval_id']}  not settled: its app {app_id} is still running; stop it first (python scripts/modal_stop.py --app {app_id})")
+                    continue
+                cut_off_at = stopped_at or now
+            print(f"  {approval['approval_id']}  {settle_from_attempts(approval, attempts, args.settle_unfinished, cut_off_at)}")
 
     ledger = modal_budget.read_ledger()
     settled = {r["approval_id"] for r in ledger if r["event"] == "settled"}

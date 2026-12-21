@@ -2507,3 +2507,147 @@ ends belong here too.
   step: about 2.2 to 2.4 hours and $10.50 to $11.50 a run, $63 to $69 for six, inside
   the $123.16 left on the main line. C1 on the H100 has not been run; CLAUDE.md asks
   for its own smoke test first. Q43.
+
+## O-059 — Modal's bill for the three P5 launches is $4.45 and fits $0.13 + 1.114 x GPU-hours x $4.29; two stop-test launches (about $0.68): the first failed a test in its container, the second was stopped by both new scripts
+
+- **Date:** 2026-12-19
+- **Phase:** P5
+- **Run id(s):** p5_smoke_c3_qwen05b_gsm8k_s0, p5_smoke_c3stop_qwen05b_gsm8k_s0,
+  p5_stoptest_c3_qwen05b_gsm8k_s0 (the same configuration, made only to be stopped;
+  not a result). All main line, one H100.
+- **What was seen** (`modal billing report --start 2026-12-19 -r h --show-resources`,
+  read at 19:29 UTC, unchanged since 10:02; `modal/ledger.jsonl`;
+  `python scripts/modal_budget.py --fit-billed H100`, `--status`, `--projection`):
+  - **The three launches of this morning, final bills.**
+
+    | Launch | Run | Containers | Hours recorded | H100 | CPU | Memory | Billed | Hours x rate | Formula (D-062) |
+    |---|---|---|---|---|---|---|---|---|---|
+    | 97415b3fd019 | p5_smoke_c3 (tests failed) | 1 | 0.011 | $0.136 | $0.006 | $0.010 | $0.15 | $0.05 | $0.25 |
+    | 8a7a402e7f96 | p5_smoke_c3 (20 steps) | 1 | 0.308 | $1.491 | $0.073 | $0.111 | $1.68 | $1.48 | $1.68 |
+    | 2df99aaab4ef | p5_smoke_c3stop (stopped, resumed) | 2 | 0.530 | $2.335 | $0.114 | $0.174 | $2.62 | $2.54 | $2.75 |
+    | Total | | 4 | 0.849 | $3.96 | $0.19 | $0.30 | **$4.45** | $4.07 | $4.68 |
+
+  - **The fit.** Billed against GPU-hours x $4.29: fixed $0.1304, multiplier 1.1144
+    (least squares, three points; residuals -$0.03, +$0.07, -$0.04). The multiplier is
+    what 4 cores and 40 GiB add to an H100's price (1.119), so the hourly rate in
+    `budget.yaml` was right. The 9% of O-058 is the fixed part. Modal billed the H100
+    for 114, 1,251 and 1,960 seconds where the containers' own records span 40, 1,109
+    and 1,889: 74, 142 and 71 seconds more. Rounded up for the guard: $0.20 and 1.12.
+  - **Stop-test launch 1, d419e45afbe9: failed in its container.** Container start
+    19:42:03 UTC; the test suite there ended 19:42:51 with 3 failed, 342 passed, 4
+    deselected; the run was not started. The three were tests of the new preflight,
+    written an hour earlier, which read `modal/app.py`: not in the image
+    (`FileNotFoundError: /repo/modal/app.py`). The local preflight of that moment
+    passed, because it did not yet run the container's tests. The container was still
+    listed at 19:43:33, 42 seconds after the function had returned; `modal_stop.py
+    --container` then exited 0 and the app shows stopped at 19:43:39. No replacement
+    came, as the call had already ended. 0.013 h recorded; estimated bill $0.26.
+  - **The fix, and what it shows.** The preflight now copies exactly the paths `app.py`
+    sends into a temporary folder and runs the container's `pytest -m "not repo_files"`
+    there. With the faulty tests it fails in 5 seconds; with them fixed it passes, one
+    test file left to the container for want of torch.
+  - **Stop-test launch 2, 1e10d09eac66: both scripts on a live run.** Preflight passed
+    (six checks). Container start 19:48:25; the container's tests passed and the run
+    was started at 19:49:25. `modal_stop_all.py --dry-run` listed the app and stopped
+    nothing (exit 0). `modal_stop.py --container ta-01MA7XJ8F6KW1DCCCEZVJHY2SR` at
+    19:49:55: the container recorded `interrupted` at 19:50:03, the script saw it gone
+    and exited 0 at 19:50:09, and a new container (ta-01MA7XNGDPQ5M21MQQA1N5P1HR)
+    recorded its start at 19:50:12 and started the run again at 19:50:14.
+    `modal_stop_all.py` at 19:50:50: "stopped ap-bbIoupK4CLqE2ZPSjLooVe", "all 1 app(s)
+    stopped; nothing of mismatch-rl is running", exit 0 at 19:51:09; Modal lists the app
+    as stopped at 19:51:06 with no containers. Run again: "nothing to stop", exit 0. No
+    training step ran. `modal_sync.py` without `--settle-unfinished` did not settle it
+    ("ended (interrupted) and resumes"); with it, 0.045 h in 2 containers, estimated
+    bill $0.42. The rebuilt summary is identical (4,472 rows).
+  - **Refusals of the stop scripts, without Modal cost:** `modal_stop.py --container
+    ta-01DOESNOTEXIST`: "STOP FAILED: no running container ...", exit 1. The cases of a
+    refused stop, a stop accepted and not carried out, and a listing that cannot be
+    read are unit tests (`tests/test_modal_stop.py`), not seen on Modal.
+  - **Total.** Five launches today: $4.45 billed for the first three, $0.68 estimated
+    for the two stop tests, whose bill Modal had not reported by 19:53. $5.13 committed
+    since the credit was read at $1,900; main line $7.52 of $130.
+  - **The guard refusing** (through `modal_launch.py`; nothing recorded, ledger 109
+    lines before and after): 1 h on an H100 with `--max-usd 4`: "worst-case bill $5.00
+    ($0.20 + 1.12 x 1 x 1.0 h x $4.29/H100-hour) is above --max-usd $4.00; $4.00 buys
+    0.79 h"; from 25.2 s a step with `--max-usd 1.50`: "estimated bill $2.07 ... is
+    above --max-usd $1.50".
+  - **Projection with the formula** ($0.20 + 1.12 x GPU-hours x $4.29; D-060's table
+    used $4.80 an H100-hour and came to $1,619 before smoke tests):
+
+    | Workload | GPU | Launches | GPU-hours | Billed, playbook hours | Billed, measured hours |
+    |---|---|---|---|---|---|
+    | 0.5B C3 x 3 seeds | H100 | 3 | 12.66 | $61.43 | $34.47 |
+    | 0.5B C1-H100 x 3 seeds | H100 | 3 | 12.66 | $61.43 | not measured |
+    | 1.5B C1, C2, C4 x 3 seeds | H100:2 | 9 | 144 | $693.69 | not measured |
+    | 1.5B C3, seeds 0 and 1 | H100:2 | 2 | 32 | $154.15 | not measured |
+    | 1.5B C3, seed 2 (cut 1) | H100:2 | 1 | 16 | $77.08 | not measured |
+    | 7B C1 and C2 | H100:4 | 2 | 120 | $576.98 | not measured |
+    | Smoke tests still to run (a guess) | | | | $65.00 | |
+    | Plan | | 20 | 337.3 | $1,689.76 | $1,662.80 |
+    | Plan and the $5.13 committed | | | | $1,694.89 | $1,667.93 |
+    | Against the $1,615 stop | | | | $79.89 over | $52.93 over |
+    | Without cut 1's row, and the $5.13 | | | | $1,617.81, $2.81 over | $1,590.86, $24.14 under |
+
+    The formula moves the plan by about $6: the fixed part is 20 x $0.20 and the
+    multiplier is the old rate. The plan is 89% of the $1,900 at the playbook's hours.
+- **Possible explanation:** the fixed part: a container is billed from before its first
+  record (start, image, Volume) and stays up for a while after its function returns.
+  The second is seen directly here: launch d419e45afbe9's container was listed 42
+  seconds after its call had ended. A container that is stopped has no such tail, which
+  would be why the third launch of the morning, with two containers, was billed less
+  extra than the second, with one. Not checked against Modal's documentation.
+- **Not shown:** a bill for a launch longer than 32 minutes or on more than one GPU; a
+  stop that Modal refuses (unit-tested only); the 8-hour limit (Q44).
+- **Follow-up:** `python scripts/modal_sync.py --no-summary` once Modal reports the
+  19:00 hour, for the two stop tests' bills; fit again when the 0.5B runs are billed;
+  Q45 (the user's approval of the projection).
+
+## O-060 — The two stop-test launches were billed $0.32, not the $0.68 estimated; five launches today cost $4.77; a container that is stopped is billed no extra time
+
+- **Date:** 2026-12-19
+- **Phase:** P5
+- **Run id(s):** p5_stoptest_c3_qwen05b_gsm8k_s0 (launches d419e45afbe9 and
+  1e10d09eac66); with p5_smoke_c3_qwen05b_gsm8k_s0 and p5_smoke_c3stop_qwen05b_gsm8k_s0
+  for the totals.
+- **What was seen** (`python scripts/modal_sync.py --no-summary --no-fetch` at 00:44 UTC
+  on 2026-12-20; `modal billing report --start 2026-12-19 -r h --show-resources`;
+  `python scripts/modal_budget.py --status`, `--fit-billed H100`, `--projection`):
+
+  | Launch | How it ended | Hours recorded | Billed | Formula | H100 seconds billed | Seconds in the containers' records |
+  |---|---|---|---|---|---|---|
+  | d419e45afbe9 | tests failed; its idle container was then stopped | 0.013 | $0.12 | $0.26 | 92 | 48 |
+  | 1e10d09eac66 | container stopped, replaced, app stopped | 0.045 | $0.20 | $0.42 | 147 | 149 |
+
+  - **Totals.** Five launches on 2026-12-19: $0.15, $1.68, $2.62, $0.12, $0.20 =
+    **$4.77** billed, against $5.36 by the formula and $4.35 by hours x rate. Main line
+    $7.16 of $130; $4.77 committed since the credit was read at $1,900.
+  - **The formula in force covers all five bills** ($0.20 + 1.12 x GPU-hours x $4.29):
+    it is above four of them by $0.10 to $0.22 and equal to the second ($1.68).
+  - **Fitted again over the five:** fixed $0.0596, multiplier 1.1494. Rounded up the
+    same way ($0.10, 1.15) it would be $0.06 under the second bill, so it does not
+    replace what is in force. The two new points are launches of under three minutes
+    that were stopped.
+  - **Where the fixed part comes from.** The launch whose containers were both stopped
+    was billed for 147 seconds of H100 where its records span 149: nothing extra, and
+    nothing before the first record either. The launch whose function returned by
+    itself was billed 44 seconds more than its records, and its container was seen
+    listed 42 seconds after the return (O-059) until it was stopped. This morning's
+    launches that ended by themselves were billed 74 and 142 seconds more.
+  - **Projection with the final figure:** $1,694.53 at the playbook's hours ($79.53
+    over the $1,615 stop), $1,667.57 with the measured 0.5B C3 speed ($52.57 over);
+    without cut 1's row $1,617.45 ($2.45 over) and $1,590.50 ($24.50 under).
+  - Nothing of this project is running (`modal_stop_all.py --dry-run`: "nothing to stop").
+  - **A test that depended on the day, caught by the preflight.** After 00:00 UTC
+    `test_a_line_is_reconciled_with_modals_bill_for_launches_without_an_app_id` failed:
+    it approved a launch "now" and reconciled through the fixed day 2026-12-19. The
+    preflight's local run of the container's tests reported it ("tests FAILED") with
+    nothing launched; in a container it would have ended the launch as this morning's
+    did. The test's clock is now fixed. Both suites pass (314 and 321).
+- **Possible explanation:** the fixed part is the time a container stays up after its
+  function returns, before Modal scales it down: about a minute, at $4.80 an hour about
+  $0.08 to $0.19 a launch. A stopped container has no such time. What made the second
+  launch of the morning 142 seconds rather than about 75 is not known.
+- **Follow-up:** the idle time could be shortened in `modal/app.py` (Modal's scale-down
+  setting); not done and not looked up, as it is worth cents a launch. Fit again when
+  the 0.5B runs are billed: a multiplier of 1.15 rather than 1.12 would add about $43
+  to the plan (D-063).

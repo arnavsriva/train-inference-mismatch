@@ -198,7 +198,10 @@ def train(config: str, git_info: dict, approval_id: str, hours: dict) -> int:
     )
     if attempt == 1:
         print("[modal] running tests on the pinned stack", flush=True)
-        tests = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"], cwd="/repo", env=env)
+        # Tests marked repo_files need the repository checkout (the ledger, results/, the
+        # notebook), which is not in the image: the launcher's preflight runs those checks on
+        # the launching machine instead (scripts/modal_preflight.py, DECISIONS.md D-062).
+        tests = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-m", "not repo_files"], cwd="/repo", env=env)
         if tests.returncode != 0:
             print("[modal] tests failed on this image; not starting the run", flush=True)
             record("end", reason="tests_failed", exit_code=tests.returncode)
@@ -232,7 +235,7 @@ def main():
 
     print(
         f"approval {approval['approval_id']}: {approval['run_id']} on {approval['n_gpus']} x {approval['gpu']}, "
-        f"timeout {approval['max_hours']} h, worst case ${approval['worst_case_usd']:.2f}"
+        f"at most {approval['max_hours']} h, worst-case bill ${approval['worst_case_usd']:.2f}"
     )
     # spawn, not remote: a call made with remote() belongs to this client, and Modal cancels
     # it about two minutes after the client goes quiet (a laptop going to sleep is enough,

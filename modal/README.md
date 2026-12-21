@@ -14,8 +14,8 @@ first (see CLAUDE.md). Spending is tracked on two budget lines with separate cap
   ids. Fallback runs use `A100-80GB` only, to keep the hardware the same as the Colab grid.
 
 ```
-budget.yaml    the caps, the credit and its 85% stop, Modal's prices, container size per GPU, hours per container,
-               exceptions and fallback batches
+budget.yaml    the caps, the credit and its 85% stop, Modal's prices, the billed-cost formula, the planned work,
+               container size per GPU, hours per container, exceptions and fallback batches
 ledger.jsonl   every approval, launch, settlement and bill, append only; each names its budget line
                (the same as a table, one row per launch: results/modal_ledger.csv, written by modal_budget.py)
 app.py         the Modal app: the pinned stack on NVIDIA's CUDA 13.0 image; runs scripts/launch.py
@@ -29,14 +29,35 @@ python scripts/modal_sync.py <run_id>
 python scripts/modal_budget.py --status
 ```
 
-`modal_launch.py` asks `modal_budget.py` first. The launch is refused if the run does not
-belong on Modal, if the GPU type is not the one its rule allows, if its worst case (hourly
-rate x `--max-hours`) is above `--max-usd`, if it does not fit in what is left of its
+**Preflight (D-062).** `modal_launch.py` first runs `scripts/modal_preflight.py` on this
+machine, and stops there if a check fails: nothing is recorded, Modal is not called.
+`--preflight-only` runs the checks alone. They are: every file `app.py` sends to the image
+exists; `ledger.jsonl` is well formed and inside both caps, and `results/modal_ledger.csv`
+is that ledger; the run YAML is in `configs/runs/`, named after its run id, and resolves;
+the pinned Modal CLI is there; the tests the container will run pass here first, in a
+temporary copy of exactly the files the image gets; the budget approves. A check that
+needs files of the checkout belongs in the preflight, never in the image: in `tests/`
+such a test is marked `repo_files`, and the container's own test run leaves those out. A
+test that reaches for such a file without the mark fails in the local copy, before
+anything is paid for. The launcher therefore needs `pytest` and `pyyaml` where it runs
+(test files that need the GPU stack are left to the container and named in the output).
+
+**Budget.** The launch is refused if the run does not
+belong on Modal, if the GPU type is not the one its rule allows, if its worst case is
+above `--max-usd`, if it does not fit in what is left of its
 line's cap, or if it would take what has been committed since the credit was read
 ($1,900 on 2026-12-19) past 85% of it: the guard then says to stop and ask the user
-(D-060, D-061). With `--sec-per-step <measured seconds>` the launch is also estimated,
-(steps x seconds + 0.25 h) x the hourly rate, and `--max-usd` is checked against that
-estimate instead of the worst case. `app.py` cannot be started on its own: it needs the approval id the launcher
+(D-060, D-061). Every cost is an estimate of what Modal will bill (D-062):
+
+    billed = $0.20 a launch + 1.12 x GPU-hours x the GPU's price ($4.29 an H100-hour)
+
+fitted to Modal's bills for three launches and rounded up (`billed_cost` in
+`budget.yaml`; `modal_budget.py --fit-billed H100` prints the fit and how each bill
+compares). The worst case is the formula at `--max-hours`. With `--sec-per-step <measured
+seconds>` the launch is also estimated, the formula at (steps x seconds + 0.25 h), and
+`--max-usd` is checked against that estimate instead of the worst case.
+`modal_budget.py --projection` costs the planned work (`plan` in `budget.yaml`) the same
+way and compares it with the credit. `app.py` cannot be started on its own: it needs the approval id the launcher
 passes it. Inside the container `scripts/launch.py` applies the GPU rule again (D-019): a
 grid run starts only on an A100, or on the type its YAML names with `allow_gpu`.
 
@@ -50,7 +71,7 @@ all, counted on the wall clock from its first container's start. One container r
 at most 8 hours (`attempt_hours` in `budget.yaml`; `--attempt-hours` can lower it). Five
 minutes before that the run is stopped and Modal starts the same call in a new container,
 where `launch.py` resumes from the latest checkpoint. A container that is preempted or
-stopped (`modal container stop <id>`) is replaced the same way. A run that fails by itself
+stopped (`python scripts/modal_stop.py --container ta-...`) is replaced the same way. A run that fails by itself
 is not started again. Launching the same config again by hand also resumes.
 
 **The Volume `mismatch-rl`.**
@@ -65,11 +86,28 @@ hf/, data/                model and dataset caches
 
 Checkpoints stay on the Volume: the last two and every 100th step (D-024).
 
+**Stopping (D-062).** Use the scripts: they pass `--yes`, check that what they stopped is
+gone, and exit non-zero with the reason otherwise.
+
+```bash
+python scripts/modal_stop.py --container ta-...   # one container; Modal reruns its call and the run resumes
+python scripts/modal_stop.py --app ap-...         # one app, for good
+python scripts/modal_stop_all.py [--dry-run]      # emergency: every running app named mismatch-rl
+```
+
+The Modal commands behind them are `modal container stop --yes ta-...` and `modal app stop
+--yes ap-...`. `--yes` is required: without it Modal asks for confirmation and, with no
+terminal, aborts with exit code 1 and stops nothing (O-058). Ids come from `modal
+container list`, `modal app list` or the `started` records of `ledger.jsonl`. Apps of
+other projects in the workspace are never touched. After an app is stopped its launch has
+no final record: settle it with `python scripts/modal_sync.py <run_id> --settle-unfinished`.
+
 **Cost.** `modal_sync.py` copies the logs back, settles each ended launch with the hours
 in `modal_attempts.jsonl`, records what Modal billed for the launch's app (`modal billing
 report`), and rebuilds `results/summary.parquet` with `regrade_validation.py` and
-`build_summary.py`. Once a launch has a bill, the bill is what counts against the cap, not
-hours x rate. Modal reports whole hours only, so run it again a few hours after a run ends.
+`build_summary.py`. A settled launch holds the formula's estimate for the hours it used
+(`estimated_usd`); once it has a bill, the bill is what counts against the cap. The
+ledger and its table keep both (`estimated_billed_usd`, `billed_usd`). Modal reports whole hours only, so run it again a few hours after a run ends.
 Launches made before 2026-12-19 have no app id in the ledger; each line carries one
 `reconciled` record for them instead (O-057). `modal_budget.py --settle` still settles a
 launch by hand. Before a batch, compare the prices in `budget.yaml` with `modal billing

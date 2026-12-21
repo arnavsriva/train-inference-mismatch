@@ -25,7 +25,8 @@ configs/runs/         one YAML per run: id, phase, condition, model, seed, steps
 src/mismatch_rl/      library code (metrics, trainer hook, run logging, config resolution,
                       learning-curve fit)
 scripts/              env_check.py, launch.py, wandb_sync.py, build_summary.py, plot_mismatch.py,
-                      plot_training.py, modal_budget.py, modal_launch.py, modal_fetch.py, modal_sync.py,
+                      plot_training.py, modal_budget.py, modal_preflight.py, modal_launch.py, modal_fetch.py,
+                      modal_sync.py, modal_stop.py, modal_stop_all.py,
                       make_grid.py, status.py, quicklook.py, build_resume_checks.py
 notebooks/            colab_runner.ipynb
 modal/                Modal app, budget rules and spending ledger
@@ -213,12 +214,37 @@ the launcher stops with an error.
 ```bash
 python scripts/modal_launch.py --config configs/runs/<run_id>.yaml --gpu H100 --max-hours 2.5 --max-usd 12
 python scripts/modal_sync.py <run_id>           # logs back, ledger settled with Modal's bill, summary rebuilt
+python scripts/modal_budget.py --projection     # the planned Modal work, costed, against the credit
 ```
 
-The launcher refuses unless `scripts/modal_budget.py` approves: the run must belong on
-Modal, and its worst-case cost must be within `--max-usd` and fit in the cap of its budget
-line in `modal/budget.yaml`. It also refuses a launch that would take spending past 85% of
-the Modal credit recorded there. A container runs for at most 8 hours; a longer run, or one
+The launcher first runs a local preflight (`scripts/modal_preflight.py`; `--preflight-only`
+runs it alone): the files the image needs, the ledger and its table, the run config, the
+Modal CLI, the container's tests run in a copy of the image's files, and the budget. If any check fails nothing is recorded and Modal is not called.
+The budget check is `scripts/modal_budget.py`: the run must belong on Modal, and its
+worst-case cost must be within `--max-usd` and fit in the cap of its budget line in
+`modal/budget.yaml`. Cost is an estimate of what Modal will bill: $0.20 a launch plus
+1.12 x GPU-hours x the GPU's price, fitted to Modal's bills (D-062). It also refuses a
+launch that would take spending past 85% of the Modal credit recorded there.
+
+Stopping. Both commands exit non-zero with the reason if the stop is refused or fails,
+and check afterwards that what they stopped is gone:
+
+```bash
+python scripts/modal_stop.py --container ta-...   # this container; the run resumes in a new one
+python scripts/modal_stop.py --app ap-...         # this app, for good
+python scripts/modal_stop_all.py                  # emergency: every running app of this project
+```
+
+The Modal commands behind them work only with `--yes`. Without it Modal asks for
+confirmation, aborts with exit code 1 when there is no terminal, and stops nothing:
+
+```bash
+modal container stop --yes ta-...
+modal app stop --yes ap-...
+```
+
+After stopping an app, settle its launch: `python scripts/modal_sync.py <run_id> --settle-unfinished`.
+ A container runs for at most 8 hours; a longer run, or one
 whose container is stopped, resumes in a new container from its latest checkpoint. The
 ledger is `modal/ledger.jsonl`; `results/modal_ledger.csv` is the same as a table.
 There are two lines. The main line ($130) is for multi-GPU runs, FP8 (C3) and the listed

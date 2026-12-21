@@ -97,8 +97,8 @@ def test_a_launch_that_is_still_running_is_not_settled(world, monkeypatch, capsy
     record = launch()
     write_attempts(world["tmp"], record["approval_id"], [
         ("start", 1, "2026-12-19T12:00:00+00:00", {}),
-        ("end", 1, "2026-12-19T20:00:00+00:00", {"reason": "attempt_limit", "exit_code": 4}),
-        ("start", 2, "2026-12-19T20:01:00+00:00", {}),
+        ("end", 1, "2026-12-19T13:00:00+00:00", {"reason": "attempt_limit", "exit_code": 4}),
+        ("start", 2, "2026-12-19T13:01:00+00:00", {}),
     ])  # fmt: skip
     monkeypatch.setattr(ms, "report_for", lambda since, today: pytest.fail("no bill is read for an unsettled launch"))
     assert sync(monkeypatch, "--no-summary") == 0
@@ -106,10 +106,33 @@ def test_a_launch_that_is_still_running_is_not_settled(world, monkeypatch, capsy
     assert mb.cost_of(record, mb.read_ledger())[1] == "worst case"
     assert "not settled: attempt 2 is running or was cut off" in capsys.readouterr().out
     assert world["scripts"] == []
-    # Once the app has stopped, the user can settle it with what the records show.
+    # Not while its app is running: it is still spending.
+    monkeypatch.setattr(ms, "app_stop", lambda app_id: (True, None))
+    assert sync(monkeypatch, "--no-summary", "--settle-unfinished") == 0
+    assert "its app ap-1 is still running; stop it first" in capsys.readouterr().out
+    assert not [r for r in mb.read_ledger() if r["event"] == "settled"]
+    # Once the app has stopped, it is settled up to that time: the last container left
+    # only its start record, 1 h 01 min in, and ran for 29 minutes more.
+    stopped = mb.dt.datetime.fromisoformat("2026-12-19T13:30:00+00:00")
+    monkeypatch.setattr(ms, "app_stop", lambda app_id: (False, stopped))
     monkeypatch.setattr(ms, "report_for", lambda since, today: {"ap-1": 30.0})
     assert sync(monkeypatch, "--no-summary", "--settle-unfinished") == 0
-    assert next(r for r in mb.read_ledger() if r["event"] == "settled")["actual_hours"] == pytest.approx(8.017, abs=0.001)
+    settled = next(r for r in mb.read_ledger() if r["event"] == "settled")
+    assert settled["actual_hours"] == 1.5 and settled["hours_from"] == "modal_attempts.jsonl, to the time the app stopped"
+
+
+def test_a_cut_off_launch_is_never_settled_past_its_approved_hours():
+    approval = {"approval_id": "a", "max_hours": 2.5, "hourly_usd": 2.0, "run_id": "r"}
+    attempts = [{"approval_id": "a", "event": "start", "attempt": 1, "time_utc": "2026-12-19T12:00:00+00:00"}]
+    summary = mb.attempts_summary(attempts, "a")
+    assert summary["hours"] == 0.0 and summary["ended"] is None
+    seen = {}
+    original, mb.settle = mb.settle, lambda aid, hours, **details: seen.update(hours=hours) or {"actual_usd": 0.0}
+    try:
+        ms.settle_from_attempts(approval, attempts, force=True, cut_off_at=mb.dt.datetime.fromisoformat("2026-12-21T12:00:00+00:00"))
+    finally:
+        mb.settle = original
+    assert seen["hours"] == 2.5
 
 
 def test_a_bill_read_too_soon_is_read_again_later(world, monkeypatch):
@@ -121,7 +144,7 @@ def test_a_bill_read_too_soon_is_read_again_later(world, monkeypatch):
     ])  # fmt: skip
     monkeypatch.setattr(ms, "report_for", lambda since, today: {})
     assert sync(monkeypatch, "--no-summary") == 0  # Modal's report has nothing for the app yet
-    assert mb.cost_of(record, mb.read_ledger())[1] == "settled"
+    assert mb.cost_of(record, mb.read_ledger())[1] == "estimated"  # the estimate counts until the bill is read
     monkeypatch.setattr(ms, "report_for", lambda since, today: {"ap-1": 1.0})
     assert sync(monkeypatch, "--no-summary") == 0
     assert mb.cost_of(record, mb.read_ledger()) == (1.0, "billed")

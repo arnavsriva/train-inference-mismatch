@@ -39,6 +39,13 @@ C4 C1 + truncated importance sampling
   scripts/modal_budget.py, and each one is logged with its reason in
   OBSERVATIONS.md.
 - Never launch on Modal without scripts/modal_budget.py approving the cost.
+- Stopping on Modal: use scripts/modal_stop.py --container ta-... (the run resumes
+  in a new container) or --app ap-... (the run ends), and in an emergency
+  scripts/modal_stop_all.py, which stops every running app of this project. They
+  exit non-zero with the reason if a stop is refused or fails; a stop counts only
+  when its exit code is 0. The commands behind them work only WITH --yes:
+  `modal container stop --yes ta-...` and `modal app stop --yes ap-...`. Without
+  --yes Modal asks for confirmation, aborts and stops nothing.
 - Never edit results by hand. Figures come only from results/summary.parquet.
 - Smoke test (20 steps) before any full run.
 

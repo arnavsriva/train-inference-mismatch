@@ -6,8 +6,9 @@
 #   fallback  single-GPU runs moved from Colab because Colab could not supply an A100
 
 # Main line: the total it may commit, summed over modal/ledger.jsonl as, for each launch,
-# what Modal billed for it once that is recorded, else hours x rate once settled, else its
-# worst case (hourly rate x --max-hours); plus the line's reconciliation with Modal's bill.
+# what Modal billed for it once that is recorded, else the estimate of that bill for the
+# hours it used once settled, else its worst case (the estimate at --max-hours; `billed_cost`
+# below); plus the line's reconciliation with Modal's bill.
 # $30 until 2026-12-19 (D-017); raised by the user to $130 for the 0.5B work on the H100:
 # two smoke tests, C3 x 3 and C1-H100 x 3 reserved at 3 hours each, one rerun (D-061). The
 # caps for the 1.5B grid and the 7B runs are set when their smoke tests give a speed.
@@ -39,6 +40,71 @@ rates:
     H100: 0.00119167
   cpu_core_per_second: 0.00001314     # physical core
   memory_gib_per_second: 0.00000222
+
+# What Modal bills for a launch, estimated (D-062). Every dollar figure of the guard uses it:
+#     billed = fixed_per_launch_usd + rate_multiplier x (GPU-hours x the GPU's price above)
+# Fitted by least squares to Modal's bills for the three launches of 2026-12-19, all on one
+# H100 (`python scripts/modal_budget.py --fit-billed H100`; OBSERVATIONS.md O-059):
+#     launch          GPU-hours   billed
+#     97415b3fd019    0.011       $0.15
+#     8a7a402e7f96    0.308       $1.68
+#     2df99aaab4ef    0.530       $2.62   (two containers)
+# The fit is fixed $0.1304, multiplier 1.1144. Both are rounded up: the multiplier to the
+# next hundredth, the fixed part to the next ten cents, because at the next cent ($0.14)
+# the formula is $0.06 under the second bill; at $0.20 it is at or above all three. The
+# fixed part is the time Modal bills before a container's first record and after its last
+# (74 to 142 seconds on these launches). The multiplier is what the container's 4 cores and
+# 40 GiB add to the H100's price (1.119): the hourly rate itself was right. For a GPU type
+# without bills of its own the guard uses the larger of this multiplier and that type's own
+# cores-and-memory ratio. Three launches, none longer than 32 minutes, none on more than
+# one GPU: fit again when the 0.5B runs have bills.
+billed_cost:
+  fitted_on: "2026-12-19"
+  gpu: H100
+  fixed_per_launch_usd: 0.20
+  rate_multiplier: 1.12
+  least_squares: {fixed_usd: 0.1304, multiplier: 1.1144, launches: [97415b3fd019, 8a7a402e7f96, 2df99aaab4ef]}
+
+# The Modal work still planned, for `python scripts/modal_budget.py --projection`. GPU-hours
+# each are the playbook's (D-060): about $50 for three 0.5B runs and 16 and 60 H100-hours
+# for a 1.5B and a 7B run, at its $3.95 an H100-hour. `measured_gpu_hours_each` replaces
+# them where a smoke test on that hardware has given a speed. `cut: 1` marks what the
+# playbook cuts first. This block is a projection only: it approves nothing.
+plan:
+  - name: 0.5B C3 x 3 seeds
+    gpu: H100
+    launches: 3
+    gpu_hours_each: 4.22
+    # 300 steps x 25.2 s (p5_smoke_c3_qwen05b_gsm8k_s0, O-058) + 0.25 h outside the steps
+    measured_gpu_hours_each: 2.35
+  - name: 0.5B C1-H100 x 3 seeds
+    gpu: H100
+    launches: 3
+    gpu_hours_each: 4.22     # C1 has not run on an H100
+  - name: 1.5B C1, C2, C4 x 3 seeds
+    gpu: H100
+    n_gpus: 2
+    launches: 9
+    gpu_hours_each: 16
+  - name: 1.5B C3, seeds 0 and 1
+    gpu: H100
+    n_gpus: 2
+    launches: 2
+    gpu_hours_each: 16
+  - name: 1.5B C3, seed 2 (cut 1)
+    gpu: H100
+    n_gpus: 2
+    launches: 1
+    gpu_hours_each: 16
+    cut: 1
+  - name: 7B C1 and C2, 1 seed
+    gpu: H100
+    n_gpus: 4
+    launches: 2
+    gpu_hours_each: 60
+  # A guess (D-060: about $70 for every smoke test), less the $4.45 the C3 smoke test took.
+  - name: smoke tests still to run
+    allowance_usd: 65.0
 
 # What a container asks for besides its GPUs, per GPU: a run on H100:2 gets 8 cores and
 # 80 GiB, on H100:4 16 cores and 160 GiB (D-059). The P1 smoke run used 26 GB of RAM on

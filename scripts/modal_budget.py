@@ -3,7 +3,18 @@
 
     python scripts/modal_budget.py --config configs/runs/<run_id>.yaml --gpu H100 --max-hours 2.5 [--max-usd 12] [--sec-per-step 22]
     python scripts/modal_budget.py --status
+    python scripts/modal_budget.py --projection
+    python scripts/modal_budget.py --fit-billed H100
     python scripts/modal_budget.py --settle <approval_id> --actual-hours 1.2
+
+Every dollar figure the guard checks is an estimate of what Modal will BILL (D-062):
+
+    fixed_per_launch + rate_multiplier x (GPU-hours x the GPU's price)
+
+with the two numbers in modal/budget.yaml `billed_cost`, fitted to Modal's bills for the
+launches that have one (--fit-billed prints the fit) and rounded up. GPU-hours are the
+launch's hours x its GPU count. The multiplier is never below what the container's cores
+and memory add to the GPU's price.
 
 A launch is approved only if all of these hold (rules and prices: modal/budget.yaml):
   1. the run belongs on Modal. Main line: multi-GPU, or FP8 (condition C3, H100 only), or
@@ -12,11 +23,12 @@ A launch is approved only if all of these hold (rules and prices: modal/budget.y
      name its reason and the OBSERVATIONS.md entry that records it, and the GPU must be the
      fallback GPU, A100-80GB (DECISIONS.md D-020). Nothing else goes to Modal (CLAUDE.md);
   2. the GPU type has a price in modal/budget.yaml;
-  3. its worst case, hourly rate x --max-hours, fits in what is left of its line's cap
-     (the two lines have separate caps), and in --max-usd if that is given. With
-     --sec-per-step, a measured speed, the launch is also estimated: (the run's steps x
-     seconds per step + overhead) x hourly rate; --max-usd is then checked against that
-     estimate, and a launch whose estimate does not fit in --max-hours is refused;
+  3. its worst case, the billed-cost formula at --max-hours, fits in what is left of its
+     line's cap (the two lines have separate caps), and in --max-usd if that is given.
+     With --sec-per-step, a measured speed, the launch is also estimated: the formula at
+     (the run's steps x seconds per step + overhead) hours; --max-usd is then checked
+     against that estimate, and a launch whose estimate does not fit in --max-hours is
+     refused;
   4. it does not take what has been committed since the credit was last read past 85% of
      that credit (modal/budget.yaml `credit`): the playbook's stop-and-ask line.
      --max-hours is
@@ -28,15 +40,18 @@ Without --record this only reports. With --record an approval is appended to
 modal/ledger.jsonl and its id printed; modal/app.py refuses to start without a fresh,
 unused approval id. The ledger is append only, and every record in it names its budget
 line (records from before the fallback line existed belong to the main line). After a run,
---settle replaces its worst case with the hours it actually ran, which frees the difference;
-scripts/modal_sync.py does that from the run's own attempt records and then records what
-Modal billed for the launch's app, which is the cost that counts from then on.
+--settle replaces its worst case with the formula at the hours it actually ran, which frees
+the difference; scripts/modal_sync.py does that from the run's own attempt records and then
+records what Modal billed for the launch's app, which is the cost that counts from then on.
+A launch so has both amounts in the ledger: the estimate and the bill.
 
 Ledger events: approved, launched (the approval was claimed), started (the Modal app and
-function call ids), settled (hours x the approval's rate), billed (Modal's bill for the
-app), reconciled (a budget line's difference between Modal's bill and the ledger, for
-launches made before app ids were recorded). results/modal_ledger.csv is the same ledger
-as a table, one row per launch, rewritten from the JSON lines whenever they change.
+function call ids), settled (the hours used; `estimated_usd` by the formula, `actual_usd`
+hours x the container's rate), estimated (the formula applied to a launch settled before
+the formula existed), billed (Modal's bill for the app), reconciled (a budget line's
+difference between Modal's bill and the ledger, for launches made before app ids were
+recorded). results/modal_ledger.csv is the same ledger as a table, one row per launch,
+rewritten from the JSON lines whenever they change.
 """
 
 from __future__ import annotations
@@ -64,8 +79,8 @@ REPO_LEDGER_FILE = LEDGER_FILE  # the table below is written for this ledger onl
 CSV_FILE = REPO_ROOT / "results" / "modal_ledger.csv"
 CSV_COLUMNS = [
     "approval_id", "run_id", "budget_line", "gpu", "n_gpus", "approved_utc", "max_hours", "hourly_usd", "worst_case_usd",
-    "max_usd", "estimate_usd", "app_id", "containers", "ended", "actual_hours", "hours_x_rate_usd", "billed_usd",
-    "cost_usd", "cost_source",
+    "max_usd", "estimate_usd", "app_id", "containers", "ended", "actual_hours", "hours_x_rate_usd",
+    "estimated_billed_usd", "billed_usd", "cost_usd", "cost_source",
 ]  # fmt: skip
 OBSERVATIONS_FILE = REPO_ROOT / "OBSERVATIONS.md"
 APPROVAL_VALID_MINUTES = 60
@@ -123,8 +138,8 @@ def ledger_rows(ledger: list[dict]) -> list[dict]:
             "hourly_usd": a["hourly_usd"], "worst_case_usd": a["worst_case_usd"], "max_usd": a.get("max_usd"),
             "estimate_usd": a.get("estimate_usd"), "app_id": app_of(a["approval_id"], ledger),
             "containers": settled.get("attempts"), "ended": settled.get("ended"), "actual_hours": settled.get("actual_hours"),
-            "hours_x_rate_usd": settled.get("actual_usd"), "billed_usd": billed[-1]["billed_usd"] if billed else None,
-            "cost_usd": usd, "cost_source": source,
+            "hours_x_rate_usd": settled.get("actual_usd"), "estimated_billed_usd": estimated_of(a, ledger),
+            "billed_usd": billed[-1]["billed_usd"] if billed else None, "cost_usd": usd, "cost_source": source,
         })  # fmt: skip
     for r in (r for r in ledger if r["event"] == "reconciled"):
         rows.append({
@@ -165,6 +180,106 @@ def hourly_rate(budget: dict, gpu: str, n_gpus: int = 1) -> float:
     return per_second * 3600
 
 
+def gpu_hourly(budget: dict, gpu: str) -> float:
+    """Modal's price for one GPU of this type for an hour, without the container's cores and memory."""
+    prices = budget["rates"]["gpu_per_second"]
+    if gpu not in prices:
+        raise BudgetRefused(f"no price for GPU {gpu!r} in modal/budget.yaml (known: {sorted(prices)})")
+    return prices[gpu] * 3600
+
+
+def billed_terms(budget: dict, gpu: str, n_gpus: int = 1) -> tuple[float, float]:
+    """The billed-cost formula's two numbers: USD per launch, and the multiplier on GPU-hours x
+    the GPU's price (budget.yaml `billed_cost`, D-062).
+
+    The multiplier is never below what the container's cores and memory add to the GPU's
+    price, so a GPU type the fit was not made on is not estimated below its own rate.
+    Without a `billed_cost` block the formula is hours x the container's rate.
+    """
+    fit = budget.get("billed_cost") or {}
+    container = hourly_rate(budget, gpu, n_gpus) / (gpu_hourly(budget, gpu) * n_gpus)
+    return float(fit.get("fixed_per_launch_usd", 0.0)), max(float(fit.get("rate_multiplier", 0.0)), container)
+
+
+def billed_estimate(budget: dict, gpu: str, n_gpus: int, hours: float) -> float:
+    """What Modal is expected to bill for a launch that runs `hours` on `n_gpus` GPUs."""
+    fixed, multiplier = billed_terms(budget, gpu, n_gpus)
+    return fixed + multiplier * n_gpus * hours * gpu_hourly(budget, gpu)
+
+
+def estimate_for(approval: dict, hours: float) -> float | None:
+    """The formula at `hours`, with the numbers the launch was approved with; None for an
+    approval made before the formula (it has none)."""
+    if approval.get("billed_multiplier") is None:
+        return None
+    gpu_hours = approval.get("n_gpus", 1) * hours
+    return approval["billed_fixed_usd"] + approval["billed_multiplier"] * gpu_hours * approval["gpu_hourly_usd"]
+
+
+def estimated_of(approval: dict, ledger: list[dict]) -> float | None:
+    """The estimate of the bill for the hours a launch used, if the ledger has one: written
+    when it was settled, or added afterwards as an `estimated` record."""
+    events = [r for r in ledger if r.get("approval_id") == approval["approval_id"]]
+    settled = next((r for r in events if r["event"] == "settled"), None)
+    if settled and settled.get("estimated_usd") is not None:
+        return settled["estimated_usd"]
+    later = [r for r in events if r["event"] == "estimated"]
+    return later[-1]["estimated_usd"] if later else None
+
+
+def fit_billed(ledger: list[dict], budget: dict, gpu: str) -> dict | None:
+    """Least squares of Modal's bill on GPU-hours x the GPU's price, over the launches on
+    `gpu` that are settled and have a bill of their own. None with fewer than two."""
+    points = []
+    for a in (r for r in ledger if r["event"] == "approved" and r["gpu"] == gpu):
+        events = [r for r in ledger if r.get("approval_id") == a["approval_id"]]
+        settled = next((r for r in events if r["event"] == "settled"), None)
+        billed = [r for r in events if r["event"] == "billed"]
+        if settled and billed:
+            base = a.get("n_gpus", 1) * settled["actual_hours"] * a.get("gpu_hourly_usd", gpu_hourly(budget, gpu))
+            points.append({"approval_id": a["approval_id"], "run_id": a["run_id"], "base_usd": base, "billed_usd": billed[-1]["billed_usd"]})
+    if len(points) < 2:
+        return None
+    n = len(points)
+    mx, my = sum(p["base_usd"] for p in points) / n, sum(p["billed_usd"] for p in points) / n
+    sxx = sum((p["base_usd"] - mx) ** 2 for p in points)
+    if sxx == 0:
+        return None
+    multiplier = sum((p["base_usd"] - mx) * (p["billed_usd"] - my) for p in points) / sxx
+    return {"gpu": gpu, "fixed_usd": my - multiplier * mx, "multiplier": multiplier, "points": points}
+
+
+def round_up(value: float, step: float) -> float:
+    return round(math.ceil(value / step - 1e-9) * step, 10)
+
+
+def projection(budget: dict, ledger: list[dict]) -> dict:
+    """The plan in budget.yaml `plan`, costed with the billed-cost formula, against the credit.
+
+    A row is launches x GPU-hours each, or an allowance in dollars. `usd` uses the
+    playbook's hours; `usd_measured` the measured hours where a row has them, else the same.
+    """
+    rows = []
+    for item in budget.get("plan") or []:
+        if "allowance_usd" in item:
+            rows.append({**item, "launches": 0, "gpu_hours": 0.0, "usd": item["allowance_usd"], "usd_measured": item["allowance_usd"]})
+            continue
+        n_gpus, launches = int(item.get("n_gpus", 1)), int(item["launches"])
+        cost = lambda gpu_hours: launches * billed_estimate(budget, item["gpu"], n_gpus, gpu_hours / n_gpus)  # noqa: E731
+        measured = item.get("measured_gpu_hours_each")
+        rows.append({
+            **item, "gpu_hours": item["gpu_hours_each"] * launches, "usd": cost(item["gpu_hours_each"]),
+            "usd_measured": cost(item["gpu_hours_each"] if measured is None else measured),
+        })  # fmt: skip
+    stop = credit_stop(budget)
+    return {
+        "rows": rows,
+        "spent_usd": spent_since(ledger, stop[1]) if stop else None,
+        "stop_usd": stop[0] if stop else None,
+        "credit_usd": budget["credit"]["remaining_usd"] if stop else None,
+    }
+
+
 def line_of(record: dict) -> str:
     """The budget line of a ledger record. Records written before D-020 have none: main."""
     return record.get("budget_line", MAIN)
@@ -176,14 +291,16 @@ def line_cap(budget: dict, line: str) -> float:
 
 def cost_of(approval: dict, ledger: list[dict]) -> tuple[float, str]:
     """What one approval counts for, and why: Modal's bill for its app if that is recorded
-    and the launch is settled, else hours x rate if settled, else its worst case."""
+    and the launch is settled; else, if settled, the estimate of that bill for the hours it
+    used (hours x rate for a launch from before the formula); else its worst case."""
     events = [r for r in ledger if r.get("approval_id") == approval["approval_id"]]
     settled = next((r for r in events if r["event"] == "settled"), None)
     billed = [r for r in events if r["event"] == "billed"]
     if settled and billed:
         return billed[-1]["billed_usd"], "billed"
     if settled:
-        return settled["actual_usd"], "settled"
+        estimated = estimated_of(approval, ledger)
+        return (estimated, "estimated") if estimated is not None else (settled["actual_usd"], "settled")
     return approval["worst_case_usd"], "worst case"
 
 
@@ -307,7 +424,12 @@ def evaluate(
     n_gpus = int(resolved["verl"].get("trainer.n_gpus_per_node", 1)) * int(resolved["verl"].get("trainer.nnodes", 1))
     rate = hourly_rate(budget, gpu, n_gpus)
     cpu_cores, memory_gib = container_size(budget, n_gpus)
-    worst_case = rate * max_hours
+    # Every dollar figure below is an estimate of Modal's bill (D-062).
+    fixed, multiplier = billed_terms(budget, gpu, n_gpus)
+    price = gpu_hourly(budget, gpu)
+    per_hour = multiplier * n_gpus * price
+    how = f"${fixed:.2f} + {multiplier:.4g} x {n_gpus} x {{hours}} h x ${price:.2f}/{gpu}-hour"
+    worst_case = billed_estimate(budget, gpu, n_gpus, max_hours)
     estimate_hours = estimate = None
     if sec_per_step is not None:
         # From a measured speed: the run's steps, plus what a run spends outside them.
@@ -315,7 +437,7 @@ def evaluate(
             raise BudgetRefused(f"--sec-per-step must be positive, got {sec_per_step}")
         steps = int(resolved["run"]["total_steps"])
         estimate_hours = steps * sec_per_step / 3600 + float(budget.get("overhead_hours", 0.0))
-        estimate = estimate_hours * rate
+        estimate = billed_estimate(budget, gpu, n_gpus, estimate_hours)
         if estimate_hours > max_hours + 1e-9:
             raise BudgetRefused(
                 f"{steps} steps at {sec_per_step:g} s a step is an estimated {estimate_hours:.2f} h "
@@ -323,19 +445,19 @@ def evaluate(
             )
         if max_usd is not None and estimate > max_usd + 1e-9:
             raise BudgetRefused(
-                f"estimated ${estimate:.2f} ({steps} steps x {sec_per_step:g} s + overhead = {estimate_hours:.2f} h "
-                f"x ${rate:.2f}/h) is above --max-usd ${max_usd:.2f}"
+                f"estimated bill ${estimate:.2f} ({steps} steps x {sec_per_step:g} s + overhead = {estimate_hours:.2f} h; "
+                f"{how.format(hours=f'{estimate_hours:.2f}')}) is above --max-usd ${max_usd:.2f}"
             )
     elif max_usd is not None and worst_case > max_usd + 1e-9:
         raise BudgetRefused(
-            f"worst case ${worst_case:.2f} ({max_hours} h x ${rate:.2f}/h) is above --max-usd ${max_usd:.2f}; "
-            f"${max_usd:.2f} buys {max_usd / rate:.2f} h on {n_gpus} x {gpu}"
+            f"worst-case bill ${worst_case:.2f} ({how.format(hours=max_hours)}) is above --max-usd ${max_usd:.2f}; "
+            f"${max_usd:.2f} buys {max(0.0, max_usd - fixed) / per_hour:.2f} h on {n_gpus} x {gpu}"
         )
     cap, already = line_cap(budget, line), committed(ledger, line)
     remaining = cap - already
     if worst_case > remaining + 1e-9:
         raise BudgetRefused(
-            f"worst case ${worst_case:.2f} ({max_hours} h x ${rate:.2f}/h) exceeds what is left of the "
+            f"worst-case bill ${worst_case:.2f} ({how.format(hours=max_hours)}) exceeds what is left of the "
             f"${cap:.2f} {line} cap: ${remaining:.2f} (${already:.2f} already committed)"
         )
     stop = credit_stop(budget)
@@ -367,7 +489,11 @@ def evaluate(
         "estimate_usd": None if estimate is None else round(estimate, 2),
         "credit_spent_before_usd": None if credit_spent is None else round(credit_spent, 2),
         "credit_stop_usd": stop[0] if stop else None,
-        "hourly_usd": round(rate, 4),
+        "hourly_usd": round(rate, 4),  # the container's own rate: GPUs, cores and memory
+        # The billed-cost formula this launch is estimated with, now and when it is settled.
+        "gpu_hourly_usd": round(price, 4),
+        "billed_fixed_usd": fixed,
+        "billed_multiplier": round(multiplier, 4),
         "worst_case_usd": round(worst_case, 2),
         "committed_before_usd": round(already, 2),  # on this budget line
         "cap_usd": cap,  # of this budget line
@@ -546,13 +672,42 @@ def settle(approval_id: str, actual_hours: float, **details) -> dict:
         "approval_id": approval_id,
         "time_utc": now().isoformat(timespec="seconds"),
         "actual_hours": actual_hours,
-        # Computed from the approval's hourly rate. Modal's bill is the authority: once a
-        # `billed` record exists for this approval, that is what counts (cost_of).
+        # Hours x the container's rate. Modal bills more than that: for the time before a
+        # container's first record and after its last (O-058, O-059).
         "actual_usd": round(approval["hourly_usd"] * actual_hours, 2),
         **details,
     }
+    # The estimate of Modal's bill for these hours, which counts until the bill itself is
+    # recorded (cost_of). The ledger then holds both.
+    if (estimated := estimate_for(approval, actual_hours)) is not None:
+        record["estimated_usd"] = round(estimated, 2)
     append_ledger(record)
     return record
+
+
+def estimate_settled(budget: dict | None = None) -> list[dict]:
+    """Add the formula's estimate to every settled launch that has a bill of its own and no
+    estimate: those settled before the formula existed. Appends; changes no record."""
+    budget, ledger, added = budget or load_budget(), read_ledger(), []
+    settled = {r["approval_id"]: r for r in ledger if r["event"] == "settled"}
+    for a in (r for r in ledger if r["event"] == "approved" and r["approval_id"] in settled):
+        if app_of(a["approval_id"], ledger) is None or estimated_of(a, ledger) is not None:
+            continue
+        fixed, multiplier = billed_terms(budget, a["gpu"], a.get("n_gpus", 1))
+        gpu_hours = a.get("n_gpus", 1) * settled[a["approval_id"]]["actual_hours"]
+        record = {
+            "event": "estimated",
+            "approval_id": a["approval_id"],
+            "time_utc": now().isoformat(timespec="seconds"),
+            "gpu_hours": gpu_hours,
+            "gpu_hourly_usd": round(gpu_hourly(budget, a["gpu"]), 4),
+            "billed_fixed_usd": fixed,
+            "billed_multiplier": round(multiplier, 4),
+            "estimated_usd": round(fixed + multiplier * gpu_hours * gpu_hourly(budget, a["gpu"]), 2),
+        }
+        append_ledger(record)
+        added.append(record)
+    return added
 
 
 def main() -> int:
@@ -566,6 +721,9 @@ def main() -> int:
     parser.add_argument("--attempt-hours", type=float, help=f"hours per container before the run is resumed in a new one (default and limit: {ATTEMPT_HOURS:g})")
     parser.add_argument("--record", action="store_true", help="record the approval and print its id")
     parser.add_argument("--status", action="store_true", help="show the cap and what is committed")
+    parser.add_argument("--projection", action="store_true", help="cost the plan in modal/budget.yaml with the billed-cost formula, against the credit")
+    parser.add_argument("--fit-billed", metavar="GPU", help="fit Modal's bills to fixed + multiplier x (GPU-hours x price) over the launches on this GPU")
+    parser.add_argument("--estimate-settled", action="store_true", help="add the formula's estimate to launches settled before the formula existed")
     parser.add_argument("--settle", metavar="APPROVAL_ID", help="replace an approval's worst case with actual hours")
     parser.add_argument("--actual-hours", type=float)
     parser.add_argument("--reconcile", metavar="LINE", help="record the difference between Modal's bill and a budget line's ledger")
@@ -577,6 +735,51 @@ def main() -> int:
     try:
         if args.write_csv:
             print(f"wrote {write_csv().relative_to(REPO_ROOT)}")
+            return 0
+        if args.fit_billed:
+            budget, ledger = load_budget(), read_ledger()
+            fit = fit_billed(ledger, budget, args.fit_billed)
+            if fit is None:
+                print(f"fewer than two launches on {args.fit_billed} are settled and have a bill of their own")
+                return 1
+            fixed, multiplier = billed_terms(budget, args.fit_billed)
+            print(f"billed = fixed + multiplier x (GPU-hours x ${gpu_hourly(budget, args.fit_billed):.2f}), least squares over {len(fit['points'])} launches on {args.fit_billed}")
+            print(f"  fit:        fixed ${fit['fixed_usd']:.4f}, multiplier {fit['multiplier']:.4f}")
+            print(f"  rounded up: fixed ${round_up(fit['fixed_usd'], 0.01):.2f} (next cent) or ${round_up(fit['fixed_usd'], 0.1):.2f} (next ten cents), multiplier {round_up(fit['multiplier'], 0.01):.2f}")
+            print(f"  in force (modal/budget.yaml): fixed ${fixed:.2f}, multiplier {multiplier:.4g}")
+            print(f"  {'launch':<14}{'GPU-h x price':>14}{'billed':>9}{'fit':>9}{'in force':>10}{'in force - billed':>19}")
+            for p in fit["points"]:
+                fitted, used = fit["fixed_usd"] + fit["multiplier"] * p["base_usd"], fixed + multiplier * p["base_usd"]
+                print(f"  {p['approval_id']:<14}{p['base_usd']:>14.4f}{p['billed_usd']:>9.2f}{fitted:>9.2f}{used:>10.2f}{used - p['billed_usd']:>+19.2f}")
+            return 0
+        if args.estimate_settled:
+            for r in estimate_settled():
+                print(f"{r['approval_id']}: estimated ${r['estimated_usd']:.2f} for {r['gpu_hours']} GPU-hours")
+            return 0
+        if args.projection:
+            budget, ledger = load_budget(), read_ledger()
+            p = projection(budget, ledger)
+            if not p["rows"]:
+                print("modal/budget.yaml has no `plan`")
+                return 1
+            fixed, multiplier = billed_terms(budget, "H100")
+            print(f"billed cost = ${fixed:.2f} a launch + {multiplier:.4g} x GPU-hours x ${gpu_hourly(budget, 'H100'):.2f} (H100)")
+            print(f"{'workload':<38}{'GPU':<8}{'launches':>9}{'GPU-hours':>11}{'playbook hours':>16}{'measured hours':>16}")
+            for r in p["rows"]:
+                gpus = "" if "allowance_usd" in r else r["gpu"] if r.get("n_gpus", 1) == 1 else f"{r['gpu']}:{r['n_gpus']}"
+                measured = f"{r['usd_measured']:>16.2f}" if "measured_gpu_hours_each" in r else f"{'same':>16}"
+                print(f"{r['name']:<38}{gpus:<8}{r['launches'] or '':>9}{r['gpu_hours'] or '':>11}{r['usd']:>16.2f}{measured}")
+            for label, keep in (("plan", lambda r: True), ("plan without the rows marked cut 1", lambda r: r.get("cut") != 1)):
+                rows = [r for r in p["rows"] if keep(r)]
+                usd, measured = sum(r["usd"] for r in rows), sum(r["usd_measured"] for r in rows)
+                print(f"{label:<38}{'':<8}{sum(r['launches'] for r in rows):>9}{sum(r['gpu_hours'] for r in rows):>11.1f}{usd:>16.2f}{measured:>16.2f}")
+                if p["stop_usd"] is not None:
+                    for name, total in (("playbook hours", usd + p["spent_usd"]), ("measured hours", measured + p["spent_usd"])):
+                        side = "under" if total <= p["stop_usd"] else "OVER"
+                        print(
+                            f"  {name}: ${total:.2f} with the ${p['spent_usd']:.2f} committed since the credit was read; "
+                            f"{total / p['credit_usd']:.0%} of ${p['credit_usd']:.0f}; {side} the ${p['stop_usd']:.0f} stop by ${abs(p['stop_usd'] - total):.2f}"
+                        )
             return 0
         if args.status:
             budget, ledger = load_budget(), read_ledger()
@@ -592,8 +795,12 @@ def main() -> int:
                 print(f"{line:<8} cap ${cap:.2f} | committed ${used:.2f} | left ${cap - used:.2f}")
                 for r in (r for r in ledger if r["event"] == "approved" and line_of(r) == line):
                     s, (usd, source) = settled.get(r["approval_id"]), cost_of(r, ledger)
+                    estimated = estimated_of(r, ledger)
                     if source == "billed":
-                        cost = f"billed by Modal ${usd:.2f} ({s['actual_hours']} h; hours x rate ${s['actual_usd']:.2f})"
+                        was = f"estimated ${estimated:.2f}" if estimated is not None else f"hours x rate ${s['actual_usd']:.2f}"
+                        cost = f"billed by Modal ${usd:.2f} ({s['actual_hours']} h; {was})"
+                    elif source == "estimated":
+                        cost = f"estimated bill ${usd:.2f} ({s['actual_hours']} h; not billed yet)"
                     elif source == "settled":
                         cost = f"actual ${usd:.2f} ({s['actual_hours']} h x rate)"
                     else:
@@ -633,9 +840,13 @@ def main() -> int:
 
     print(f"APPROVED{'' if args.record else ' (not recorded; add --record to launch)'}: {record['run_id']} on {record['n_gpus']} x {record['gpu']}")
     print(f"  allowed on Modal because: {record['allowed_because']}")
-    print(f"  rate ${record['hourly_usd']:.2f}/h, at most {record['max_hours']} h in containers of {record['attempt_hours']:g} h, worst case ${record['worst_case_usd']:.2f}")
+    print(f"  at most {record['max_hours']} h in containers of {record['attempt_hours']:g} h; worst-case bill ${record['worst_case_usd']:.2f}")
+    print(
+        f"  billed cost = ${record['billed_fixed_usd']:.2f} + {record['billed_multiplier']:.4g} x GPU-hours x ${record['gpu_hourly_usd']:.2f} "
+        f"(the container's own rate is ${record['hourly_usd']:.2f}/h)"
+    )
     if record["estimate_usd"] is not None:
-        print(f"  estimate from {record['sec_per_step']:g} s a step: {record['estimate_hours']:.2f} h, ${record['estimate_usd']:.2f}")
+        print(f"  estimate from {record['sec_per_step']:g} s a step: {record['estimate_hours']:.2f} h, bill ${record['estimate_usd']:.2f}")
     if record["max_usd"] is not None:
         print(f"  --max-usd ${record['max_usd']:.2f}: the {'estimate' if record['estimate_usd'] is not None else 'worst case'} is within it")
     if record["credit_stop_usd"] is not None:

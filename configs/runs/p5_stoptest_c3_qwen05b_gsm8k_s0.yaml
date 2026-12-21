@@ -1,0 +1,13 @@
+# P5: a launch made only to be stopped, to test scripts/modal_stop.py and
+# scripts/modal_stop_all.py on a real container (DECISIONS.md D-062, OBSERVATIONS.md
+# O-059). The same configuration as p5_smoke_c3_qwen05b_gsm8k_s0 (C3 is what may go to
+# Modal on one GPU); it is stopped before it trains a step and is not a result.
+run_id: p5_stoptest_c3_qwen05b_gsm8k_s0
+phase: P5
+purpose: smoke
+condition: c3
+model: qwen2.5-0.5b
+seed: 0
+total_steps: 20
+hist_freq: 10
+save_freq: 5
