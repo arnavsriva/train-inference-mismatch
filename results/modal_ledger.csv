@@ -31,6 +31,9 @@ d3cb9a50ddf8,q05b__c0__s1,fallback,A100-80GB,1,2026-12-17T18:55:47+00:00,18.0,3.
 2df99aaab4ef,p5_smoke_c3stop_qwen05b_gsm8k_s0,main,H100,1,2026-12-19T09:26:40+00:00,1.0,4.7989,4.8,5.0,,ap-hdBApI4GtIgUlSaFmxzQt8,2,finished,0.53,2.54,2.75,2.62,2.62,billed
 d419e45afbe9,p5_stoptest_c3_qwen05b_gsm8k_s0,main,H100,1,2026-12-19T19:41:57+00:00,0.25,4.7989,1.4,2.0,,ap-VZtDtN8lwLMv7vLJvvQsFj,1,tests_failed,0.013,0.06,0.26,0.12,0.12,billed
 1e10d09eac66,p5_stoptest_c3_qwen05b_gsm8k_s0,main,H100,1,2026-12-19T19:48:19+00:00,0.25,4.7989,1.4,2.0,,ap-bbIoupK4CLqE2ZPSjLooVe,2,interrupted,0.045,0.22,0.42,0.2,0.2,billed
+8f45af320077,p6_smoke_c1_qwen15b_math_h100x2_s0,main,H100,2,2026-12-21T06:54:24+00:00,1.5,9.5978,14.61,15.0,,ap-2hb36B1US0NJpP5Z7HTByH,1,finished,0.307,2.95,3.15,3.24,3.24,billed
+7376dca8dcaa,q15b__c1__s0,main,H100,2,2026-12-21T07:17:17+00:00,6.0,9.5978,57.86,116.0,42.86,ap-YoTZmQSQDXRdsmSV67fLub,1,interrupted,0.341,3.27,3.48,3.26,3.26,billed
+f191ee4223e9,q15b__c1__s0,main,H100,2,2026-12-21T07:40:00+00:00,7.0,9.5978,67.47,113.0,50.65,ap-IVwXAPJimeag9S9qr9IrNs,1,finished,3.962,38.03,38.27,38.43,38.43,billed
 ,"(Modal's bill for 1 launches without an app id, through 2026-12-18)",main,,,2026-12-19T07:52:11+00:00,,,,,,,,,,2.35,,2.39,0.04,reconciled
 ,"(Modal's bill for 26 launches without an app id, through 2026-12-18)",fallback,,,2026-12-19T07:52:11+00:00,,,,,,,,,,200.77,,213.69,12.92,reconciled
 ,(reconciliation through 2026-12-18 withdrawn: each launch has its own bill),main,,,2026-12-21T03:58:21+00:00,,,,,,,,,,0.04,,0.0,-0.04,reconciled

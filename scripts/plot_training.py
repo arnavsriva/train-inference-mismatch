@@ -19,12 +19,30 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 
 import pandas as pd  # noqa: E402
 
+from mismatch_rl import runconfig  # noqa: E402
 from mismatch_rl.plotting import BLUE, ORANGE, Panel, Series, run_subtitle, small_multiples  # noqa: E402
 
 REWARD, ENTROPY, GRAD, LENGTH, GAP = (
     "critic/score/mean", "actor/entropy", "actor/grad_norm", "response_length/mean", "mismatch/abs_log_ratio_mean",
 )  # fmt: skip
 SMOOTH = 10  # steps in the trailing mean of the training reward
+MATH_STRICT = "val-aux/HuggingFaceH4/MATH-500/acc_strict/mean@1"  # logged only by runs validated on MATH-500
+
+
+def strict_label(rows: pd.DataFrame) -> str:
+    """How the strict extractor finds the answer: \\boxed{} on MATH, the #### line on GSM8K."""
+    on_math = MATH_STRICT in rows.columns and rows[MATH_STRICT].notna().any()
+    return "strict (\\boxed)" if on_math else "strict (####)"
+
+
+def length_note(run_id: str) -> str:
+    """The response-length panel's note, with the run's token limit where its config is in the repo."""
+    note = "mean tokens per sampled response"
+    run_file = REPO_ROOT / "configs" / "runs" / f"{run_id}.yaml"
+    if not run_file.exists():
+        return note
+    limit = runconfig.resolve(run_file)["verl"].get("data.max_response_length")
+    return f"{note} (limit {limit})" if limit else note
 
 
 def main() -> int:
@@ -49,7 +67,7 @@ def main() -> int:
         val = rows[rows["val_acc_flex"].notna()]  # step 0 (before training) plus every validation step
         val_series = [
             Series(val["step"].tolist(), val["val_acc_flex"].tolist(), "flex (primary)", BLUE),
-            Series(val["step"].tolist(), val["val_acc_strict"].tolist(), "strict (####)", ORANGE),
+            Series(val["step"].tolist(), val["val_acc_strict"].tolist(), strict_label(rows), ORANGE),
         ]
         val_note = "greedy, 500 test problems"  # short enough to clear the legend
     else:
@@ -74,7 +92,7 @@ def main() -> int:
             "Gradient norm", "before clipping; the line at 1.0 is the clip threshold",
             [Series(steps, run[GRAD].tolist(), markers=False)], reference=1.0, from_zero=False,
         ),
-        Panel("Response length", "mean tokens per sampled response (limit 1024)", [Series(steps, run[LENGTH].tolist(), markers=False)]),
+        Panel("Response length", length_note(args.run_id), [Series(steps, run[LENGTH].tolist(), markers=False)]),
         Panel("Rollout-vs-trainer mismatch", "mean per-token |log ratio|", [Series(steps, run[GAP].tolist(), markers=False)]),
     ]  # fmt: skip
     out = small_multiples(

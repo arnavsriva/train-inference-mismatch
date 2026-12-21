@@ -3381,6 +3381,150 @@ revisit it, phase ID (P0-P11).
 - **Revisit if:** the report shows why the file was unreadable; P8 loads 1.5B checkpoints
   on Colab.
 
+## D-074 — The 1.5B runs keep the conditions' micro-batch sizes; how q15b__c1__s0 was launched and when it is stopped for the step-25 check
+
+- **Date:** 2026-12-21
+- **Phase:** P6
+- **Decision (Claude's, inside D-069 item 7 and D-070):**
+  1. **No per-model micro-batch sizes.** `q15b__c1__s0` runs with the condition files'
+     4,096 tokens per micro-batch in the update and 8,192 in scoring, as the smoke test
+     did. Its config hash stays `3f02d960b2f9`.
+  2. **The launch:** `scripts/modal_launch.py --config configs/runs/q15b__c1__s0.yaml
+     --gpu H100 --max-hours 6 --sec-per-step 37.7 --max-usd 116`. The guard approved it at
+     a worst case of $57.86 and an estimate of $42.86. $116 is the $120 of D-070 less the
+     smoke test at its estimate of $3.15, which is used until Modal's bill for it is
+     final ($0.89 so far).
+  3. **When it is stopped:** when step 26 is in `metrics.jsonl`. Step 25 then certainly
+     has its validation and its checkpoint, whatever order the trainer writes them in.
+     The resumed launch repeats step 26, as any resume repeats the steps after its
+     checkpoint.
+- **Why:** D-069 left the sizes open "for the smoke test's timings to show" whether they
+  use an H100 badly. They do not show that: the update is 15.7 s of a 33.7 s step, both
+  GPUs are busy about two thirds of the time, and memory peaks at 51 GiB of 80 (O-067).
+  Larger micro-batches would change a field that belongs to the conditions, for every
+  condition of the 1.5B grid, to save part of 16 seconds a step.
+- **Alternatives considered:** doubling both sizes for 1.5B (possible within memory; not
+  needed, and it would have to be measured first); stopping exactly at the end of step
+  25 (needs the checkpoint's own marker, which is not among the files fetched during a
+  run).
+- **Revisit if:** the 400-step run's step time grows with longer responses so that the
+  run no longer fits the cap; a later model does not fit in memory at these sizes.
+
+## D-075 — P6's measurements: a 1.5B run is 8.7 H100-hours and about $42; the plan projects to $1,566.93, under the 85% line; recommendation: keep the plan (for the user to approve)
+
+- **Date:** 2026-12-21
+- **Phase:** P6
+- **Decision (Claude's: the record, and the measured hours in `modal/budget.yaml`. The
+  recommendation in item 4 is a proposal: nothing in it is applied until the user
+  approves it, and no cut and no change to the 7B runs is made, D-068):**
+  1. **What one real 1.5B run costs** (`q15b__c1__s0`: Qwen2.5-Math-1.5B, C1, seed 0,
+     400 steps, two H100s on Modal; O-068, O-069, O-070):
+
+     | | measured |
+     |---|---|
+     | seconds per step, wall clock, validations and checkpoints included | 36.8 (35.3 in launch 1, 37.0 in launch 2) |
+     | median step without validation or checkpoint | 34.8 s: generation 14.3, scoring 4.3, update 14.6, weight sync 1.1 |
+     | a validation (500 problems, greedy) / a checkpoint | 14.7 s / 38.0 s |
+     | GPU utilisation, each of the two GPUs | mean 50%, median 64% and 66%, at 50% or more in 66% of samples during training |
+     | GPU memory, peak | 52.1 and 52.0 GiB of 80; trainer 24.8 GB allocated per GPU |
+     | container-hours / H100-hours, the run | 4.303 / 8.606 (two launches, because of the stop at step 25) |
+     | dollars, the run, billed by Modal | $41.69 ($3.26 + $38.43): $4.84 an H100-hour, $0.104 a step |
+     | dollars, all of P6 on Modal, billed | $44.93 with the 20-step smoke test ($3.24), against the cap of $120 |
+
+     The Colab smoke test (O-066) used no Modal credit. The learning curve is in O-069
+     and `results/check/q15b__c1__s0_training_curve.png`: validation (flex) 0.640 at
+     step 0, 0.716 at step 200, between 0.696 and 0.722 from there to step 400.
+  2. **Measured hours in the plan.** `modal/budget.yaml` now has
+     `measured_gpu_hours_each: 8.68` for the row "1.5B C1, C2, C4 x 3 seeds": 2 GPUs x
+     (400 steps x 36.8 s + 0.25 h outside the steps), the same rule as the 0.5B C3 row.
+     The playbook had 16. The two 1.5B C3 rows keep the playbook's 16: FP8 rollouts have
+     not run on two H100s. The 7B row keeps the playbook's 60 an H100:4 run: nothing has
+     run at 7B. The smoke allowance is $61.76, the $65.00 less the $3.24 of the 1.5B
+     smoke test, which is now in the spend to date.
+  3. **The projection** (`scripts/modal_budget.py --projection`, 14:44 UTC, after Modal's
+     bill for the last launch was complete; billed cost = $0.20 a launch + 1.12 x
+     GPU-hours x $4.29):
+
+     | workload | GPU | launches | finished | at playbook hours | at measured hours |
+     |---|---|---|---|---|---|
+     | 0.5B C3 x 3 seeds | H100 | 3 | 0 | $61.43 | $34.47 |
+     | 0.5B C1-H100 x 3 seeds | H100 | 3 | 0 | $61.43 | same |
+     | 1.5B C1, C2, C4 x 3 seeds | H100:2 | 9 | 1 | $693.69 | $377.15 |
+     | 1.5B C3, seeds 0 and 1 | H100:2 | 2 | 0 | $154.15 | same |
+     | 1.5B C3, seed 2 (cut 1) | H100:2 | 1 | 0 | $77.08 | same |
+     | 7B C1 and C2, 1 seed | H100:4 | 2 | 0 | $576.98 | same |
+     | smoke tests still to run | | | | $61.76 | same |
+
+     | against the $1,900.00 of credit | playbook hours | measured hours |
+     |---|---|---|
+     | spend to date (every row of the ledger, both lines) | $265.81 | $265.81 |
+     | remaining plan (19 of 20 launches, and the allowance) | $1,609.44 | $1,301.12 |
+     | total | $1,875.25 | $1,566.93 |
+     | as a share of the credit | 98.7% | 82.5% |
+     | against the 85% line of $1,615.00 | $260.25 over | $48.07 under |
+     | against the credit of $1,900.00 | $24.75 under | $333.07 under |
+     | for information, without the row marked cut 1: total | $1,798.18 | $1,489.85 |
+     | the same against the 85% line | $183.18 over | $125.15 under |
+
+     Three figures the tool does not print, by Claude's arithmetic from its rows:
+     - If the three 1.5B C3 runs take C1's 8.68 H100-hours and not 16, their rows are
+       $125.72 and not $231.23, and the total is $1,461.42: $153.58 under the line.
+     - With the billed-cost formula fitted again (item 5) every remaining row is about 1%
+       higher, $12.93 in all: $1,579.86, $35.14 under the line.
+     - The ledger holds this project's launches only. Modal's report for the account also
+       has $75.33 for apps named `homog` on 2026-12-21 and $2.81 for `vscode-gpu-jupyter`
+       on 2026-11-26 (O-070). If those $78.14 come out of the same $1,900, the total at
+       measured hours is $1,645.07: $30.07 over the line ($75.44 under it with C3 at
+       C1's hours). Whether they count is Q50.
+  4. **Recommendation: keep the plan.** No cut of the 1.5B C3 seed and no shorter 7B
+     runs now. Run it in this order, so that the two things not yet measured are
+     measured before their money is committed:
+     - the eight remaining 1.5B C1, C2 and C4 runs ($335.24 at measured hours);
+     - a 20-step smoke test of 1.5B C3 on H100:2 before the three C3 runs, to replace
+       their 16 H100-hours with a measured figure;
+     - a 20-step smoke test at 7B on H100:4 before either 7B run, then a new projection.
+       At the plan as it stands the line is reached if a 7B run takes more than 65.0
+       H100-hours (76.0 with 1.5B C3 at C1's hours); the playbook has 60.
+     If that projection is over the line, the playbook's order applies and the user
+     decides: first the 1.5B C3 seed 2, then shorter 7B runs. The 1.5B C1, C2 and C4
+     comparison stays at three seeds in every case.
+  5. **Proposed, not applied: fit the billed-cost formula again.** It is under two of
+     P6's three bills, by $0.09 and $0.16 (O-070). Fixed $0.30 and multiplier 1.13 are at
+     or above all eight H100 bills. A guard parameter: changed only with the user's
+     approval.
+- **Why:** the playbook's rule is to cut only "if over budget", and at measured hours the
+  plan is under the 85% line with every seed and both 7B runs at full length. The
+  1.5B runs, which the playbook put at about $760, come to $566.47 for the eleven still
+  to run even with C3 at 16 H100-hours, and the twelfth has cost $41.69. What is left
+  of the uncertainty sits in two
+  rows that have no measurement: 7B ($576.98, 37% of the total) and 1.5B C3 ($231.23).
+  A cut made now would be made on the playbook's guesses for exactly those rows, and a
+  smoke test of each costs a few dollars of an allowance that is already in the total.
+- **Alternatives considered:**
+  - *Cut 1.5B C3 to two seeds now.* Buys $77.08 at the playbook's hours (about $41.91
+    if C3 runs at C1's speed) and is not needed to be under the line. It can still be
+    made after the C3 smoke test, before seed 2 is launched.
+  - *Shorten the 7B runs now.* There is no 7B speed to size the cut with; the 7B smoke
+    test gives one for a few dollars.
+  - *Put C1's 8.68 H100-hours on the C3 rows too.* It would show $153.58 of room on a
+    figure nobody measured. The table keeps the playbook's hours there and the other
+    figure is given beside it.
+  - *Use launch 1's faster steps (30.1 s median) for the measured hours.* The two
+    launches ran on different machines and the slower one did 375 of the 400 steps; the
+    whole run's 36.8 s is what was paid for.
+- **What the measurement does not cover:** one run of one condition and one seed. C2 and
+  C4 have not run at 1.5B (at 0.5B C1, C2 and C4 took 19 to 25 s a step on the same GPU
+  type, with as much difference between machines as between conditions). Step time
+  differed by a sixth between two Modal machines within this run. A run that is stopped
+  and resumed pays a second start (about 0.1 h on two GPUs).
+- **Revisit if:** the 1.5B C3 or the 7B smoke test gives hours above the playbook's; the
+  user says the other apps' spend counts against the $1,900 (Q50); the first 1.5B grid
+  runs bill more than $46 each (10% over the $41.91 used here); Modal's H100 price
+  changes from $4.29 an hour.
+- **Not in this decision:** the main line's cap. It is $130 with $77.91 left, enough for
+  one more 1.5B run. `modal/budget.yaml` says the cap for the 1.5B grid is set when its
+  smoke test gives a speed; that is the user's to set when the grid is started (Q51).
+
 ## Open questions
 
 - **Q1 (2026-11-25, P0) — Where is the git remote?** This directory is not a git
@@ -3961,3 +4105,20 @@ revisit it, phase ID (P0-P11).
   config for Colab ...", quoted in full in D-072, with the fallbacks in order: optimizer
   offload, then no Colab and the smoke test as the first minutes of the P6 run on Modal.
   Q43 and Q44 are still open.
+- **Q50 (2026-12-21, P6) — Does the spend of the other apps on the Modal account count
+  against the $1,900?** Modal's billing report has $75.33 for apps named `homog` on
+  2026-12-21 and $2.81 for `vscode-gpu-jupyter` on 2026-11-26, neither of them this
+  project's and neither in the ledger (O-070). The guard and the projection count only
+  the ledger. If the $78.14 come out of the same credit, the plan at measured hours is
+  $1,645.07, $30.07 over the 85% line, and anything `homog` spends from here on moves
+  it further. Options: (a) they do not count, nothing changes; (b) they count: Claude
+  adds a line for non-project spend to `modal/budget.yaml`, read from Modal's report at
+  every projection, so that the credit figures include it. Not blocking for P6; it
+  changes what the next projection says. Q43 and Q44 are still open.
+- **Q51 (2026-12-21, P6) — What is the main line's cap for the 1.5B grid?** The cap is
+  $130 with $77.91 left (D-061). Eleven 1.5B runs remain: eight of C1, C2 and C4 at a
+  measured $41.91 each ($335.24) and three of C3 at the playbook's $77.08 each
+  ($231.23) until its smoke test gives a speed, $566.47 in all. The guard counts a
+  launch at its worst case until it is settled ($57.86 for a C1 run at `--max-hours 6`),
+  so runs in flight need room above their expected bill. Not blocking for P6; blocking
+  for the first launch of the grid. Q43 and Q44 are still open.

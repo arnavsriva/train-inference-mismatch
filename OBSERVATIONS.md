@@ -3009,3 +3009,269 @@ ends belong here too.
   - Before P8 uses `colab_runner.ipynb` again: decide whether its Hugging Face cache stays
     on Drive. The 3 GB `.incomplete` file is still on the user's Drive; nothing was
     deleted.
+
+## O-067 — The 20-step smoke test of the 1.5B setup on Modal H100:2 passed: 37.7 s a step, 51 GiB of 80 on each GPU, strict 0.646 at step 0
+
+- **Date:** 2026-12-21
+- **Phase:** P6
+- **Run id(s):** `p6_smoke_c1_qwen15b_math_h100x2_s0` (config hash `70f59f1d6cd6`: the
+  configuration of `q15b__c1__s0` but for 20 steps and a checkpoint every 5), approval
+  `8f45af320077`, app `ap-2hb36B1US0NJpP5Z7HTByH`, two NVIDIA H100 80GB HBM3, commit
+  `1ba5aac` with OBSERVATIONS.md, two notebooks, one test and the ledger files uncommitted
+  (no file that runs on Modal). The first run of this project on more than one GPU.
+- **What was seen** (`results/raw/p6_smoke_c1_qwen15b_math_h100x2_s0/`;
+  `scripts/step_check.py p6_smoke_c1_qwen15b_math_h100x2_s0 --gpu H100`):
+  - **Complete:** "OK: 20 steps, every required metric logged at every step, 2 validations
+    saved per problem." One container, 06:54:30 to 07:12:55 UTC (0.307 h), ended
+    "finished".
+  - **Speed:** 37.7 s a step on the wall clock over 19 intervals, validation and
+    checkpoints included. Medians: generation 12.2 s, scoring 4.3 s, update 15.7 s, step
+    33.7 s; saving a checkpoint 16.2 s (every 5 steps here, every 25 in a real run);
+    validation 13.3 s. About five minutes of the container passed before step 1.
+  - **Memory:** trainer peak 24.8 GB allocated per GPU; by nvidia-smi 51.4 GiB on GPU 0
+    and 50.2 GiB on GPU 1, vLLM included, of 80.
+  - **GPU utilisation** (47 samples, 15 s apart): GPU 0 mean 65%, median 77%; GPU 1 mean
+    59%, median 74%.
+  - **Validation, 500 MATH-500 problems, greedy, 2,048 tokens:** step 0 strict 0.646,
+    flex 0.650, flex v1 0.652, boxed 0.954; step 20 strict 0.638, flex 0.640, flex v1
+    0.640, boxed 0.950.
+  - **Training, 64 prompts x 8 rollouts:** reward mean 0.40 over the 20 steps (0.35 to
+    0.46 by step); response length 840 tokens on average; 11.3% of the rollouts cut at
+    2,048 tokens (8.6% to 13.1%); entropy 0.55; gradient norm 0.069 to 0.097, never 0.
+  - **Mismatch (recorded, not compared):** mean |log ratio| 0.0096 (0.0088 to 0.0106),
+    k3 KL 0.0004, importance ratio p99 1.097, 1.9% of tokens with |log ratio| above 0.1.
+    The largest importance ratio of a step was between 1.9 and 5.9 in 19 steps and
+    **37.1 at step 5**.
+  - **Re-grade:** `scripts/regrade_validation.py` graded the two validation files (1,000
+    responses) and wrote its table, which it does only if it reproduces the files' own
+    strict and first-version flex scores. This is the first re-grade of real MATH text.
+    `scripts/build_summary.py` then rebuilt the summary.
+  - **Bill:** the ledger's estimate for 0.307 h on two H100s is $3.15. Modal's billing
+    report showed $0.89 for the app a few minutes after it ended.
+  - **At shutdown** the log has three tracebacks after the last step: one in wandb's
+    teardown and two "DataLoader worker (pid 14168) is killed by signal: Killed" from an
+    exit handler. The launcher exited with code 0 after them.
+- **Possible explanation:**
+  - The step-0 accuracy and the share of boxed answers are far above the Colab smoke
+    test's (strict 0.390, boxed 0.548; O-066) because that test cut answers at 512
+    tokens. With 95% of greedy answers boxed, the strict reward has something to select
+    on, so the revisit clause of D-069 on boxing does not apply.
+  - $0.89 is less than a third of the estimate; Modal's report lags a finished app, as it
+    did in P5. The bill is read again at the next sync.
+  - The importance ratio of 37.1 is one token in one step. Whether such tokens are
+    regular at this model size is for the 400-step run's per-step maximum and histograms
+    to show.
+  - The shutdown tracebacks are processes being torn down after training had ended; not
+    checked further.
+- **Follow-up:** `q15b__c1__s0` launched at 07:17 UTC (approval `7376dca8dcaa`, app
+  `ap-YoTZmQSQDXRdsmSV67fLub`, commit `8469b49` with only the ledger and the two results
+  tables uncommitted), to be stopped once step 25 has its validation and checkpoint
+  (D-070, D-074). At 37.7 s a step a whole run is about 4.2 h of training on two H100s;
+  the measured figure for the budget is the real run's, not this one's.
+
+## O-068 — q15b__c1__s0 stopped after step 25: the check of D-070 passes on every point; steps took half as long again from step 21 on
+
+- **Date:** 2026-12-21
+- **Phase:** P6
+- **Run id(s):** `q15b__c1__s0` (1.5B, C1, seed 0, 400 steps; config hash `3f02d960b2f9`),
+  launch 1: approval `7376dca8dcaa`, app `ap-YoTZmQSQDXRdsmSV67fLub`, two NVIDIA H100
+  80GB HBM3, commit `8469b49` with only the ledger and the two results tables
+  uncommitted. One container, 07:17:24 to 07:37:38 UTC (0.341 h).
+- **What was seen** (`results/raw/q15b__c1__s0/`;
+  `scripts/step_check.py q15b__c1__s0 --through 25 --gpu H100 --cap-left 113.37`, exit 0):
+  - **The stop:** the watcher saw step 26 in `metrics.jsonl` at 07:37:27 and ran
+    `scripts/modal_stop.py --app`, which exited 0 ("nothing of it runs any more"). Steps
+    26 and 27 were logged before the stop; the checkpoint is step 25's.
+  - **Complete:** 25 of 25 steps with every required metric; no value that is not finite;
+    the validations of steps 0 and 25 each saved 500 problems.
+  - **Validation (500 problems, greedy, 2,048 tokens):** step 0 strict 0.638, flex 0.640,
+    flex v1 0.642, boxed 0.954; step 25 strict 0.646, flex 0.650, flex v1 0.650, boxed
+    0.950.
+  - **Training:** reward mean 0.406 over steps 1 to 25 (0.386 in the first eight, 0.436 in
+    the last eight; 0.33 to 0.57 by step); response length 830 tokens on average; 11.0%
+    of the rollouts cut at 2,048 tokens; entropy 0.56 then 0.50; gradient norm 0.078 to
+    0.101.
+  - **Mismatch (recorded, not compared):** mean |log ratio| 0.0095, k3 KL 0.0004,
+    importance ratio p99 1.097, 1.9% of tokens with |log ratio| above 0.1; the largest
+    importance ratio of a step between 1.9 and 3.4 in 26 of the 27 steps and 6.8 at
+    step 17.
+  - **Speed:** 34.4 s a step on the wall clock over steps 1 to 25, the validation and the
+    checkpoint of step 25 included (12.4 s and 15.3 s). Memory: 24.8 GB trainer peak per
+    GPU; 51.3 and 50.6 GiB by nvidia-smi.
+  - **Steps got slower from step 21 on.** A step took 27.7 to 32.6 s in 17 of the first
+    19 steps and 37 to 52 s in steps 20 to 27. From step 22, scoring took 11.4 to 12.7 s
+    (3.3 to 5.2 s before, but for step 1) and the weight sync to vLLM 7.0 to 9.4 s in six
+    of the seven steps from 21 (0.5 to 0.8 s before). Generation (10.1 s) and the update
+    (12.3 to 14.0 s) did not change. From the same minute the GPU sampler's interval went
+    from 15 s to 22 s, so one `nvidia-smi` call took about 7 s longer, and it read 0%
+    utilisation in half its samples. Host memory in use stayed at 45.5 to 46.3 GB of the
+    container's 80 GiB.
+  - **Projected bill:** 375 remaining steps at 34.4 s are 3.84 h, an estimated $37.08;
+    at 45 s a step $50.65 for a whole run by the guard's estimate. P6 has committed $6.63
+    so far (the smoke test at its estimate of $3.15, this launch at its estimate of
+    $3.48; Modal's report has $0.89 for the first and nothing yet for the second).
+- **The check of D-070, point by point:** every metric at each of the 25 steps and both
+  validations in full: yes. Mismatch metrics finite and of the smoke test's size: yes.
+  No collapse in boxed share, cut-off share, reward or validation accuracy: yes. The
+  remaining steps inside the cap: yes, $37 to $51 against $113.37.
+- **Possible explanation for the slower steps:** not known. Two phases that mostly wait on
+  the host slowed while the two GPU-bound ones did not, and `nvidia-smi` itself slowed
+  at the same moment, which points at the machine (CPU time or the driver) and not at
+  the training state. The container has 8 CPU cores for two trainer workers, two vLLM
+  servers, Ray and the reward and rollout workers. Memory is not it.
+- **Follow-up:** relaunched at 07:40 UTC to resume from step 25 (approval `f191ee4223e9`,
+  app `ap-IVwXAPJimeag9S9qr9IrNs`, at most 7 h, worst case $67.47, estimate $50.65 at
+  45 s a step, `--max-usd 113`). In its first steps: the resume check at step 25, a
+  gradient norm above 0 (O-066), and whether a new container is back at 30 s a step.
+
+## O-069 — q15b__c1__s0 finished its 400 steps: the resume at step 25 was clean, validation rose from 0.640 to about 0.71 and levelled off, 36.8 s a step
+
+- **Date:** 2026-12-21
+- **Phase:** P6
+- **Run id(s):** `q15b__c1__s0` (1.5B, C1, seed 0, 400 steps; config hash `3f02d960b2f9`),
+  launch 2: approval `f191ee4223e9`, app `ap-IVwXAPJimeag9S9qr9IrNs`, two NVIDIA H100
+  80GB HBM3 (Modal region `uk`; launch 1 was in `ca`), commit `8469b49` with the two
+  logs, the ledger and the two results tables uncommitted. One container, 07:40:10 to
+  11:37:55 UTC (3.962 h), ended "finished" with exit code 0. With launch 1 (O-068) the
+  run used 4.303 container-hours, 8.61 H100-hours.
+- **What was seen** (`results/raw/q15b__c1__s0/`; `scripts/step_check.py q15b__c1__s0
+  --gpu H100`, exit 0; figure `results/check/q15b__c1__s0_training_curve.png`, drawn from
+  `results/summary.parquet`):
+  - **Complete:** 400 of 400 steps with every required metric; no value that is not
+    finite; 17 validations (step 0 and every 25 steps) with 500 problems each; a
+    checkpoint every 25 steps to step 400.
+  - **The resume at step 25:** model, optimizer, learning-rate scheduler, random state and
+    data loader all restored. The repeated validation of step 25 gave strict 0.638 against
+    0.646 and flex 0.640 against 0.650; the difference in flex is 0.010 (5 problems of
+    500), at the limit of 0.01 and not above it, so not flagged
+    (`resume_checks.jsonl`). Steps 26 and 27 are in `metrics.jsonl` twice, once from each
+    launch, as after any resume.
+  - **Gradient norm after the resume:** 0.080 to 0.101 in steps 26 to 33, never 0 in the
+    run (0.047 to 0.176). The exact 0 at the first step after the resume in the Colab
+    smoke test (O-066) is therefore not something a resume does.
+  - **Validation (500 problems, greedy, 2,048 tokens), strict / flex:** step 0 0.638 /
+    0.640; 25 0.646 / 0.650; 50 0.666 / 0.668; 75 0.682 / 0.684; 100 0.684 / 0.688;
+    125 0.692 / 0.692; 150 0.690 / 0.690; 175 0.710 / 0.714; 200 0.716 / 0.716;
+    225 0.706 / 0.708; 250 0.706 / 0.706; 275 0.708 / 0.708; 300 0.722 / 0.722;
+    325 0.696 / 0.696; 350 0.702 / 0.702; 375 0.702 / 0.704; 400 0.702 / 0.702. The
+    highest is step 300; the nine validations from step 200 on lie between 0.696 and
+    0.722. The share of answers with a box stayed between 0.948 and 0.968.
+  - **Training, by block of 50 steps** (reward / response length in tokens / share cut at
+    2,048 / entropy / gradient norm): 1-50 0.457 / 801 / 9.5% / 0.460 / 0.087; 51-100
+    0.579 / 729 / 5.4% / 0.239 / 0.076; 101-150 0.606 / 702 / 4.1% / 0.203 / 0.073;
+    151-200 0.624 / 686 / 3.6% / 0.190 / 0.073; 201-250 0.646 / 670 / 3.2% / 0.176 /
+    0.070; 251-300 0.645 / 654 / 3.0% / 0.168 / 0.067; 301-350 0.662 / 648 / 2.8% /
+    0.159 / 0.066; 351-400 0.666 / 652 / 3.0% / 0.151 / 0.063. Reward 0.406 in the first
+    25 steps, 0.658 in the last 25. Entropy fell from 0.56 (first eight steps) to 0.15,
+    most of it in the first 60 steps; its lowest value is 0.133.
+  - **Mismatch (recorded, not compared), by the same blocks** (mean |log ratio| / k3 KL /
+    importance ratio p99 / share of tokens with |log ratio| above 0.1): 0.0088 / 0.00035 /
+    1.095 / 1.8%; 0.0066 / 0.00027 / 1.086 / 1.4%; 0.0062 / 0.00025 / 1.085 / 1.4%;
+    0.0062 / 0.00027 / 1.085 / 1.4%; 0.0059 / 0.00025 / 1.083 / 1.3%; 0.0058 / 0.00025 /
+    1.084 / 1.3%; 0.0050 / 0.00020 / 1.077 / 1.1%; 0.0046 / 0.00018 / 1.074 / 1.0%. All
+    four fall through the run. The largest importance ratio of a step has a median of
+    2.1 and is above 10 at six steps: 17.3 (step 98), 13.4 (106), 12.2 (166), 110.3
+    (187), 13.3 (239), 16.7 (397).
+  - **Step 187** has the run's largest single-token ratio (110.3) and also its largest
+    gradient norm (0.176, against 0.078 and 0.065 at the steps before and after), and
+    k3 KL 0.0006 against 0.0002 to 0.0003 around it. Its p99 (1.089) and mean |log ratio|
+    (0.0068) are ordinary.
+  - **Speed:** 36.8 s a step on the wall clock over the whole run, validations and
+    checkpoints included (35.3 s in launch 1, 37.0 s in launch 2). Medians in launch 2:
+    generation 14.3 s, scoring 4.3 s, update 14.6 s, weight sync 1.1 s, a step without
+    validation or checkpoint 34.8 s; a validation 14.7 s, a checkpoint 38.0 s (15.3 s
+    for the one checkpoint of launch 1). By block of 50 steps the mean step time is
+    34.4 to 37.6 s with no trend, although responses got shorter.
+  - **The slow steps of launch 1 did not come back.** In launch 2 scoring was above 8 s
+    only at its first step and the weight sync never above 2 s; the GPU sampler's
+    interval was 15 s again (above 20 s in 15 of 1,008 intervals over both launches).
+    27 steps of launch 2 took more than 45 s: its first, the 15 with a validation and a
+    checkpoint (61 to 77 s), and 11 in which generation alone took 24 to 42 s instead
+    of 14.
+  - **Launch 2 was slower than the start of launch 1 in two phases:** generation 14.3 s
+    against 10.1 s, the update 14.6 s against 13.4 s (medians).
+  - **GPU use** (`gpu_usage.jsonl`, `nvidia-smi` every 15 s, both GPUs alike): mean
+    utilisation 50%, median 64% and 66%, at 50% or more in 66% of the samples during
+    training, under 5% in 24%, at 90% or more in 2%. Peak memory 52.1 and 52.0 GiB of
+    80; trainer peak 24.8 GB allocated per GPU.
+  - **After the last step** the log has three tracebacks (two Ray workers in their main
+    loop, wandb's teardown with a broken pipe), as in the smoke test (O-067). The
+    step-400 validation and checkpoint were written before them.
+- **Possible explanation:**
+  - *The curve:* the reward and validation rise together for about 200 steps and then
+    level off while entropy and response length keep drifting down slowly. One seed of
+    one condition; nothing is compared with it yet.
+  - *Step 187:* one sampled token to which the trainer gives about 110 times the
+    probability vLLM gave it. In C1 the ratio is not used in the loss, so the large
+    gradient is not caused by the ratio; a token that is very unlikely under one of the
+    two could produce both. Not looked into.
+  - *Speed between launches:* the two launches ran in different Modal regions, so on
+    different machines. Step time is evidently not a property of "an H100" alone.
+  - *GPU use:* in a step the two GPUs take turns between vLLM and the trainer, and each
+    waits during the other's phase, the reward computation and the checkpoint; a mean of
+    50% with almost no samples at 90% or more says neither phase fills the GPU.
+- **Follow-up:** Modal's bill for launch 2 was not complete when the run was synced
+  (the last hour was missing); the bills, the H100-hours and the projection are in the
+  next entry and in D-075. `scripts/plot_training.py` named the 0.5B response limit
+  (1,024) and GSM8K's answer mark on every figure; it now reads the limit from the run's
+  config and names the mark by the validation set.
+
+## O-070 — P6 cost $44.93 on Modal: Modal's bills for its three launches, and another app on the account that billed $75.33 the same day
+
+- **Date:** 2026-12-21
+- **Phase:** P6
+- **Run id(s):** `p6_smoke_c1_qwen15b_math_h100x2_s0` (approval `8f45af320077`, app
+  `ap-2hb36B1US0NJpP5Z7HTByH`); `q15b__c1__s0` launch 1 (`7376dca8dcaa`,
+  `ap-YoTZmQSQDXRdsmSV67fLub`) and launch 2 (`f191ee4223e9`,
+  `ap-IVwXAPJimeag9S9qr9IrNs`). All on two H100s, main budget line.
+- **What was seen** (`results/modal_ledger.csv`, `modal/ledger.jsonl`;
+  `scripts/modal_budget.py --status` and `--fit-billed H100`; `modal billing report
+  --start 2026-12-21 --resolution h`, read at 13:12 and 14:44 UTC):
+  - **The bills:**
+
+    | launch | container-hours | H100-hours | hours x rate | guard's estimate | Modal billed |
+    |---|---|---|---|---|---|
+    | smoke test, 20 steps | 0.307 | 0.614 | $2.95 | $3.15 | $3.24 |
+    | `q15b__c1__s0` launch 1, to step 27 | 0.341 | 0.682 | $3.27 | $3.48 | $3.26 |
+    | `q15b__c1__s0` launch 2, steps 26 to 400 | 3.962 | 7.924 | $38.03 | $38.27 | $38.43 |
+    | P6 | 4.610 | 9.220 | $44.25 | $44.90 | $44.93 |
+
+    The 400-step run alone: 4.303 container-hours, 8.606 H100-hours, $41.69, which is
+    $4.84 an H100-hour and $0.104 a step, the stop at step 25 and the second start
+    included. P6's cap was $120 (D-070).
+  - **By hour, launch 2:** $3.18 (07:00 UTC), $9.62, $9.62, $9.62, $6.37 (11:00). A full
+    hour of two H100s with 8 cores and 80 GiB is $9.62; the guard's hourly figure is
+    $9.5978.
+  - **The estimate is under two of the three bills:** by $0.09 for the smoke test and
+    $0.16 for launch 2. The formula in force is $0.20 a launch + 1.12 x GPU-hours x
+    $4.29, fitted to three launches on one H100 and rounded up to be at or above each
+    (D-062). Fitted again over the eight H100 launches that have bills: fixed $0.0863,
+    multiplier 1.1281. With fixed $0.30 and multiplier 1.13 the formula is at or above
+    all eight bills.
+  - **When a bill is complete:** at 11:42 UTC, four minutes after launch 2 ended, the
+    report had $32.06 for it: everything up to 11:00. At 13:12 it had $38.43. The sync
+    reads a recorded bill again only three hours after it settled the launch, so the
+    ledger held $32.06 until 14:43, and a watcher that called the sync every seven
+    minutes from 11:51 to 13:11 saw no change for that reason. The spend to date
+    printed in between (`$259.44`) was $6.37 low.
+  - **After the sync at 14:43:** credit $1,900.00, committed to date $265.81, $1,349.19
+    to the $1,615 line. Main line: cap $130, committed $52.09, left $77.91. Fallback
+    line: $213.72 of $250.
+  - **Another app on the same Modal account.** The report has apps named `homog`, which
+    are not this project's and are in no ledger row: $0.38 at 05:00 UTC, $0.19 at 07:00,
+    then one deployed app (`ap-qR3PLIdDCGBz6PKnDwcOno`, created 08:08 UTC) with $32.44,
+    $21.67, $9.47, $5.58 and $5.46 in the hours from 08:00 to 12:00 and $0.14 for one
+    more app at 08:00: $75.33 on 2026-12-21, nothing after the 12:00 hour by 14:44. The
+    app was still listed as deployed at 14:44, with no task and no container. The
+    report's last 31 days also have $2.81 for `vscode-gpu-jupyter` on 2026-11-26. This
+    project (`mismatch-rl`) is $220.85 through 2026-12-19 and $44.93 on 2026-12-21 in the
+    same report, which is the ledger's $265.81 to three cents. Claude did not start
+    `homog` and did not stop or change it.
+- **Possible explanation:** the smoke test's bill is over its estimate because a launch
+  on two GPUs is billed for two GPUs during the time before the first record and after
+  the last, which the formula's fixed $0.20 took from one-GPU launches. The multiplier
+  of the long launch (1.125 after the fixed part) is a little above the 1.12 in force,
+  which had been rounded up from 1.1144.
+- **Follow-up:** the cost record, the projection and the recommendation are in D-075.
+  Whether the spend of the other apps counts against the $1,900 is Q50. A new fit of
+  the billed-cost formula is proposed in D-075 and not applied.
