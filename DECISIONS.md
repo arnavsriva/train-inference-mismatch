@@ -2866,6 +2866,175 @@ revisit it, phase ID (P0-P11).
 - **Revisit if:** a collaborator or a second machine needs the rules, or a script or
   test comes to read the file.
 
+## D-065 — q15b__c1__s0 is seed 0 of 1.5B C1, one of the plan's nine; the P8 evaluations run on Colab and have no row in the Modal plan; the plan names its runs
+
+- **Date:** 2026-12-20
+- **Phase:** P5
+- **Decision:** the user, closing P5: "confirm q15b__c1__s0 counts as seed 0 of 1.5B C1
+  and that the P8 evals run on Colab", and "under the budget table, add spend to date,
+  remaining plan, and the total against the 85% line".
+  1. **q15b__c1__s0 is seed 0 of 1.5B C1.** It is one of the nine launches of the plan's
+     row "1.5B C1, C2, C4 x 3 seeds" (H100:2, 16 GPU-hours each), not a tenth. Whenever
+     it is launched, for whatever reason it is launched first, its cost comes out of
+     that row. The 20-step smoke test CLAUDE.md requires before it is a different run
+     with its own id and comes out of the row "smoke tests still to run".
+  2. **The P8 evaluations run on Colab.** They are single-GPU jobs, so CLAUDE.md sends
+     them to Colab ("Colab = single GPU"; an L4 is allowed for evaluation). The Modal
+     plan has no evaluation row and the projection counts no Modal credit for them.
+  3. **The plan names its runs.** Each row of `plan` in `modal/budget.yaml` may list
+     `run_ids`, one per launch. `modal_budget.py --projection` takes a run out of the
+     "remaining plan" once the ledger has a launch of it settled as `finished`; its
+     cost is by then in the spend to date. A run that was cut off stays in the plan.
+     A row whose `run_ids` do not name each of its launches once, or name a run of
+     another row, is refused. Rows named now: 0.5B C3 (`q05b__c3__s{0,1,2}`), 0.5B
+     C1-H100 (`q05b__c1h100__s{0,1,2}`, D-019), 1.5B C1/C2/C4
+     (`q15b__c{1,2,4}__s{0,1,2}`), 1.5B C3 (`q15b__c3__s{0,1}`, and `q15b__c3__s2` in
+     the row cut first). The 7B row is not named: its run ids are not fixed.
+  4. **Under the projection's table** the command now prints the spend to date (every
+     launch since the credit was read), the remaining plan, their total, the total as a
+     share of the credit, and the total against the 85% line, for the playbook's hours
+     and for measured hours, and again without the rows marked cut 1.
+- **Why:** before this the projection added the whole plan to what was spent, so the
+  first finished run of the plan would have been counted twice, and a run launched ahead
+  of its grid could have been read as extra to it. Naming the runs makes item 1 something
+  the command and a test check, not something remembered. Item 2 is recorded because the
+  plan's total is under the stop only by about $25 with cut 1, so a workload missing from
+  it matters.
+- **What was checked, and what was not:**
+  - The plan holds `q15b__c1__s0` in exactly one row, with nine launches on two GPUs
+    (`tests/test_modal_budget.py`, on the repository's own `budget.yaml`).
+  - Nothing of 1.5B exists yet: no model file, no grid, no run YAML with this id. That
+    the run is the frozen configuration with seed 0, and so can stand as a grid run, is
+    for P6 to make true; the id format `q15b__<condition>__s<seed>` follows the 0.5B
+    grid's (`q05b__...`, `src/mismatch_rl/grid.py`) and the user's own use of it. The
+    0.5B C3 ids `q05b__c3__s{0,1,2}` are that format too; no run file has them yet.
+  - The P8 spec has not been given to a session and is not in the repository (the
+    playbook is not, Q38). Item 2 rests on the user's statement and on CLAUDE.md's
+    rule, with one assumption, written as Q46.
+- **Alternatives considered:** printing the three lines under the table and leaving the
+  plan as it was (right today, wrong at the first finished run); subtracting from a row
+  whatever its runs have cost so far, finished or not (a run cut off at step 250 would
+  then leave the plan although it must still be finished); a separate "pilot" row for
+  q15b__c1__s0 (what item 1 rules out).
+- **Revisit if:** the 7B run ids are fixed (name them in the plan); a run of the plan has
+  to be repeated after finishing (it then needs a row, or the allowance); an evaluation
+  needs FP8 or more than one GPU (Q46).
+
+## D-066 — The P8 evaluations are all single-GPU and BF16, C3's checkpoints included; they stay on Colab (answers Q46)
+
+- **Date:** 2026-12-20
+- **Phase:** P5
+- **Decision:** asked "Are all P8 evaluations single-GPU in BF16, C3's checkpoints
+  included?", the user answered "Yes, all BF16". So every P8 evaluation uses one GPU and
+  a BF16 engine, for the checkpoints of every condition; a C3 checkpoint is not
+  evaluated with FP8 sampling. By CLAUDE.md's rule they run on Colab. The assumption
+  under item 2 of D-065 is now the user's statement: the Modal plan keeps no evaluation
+  row and the projection of O-061 stands as printed.
+- **Why:** the user's answer. One engine for every condition also keeps the evaluation
+  from differing between conditions in anything but the checkpoint.
+- **Alternatives considered:** evaluating C3's checkpoints in FP8, their rollout
+  precision (it would need an H100 on Modal, a plan row, and would compare C3 with the
+  others across engines); not chosen by the user.
+- **Revisit if:** the P8 spec, when it is given, asks for an evaluation on more than one
+  GPU or in another precision; a 7B evaluation does not fit the Colab GPU it is given.
+
+## D-067 — Spend to date counts every row of the ledger; every launch has its own bill; the C3 cut and the 7B runs are left as they are until P6 is done, then the plan is projected again
+
+- **Date:** 2026-12-20
+- **Phase:** P5
+- **Decision (the user's):** "Spend to date is missing the C0 batch: the 0.5B FP32
+  reference runs on Modal A100-80GB, $121.54. Check that those launches are in
+  results/modal_ledger.csv with their billed costs from Modal's billing report, and that
+  modal_budget.py counts every ledger row in spend to date, not only P5 launches."
+  "Don't apply the C3 cut and don't touch the 7B runs yet. After P6, re-project and stop
+  for my decision if the total is still above the 85% line."
+  1. **Spend to date is every row of the ledger, on both lines** (`spent_total`):
+     $220.88 (O-062). `modal_budget.py --projection` prints it first under the table,
+     split into what Modal billed before the credit was read and what since, then the
+     remaining plan, the project's total (spend to date + remaining plan), and what
+     comes out of the credit against the 85% line.
+  2. **Every launch has its own bill.** The 27 launches made before app ids were
+     recorded (D-059) are now tied to their Modal apps by a new ledger event,
+     `identified` (the app and how it was found), and each has a `billed` record from
+     Modal's billing report. The two lump-sum reconciliations of 2026-12-19 (+$0.04 on
+     the main line, +$12.92 on the fallback line) are withdrawn by a `reconciled` record
+     marked `withdrawn`: their amounts are now in the launches' own bills, and counting
+     both would count them twice. Nothing in the ledger was rewritten; 56 lines were
+     appended. `modal_budget.py --identify` and `--withdraw-reconciliation` do this.
+  3. **The plan is not changed.** 1.5B C3 keeps three seeds and the two 7B runs keep
+     their 60 H100-hours each. The lines "without the rows marked cut 1" stay in the
+     printout, headed "for information, not applied".
+  4. **After P6 the plan is projected again**, with every speed measured by then. If
+     what comes out of the credit is still above the 85% line, Claude stops and waits
+     for the user's decision: no cut is applied and nothing further is launched on
+     Modal until the user has decided. (D-063's condition on the third 1.5B C3 seed is
+     under this: the decision is the user's, at that point.)
+- **Claude's reading, to be confirmed (Q47):** the 85% line is 85% of the credit that
+  remained on 2026-12-19. The 27 earlier launches ended by 09:27 UTC on 2026-12-18 and
+  Modal's report already carried their bills when the lines were reconciled at 07:52
+  UTC on the 19th (O-057), so the $1,900 read that day should already be net of them.
+  The comparison with the line therefore uses the spend since the reading ($4.77) plus
+  the remaining plan, as before, and the guard's stop is unchanged. The printout shows
+  the project's total with all spend as well, so both figures are in front of the user.
+  `spent_since` now assigns a reconciliation to the launches it covers (its `through`
+  day), not to the moment it was written; otherwise the withdrawals, written after the
+  reading, would have lowered the spend since by $12.96.
+- **Why:** "spend to date" that leaves out $216 of the project's $221 is not the spend
+  to date, whatever the comparison uses. A lump sum per line also hid what each launch
+  cost: the C0 batch stood at $121.54, its hours at November's prices, where Modal
+  billed $129.18.
+- **Alternatives considered:** showing the per-launch bills beside the old costs and
+  keeping the reconciliations (two figures per launch, and a table whose bill column
+  would sum to twice the line); adding all spend to date to the plan and comparing that
+  with the line (if the $1,900 is net of the earlier launches this counts them twice:
+  $1,910.64, above the credit itself; Q47); pairing apps and launches by cost alone (the
+  three grid launches of 04:11 on 2026-12-17 differ by cents; their console logs name
+  their apps, so it was not needed).
+- **Revisit if:** the user answers Q47 otherwise (then the line is compared with
+  everything, and the guard's stop with it); the credit is read again from the dashboard
+  (a new `credit` block resets the split); Modal's report changes a bill.
+
+## D-068 — The $1,900 is the project's total Modal credit and all $220.88 of spend counts against it (answers Q47); P6 goes ahead under a $120 cap with a step-25 check; after P6 the plan is projected again and Claude stops
+
+- **Date:** 2026-12-20
+- **Phase:** P5
+- **Decision (the user's):** "Use $1,900 as total credit and count all $220.88 of spend
+  against it. Re-run the projection with the corrected lines, commit-ready. Then proceed
+  to P6 with the $120 cap and the step-25 check. After P6, re-project and stop for my
+  decision. Don't apply cuts or change the 7B runs without asking me."
+  1. **The credit is a total.** `credit` in `modal/budget.yaml` is now `total_usd:
+     1900.0` with `stop_fraction: 0.85`; the date the figure was read is gone. Every row
+     of the ledger counts against it, on both lines: $220.88 to date (O-062). This
+     replaces Claude's reading in D-067, which counted only the $4.77 since 2026-12-19.
+  2. **The guard's stop moves with it.** A launch is refused, with "stop and ask the
+     user", if the spend to date plus its worst case passes $1,615. $1,394.12 is left
+     before that, where D-061's reading left $1,610.23.
+  3. **The projection** compares spend to date + remaining plan with the 85% line and
+     with the credit itself (O-063): $1,910.64 at the playbook's hours, $295.64 over the
+     line and $10.64 over the credit.
+  4. **P6 goes ahead** under a $120 cap and with a step-25 check, as its prompt will
+     give them (Q48). Nothing of P6 is started in this session: the user sends the P6
+     prompt when Claude reports ready.
+  5. **After P6** the plan is projected again with the speeds measured by then, and
+     Claude stops for the user's decision, whatever the total is.
+  6. **No cut and no change to the 7B runs without asking.** The plan keeps three seeds
+     of 1.5B C3 and both 7B runs at 60 H100-hours. This holds although the plan no
+     longer fits: which cuts to make is the user's decision after P6.
+- **Why:** the user's answer to Q47. The cap of item 4 and the stop of item 5 keep P6
+  from committing more than the user has seen.
+- **What it changes in what was approved before:** D-063 approved a plan that was $79.53
+  over the line and would come under it with cut 1 at measured speeds. With all spend
+  counted, cut 1 alone leaves it $218.56 over the line at the playbook's hours ($191.61
+  at measured hours); it is under the credit itself by $66.44. Bringing the plan under
+  the line takes about $296 of cuts or of speeds better than the playbook's. D-063's
+  condition on the third 1.5B C3 seed is superseded by item 5: the user decides.
+- **Alternatives considered:** keeping both readings in the code, chosen by a field in
+  `budget.yaml` (one rule is easier to check than two; the other reading is in D-067 and
+  git); treating the $216.11 from before 2026-12-19 as outside the credit (Claude's
+  reading, not the user's).
+- **Revisit if:** the user reads a new figure from the dashboard and says what it
+  includes; a bill in Modal's report changes.
+
 ## Open questions
 
 - **Q1 (2026-11-25, P0) — Where is the git remote?** This directory is not a git
@@ -3381,3 +3550,37 @@ revisit it, phase ID (P0-P11).
   7B smoke test. Waiting for the user. Q43 and Q44 are still open.
 - **Q45, answered (2026-12-19):** the user: "Approve". The projection stands and the
   rules of D-061 are unchanged. Recorded in D-063.
+- **Q46 (2026-12-20, P5) — Do all the P8 evaluations fit the rule that puts them on
+  Colab?** D-065 records that they run on Colab and gives them no row in the Modal plan.
+  The P8 spec has not been pasted into a session, so this is assumed, not read: each
+  evaluation uses one GPU (a 7B model in BF16 is about 15 GB of weights, which fits an
+  A100 and, tightly, an L4), and the checkpoints of every condition, C3's included, are
+  evaluated with the same BF16 engine. If an evaluation is meant to sample in FP8 (C3's
+  own rollout precision), CLAUDE.md sends it to an H100 on Modal, and it needs a row in
+  the plan and a decision. Not blocking: nothing of P8 is launched before its spec.
+  Q43 and Q44 are still open.
+- **Q46, answered (2026-12-20):** the user: "Yes, all BF16". Every P8 evaluation is
+  single-GPU and BF16, C3's checkpoints included, and runs on Colab. Recorded in D-066.
+- **Q47 (2026-12-20, P5) — Is the 85% line compared with all spend to date, or with the
+  spend since the $1,900 was read?** The user gave "remaining credit - $1900" on
+  2026-12-19 and now says spend to date was missing the C0 batch. Spend to date is now
+  every ledger row, $220.88, of which $216.11 was billed before the credit was read and
+  $4.77 since (D-067, O-062). If the $1,900 was read from the dashboard after the C0
+  batch was billed (it ended on 2026-12-18), those $216.11 are already out of it, and
+  what the line is compared with is $4.77 + the remaining plan = $1,694.53 at the
+  playbook's hours ($79.53 over the $1,615 line). If the $1,900 is from before those
+  launches, it is $220.88 + the plan = $1,910.64: $295.64 over the line and $10.64 over
+  the credit itself. The command and the guard use the first reading until the user
+  says otherwise. Not blocking: nothing is launched before P6 starts.
+  Q43 and Q44 are still open.
+- **Q47, answered (2026-12-20):** the user: "Use $1,900 as total credit and count all
+  $220.88 of spend against it." Recorded in D-068; the command and the guard now do so.
+- **Q48 (2026-12-20, P5) — What do P6's "$120 cap" and "step-25 check" bound and check?**
+  The user: "proceed to P6 with the $120 cap and the step-25 check", and the P6 prompt
+  follows. Neither is defined in the repository. The main line's cap is $130 with $7.16
+  committed ($122.84 left), and the 0.5B rows of the plan are $122.86 at the playbook's
+  hours. Claude's guess, not acted on: $120 is the most P6 may commit on Modal, and the
+  step-25 check is a look at each run's first validation and mismatch metrics at step 25
+  before it is left to run on. Both are taken from the P6 prompt; if it does not define
+  them, Claude asks before the first launch. No cap is changed until then.
+  Q43 and Q44 are still open.

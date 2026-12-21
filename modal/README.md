@@ -45,9 +45,9 @@ anything is paid for. The launcher therefore needs `pytest` and `pyyaml` where i
 **Budget.** The launch is refused if the run does not
 belong on Modal, if the GPU type is not the one its rule allows, if its worst case is
 above `--max-usd`, if it does not fit in what is left of its
-line's cap, or if it would take what has been committed since the credit was read
-($1,900 on 2026-12-19) past 85% of it: the guard then says to stop and ask the user
-(D-060, D-061). Every cost is an estimate of what Modal will bill (D-062):
+line's cap, or if it would take the project's spend to date (every row of the ledger,
+both lines) past 85% of the $1,900 of Modal credit: the guard then says to stop and ask
+the user (D-060, D-061, D-068). Every cost is an estimate of what Modal will bill (D-062):
 
     billed = $0.20 a launch + 1.12 x GPU-hours x the GPU's price ($4.29 an H100-hour)
 
@@ -57,7 +57,15 @@ compares). The worst case is the formula at `--max-hours`. With `--sec-per-step 
 seconds>` the launch is also estimated, the formula at (steps x seconds + 0.25 h), and
 `--max-usd` is checked against that estimate instead of the worst case.
 `modal_budget.py --projection` costs the planned work (`plan` in `budget.yaml`) the same
-way and compares it with the credit. `app.py` cannot be started on its own: it needs the approval id the launcher
+way. Under the table it prints the spend to date (every row of the ledger, on both
+lines), the remaining plan, and their total as a share of the credit, against the 85%
+line and against the credit itself; then the same without the rows the playbook cuts
+first, for information. Every launch has its own bill in the ledger: for a launch
+made before app ids were recorded, `modal_budget.py --identify <approval> <app> --how ...
+--billed <usd>` ties it to its app, and `--withdraw-reconciliation <line>` then takes the
+line's lump-sum reconciliation back out (D-067). A plan row names its runs (`run_ids`); a run the ledger has as
+finished leaves the remaining plan, so no run is counted twice (D-065). Evaluation has no
+row: it runs on Colab. `app.py` cannot be started on its own: it needs the approval id the launcher
 passes it. Inside the container `scripts/launch.py` applies the GPU rule again (D-019): a
 grid run starts only on an A100, or on the type its YAML names with `allow_gpu`.
 

@@ -29,8 +29,9 @@ A launch is approved only if all of these hold (rules and prices: modal/budget.y
      (the run's steps x seconds per step + overhead) hours; --max-usd is then checked
      against that estimate, and a launch whose estimate does not fit in --max-hours is
      refused;
-  4. it does not take what has been committed since the credit was last read past 85% of
-     that credit (modal/budget.yaml `credit`): the playbook's stop-and-ask line.
+  4. it does not take the project's spend to date, every row of the ledger on both lines,
+     past 85% of the Modal credit (modal/budget.yaml `credit`, D-068): the playbook's
+     stop-and-ask line.
      --max-hours is
      the whole launch's allowance: a container runs for at most `attempt_hours` (8) of it,
      and the run is resumed in a new container until it ends or the hours are used
@@ -50,7 +51,9 @@ function call ids), settled (the hours used; `estimated_usd` by the formula, `ac
 hours x the container's rate), estimated (the formula applied to a launch settled before
 the formula existed), billed (Modal's bill for the app), reconciled (a budget line's
 difference between Modal's bill and the ledger, for launches made before app ids were
-recorded). results/modal_ledger.csv is the same ledger as a table, one row per launch,
+recorded), identified (the app of such a launch, found afterwards, and how; it then gets
+a bill of its own and the line's reconciliation is withdrawn, D-067).
+results/modal_ledger.csv is the same ledger as a table, one row per launch,
 rewritten from the JSON lines whenever they change.
 """
 
@@ -143,7 +146,9 @@ def ledger_rows(ledger: list[dict]) -> list[dict]:
         })  # fmt: skip
     for r in (r for r in ledger if r["event"] == "reconciled"):
         rows.append({
-            "run_id": f"(Modal's bill for {r['approvals']} launches without an app id, through {r['through']})",
+            "run_id": f"(reconciliation through {r['through']} withdrawn: each launch has its own bill)"
+            if r.get("withdrawn")
+            else f"(Modal's bill for {r['approvals']} launches without an app id, through {r['through']})",
             "budget_line": line_of(r), "approved_utc": r["time_utc"], "hours_x_rate_usd": r["ledger_usd"],
             "billed_usd": r["modal_billed_usd"], "cost_usd": r["adjustment_usd"], "cost_source": "reconciled",
         })  # fmt: skip
@@ -253,30 +258,46 @@ def round_up(value: float, step: float) -> float:
     return round(math.ceil(value / step - 1e-9) * step, 10)
 
 
+def finished_runs(ledger: list[dict]) -> set[str]:
+    """Run ids with a launch that ran to its end (settled as `finished`)."""
+    run_of = {r["approval_id"]: r["run_id"] for r in ledger if r["event"] == "approved"}
+    return {run_of[r["approval_id"]] for r in ledger if r["event"] == "settled" and r.get("ended") == "finished" and r["approval_id"] in run_of}
+
+
 def projection(budget: dict, ledger: list[dict]) -> dict:
     """The plan in budget.yaml `plan`, costed with the billed-cost formula, against the credit.
 
     A row is launches x GPU-hours each, or an allowance in dollars. `usd` uses the
     playbook's hours; `usd_measured` the measured hours where a row has them, else the same.
+    A row that names its runs (`run_ids`, one per launch) no longer counts those the ledger
+    has as finished: `left`, `usd_left` and `usd_measured_left` are what remains of it. What
+    a finished run cost is in `spent_usd`, so the two never count one run twice.
     """
-    rows = []
+    rows, done, seen = [], finished_runs(ledger), set()
     for item in budget.get("plan") or []:
         if "allowance_usd" in item:
-            rows.append({**item, "launches": 0, "gpu_hours": 0.0, "usd": item["allowance_usd"], "usd_measured": item["allowance_usd"]})
+            usd = item["allowance_usd"]
+            rows.append({**item, "launches": 0, "left": 0, "gpu_hours": 0.0, "usd": usd, "usd_measured": usd, "usd_left": usd, "usd_measured_left": usd})
             continue
-        n_gpus, launches = int(item.get("n_gpus", 1)), int(item["launches"])
-        cost = lambda gpu_hours: launches * billed_estimate(budget, item["gpu"], n_gpus, gpu_hours / n_gpus)  # noqa: E731
+        n_gpus, launches, run_ids = int(item.get("n_gpus", 1)), int(item["launches"]), item.get("run_ids") or []
+        if run_ids and (len(run_ids) != launches or seen & set(run_ids) or len(set(run_ids)) != launches):
+            raise BudgetRefused(f"plan row {item['name']!r}: run_ids must name each of its {launches} launches once, and no run of another row")
+        seen |= set(run_ids)
+        left = launches - sum(run_id in done for run_id in run_ids)
+        each = lambda gpu_hours: billed_estimate(budget, item["gpu"], n_gpus, gpu_hours / n_gpus)  # noqa: E731
         measured = item.get("measured_gpu_hours_each")
+        usd_each, measured_each = each(item["gpu_hours_each"]), each(item["gpu_hours_each"] if measured is None else measured)
         rows.append({
-            **item, "gpu_hours": item["gpu_hours_each"] * launches, "usd": cost(item["gpu_hours_each"]),
-            "usd_measured": cost(item["gpu_hours_each"] if measured is None else measured),
+            **item, "left": left, "gpu_hours": item["gpu_hours_each"] * launches,
+            "usd": launches * usd_each, "usd_measured": launches * measured_each,
+            "usd_left": left * usd_each, "usd_measured_left": left * measured_each,
         })  # fmt: skip
     stop = credit_stop(budget)
     return {
         "rows": rows,
-        "spent_usd": spent_since(ledger, stop[1]) if stop else None,
-        "stop_usd": stop[0] if stop else None,
-        "credit_usd": budget["credit"]["remaining_usd"] if stop else None,
+        "spent_usd": spent_total(ledger),  # every row of the ledger, both lines
+        "stop_usd": stop,
+        "credit_usd": budget["credit"]["total_usd"] if stop is not None else None,
     }
 
 
@@ -309,20 +330,19 @@ def reconciled(ledger: list[dict], line: str = MAIN) -> float:
     return sum(r["adjustment_usd"] for r in ledger if r["event"] == "reconciled" and line_of(r) == line)
 
 
-def spent_since(ledger: list[dict], as_of_utc: str) -> float:
-    """USD committed on both lines by launches approved, and reconciliations made, since `as_of_utc`."""
-    since = dt.datetime.fromisoformat(as_of_utc)
-    recent = lambda r: dt.datetime.fromisoformat(r["time_utc"]) >= since  # noqa: E731
-    launches = sum(cost_of(r, ledger)[0] for r in ledger if r["event"] == "approved" and recent(r))
-    return launches + sum(r["adjustment_usd"] for r in ledger if r["event"] == "reconciled" and recent(r))
+def spent_total(ledger: list[dict]) -> float:
+    """USD committed by every row of the ledger, on both lines: the project's spend to date,
+    and what counts against the Modal credit (D-068)."""
+    return committed(ledger, MAIN) + committed(ledger, FALLBACK)
 
 
-def credit_stop(budget: dict) -> tuple[float, str] | None:
-    """The spend, since the credit was read, at which to stop and ask; None if no credit is recorded."""
+def credit_stop(budget: dict) -> float | None:
+    """The spend to date at which to stop and ask: a fraction of the project's Modal credit.
+    None if no credit is recorded."""
     credit = budget.get("credit")
     if not credit:
         return None
-    return credit["remaining_usd"] * credit["stop_fraction"], credit["as_of_utc"]
+    return credit["total_usd"] * credit["stop_fraction"]
 
 
 def committed(ledger: list[dict], line: str = MAIN) -> float:
@@ -461,12 +481,12 @@ def evaluate(
             f"${cap:.2f} {line} cap: ${remaining:.2f} (${already:.2f} already committed)"
         )
     stop = credit_stop(budget)
-    credit_spent = spent_since(ledger, stop[1]) if stop else None
-    if stop and credit_spent + worst_case > stop[0] + 1e-9:
+    credit_spent = spent_total(ledger) if stop is not None else None
+    if stop is not None and credit_spent + worst_case > stop + 1e-9:
         raise BudgetRefused(
-            f"stop and ask the user: ${credit_spent:.2f} committed since {stop[1][:10]} plus this launch's worst case "
-            f"${worst_case:.2f} passes ${stop[0]:.2f}, {budget['credit']['stop_fraction']:.0%} of the "
-            f"${budget['credit']['remaining_usd']:.2f} of Modal credit that was left then (playbook, D-060)"
+            f"stop and ask the user: ${credit_spent:.2f} committed to date on both lines plus this launch's worst case "
+            f"${worst_case:.2f} passes ${stop:.2f}, {budget['credit']['stop_fraction']:.0%} of the "
+            f"${budget['credit']['total_usd']:.2f} of Modal credit (playbook, D-060, D-068)"
         )
     return {
         "event": "approved",
@@ -488,7 +508,7 @@ def evaluate(
         "estimate_hours": None if estimate_hours is None else round(estimate_hours, 3),
         "estimate_usd": None if estimate is None else round(estimate, 2),
         "credit_spent_before_usd": None if credit_spent is None else round(credit_spent, 2),
-        "credit_stop_usd": stop[0] if stop else None,
+        "credit_stop_usd": stop,
         "hourly_usd": round(rate, 4),  # the container's own rate: GPUs, cores and memory
         # The billed-cost formula this launch is estimated with, now and when it is settled.
         "gpu_hourly_usd": round(price, 4),
@@ -595,7 +615,61 @@ def record_started(approval_id: str, app_id: str | None, function_call_id: str |
 
 
 def app_of(approval_id: str, ledger: list[dict]) -> str | None:
-    return next((r.get("app_id") for r in ledger if r["event"] == "started" and r["approval_id"] == approval_id), None)
+    """The Modal app of a launch: recorded when it started, or identified afterwards."""
+    events = (r for r in ledger if r["event"] in ("started", "identified") and r["approval_id"] == approval_id)
+    return next((r["app_id"] for r in events if r.get("app_id")), None)
+
+
+def identify_app(approval_id: str, app_id: str, how: str) -> dict:
+    """Tie a launch made before app ids were recorded to its Modal app, saying how it was found."""
+    ledger = read_ledger()
+    if not any(r["event"] == "approved" and r["approval_id"] == approval_id for r in ledger):
+        raise BudgetRefused(f"no approval {approval_id!r} in modal/ledger.jsonl")
+    if app_of(approval_id, ledger):
+        raise BudgetRefused(f"approval {approval_id} already has the app {app_of(approval_id, ledger)}")
+    if not app_id.startswith("ap-") or not how.strip():
+        raise BudgetRefused("an identification needs a Modal app id (ap-...) and how it was found")
+    if other := next((r["approval_id"] for r in ledger if r["event"] in ("started", "identified") and r.get("app_id") == app_id), None):
+        raise BudgetRefused(f"app {app_id} is already the app of approval {other}")
+    record = {"event": "identified", "approval_id": approval_id, "time_utc": now().isoformat(timespec="seconds"), "app_id": app_id, "how": how}
+    append_ledger(record)
+    return record
+
+
+def withdraw_reconciliation(line: str, note: str) -> dict:
+    """Take a line's reconciliation back out once each of its launches has a bill of its own.
+
+    A reconciliation is the difference between Modal's bill and the ledger for launches
+    without an app id. When those launches are identified and billed one by one, the
+    difference is in their bills, and counting it again would count it twice. The record
+    keeps the `through` day of the reconciliation it withdraws.
+    """
+    if line not in (MAIN, FALLBACK):
+        raise BudgetRefused(f"unknown budget line {line!r}")
+    ledger = read_ledger()
+    records = [r for r in ledger if r["event"] == "reconciled" and line_of(r) == line]
+    standing = round(reconciled(ledger, line), 2)
+    if not records or standing == 0:
+        raise BudgetRefused(f"the {line} line has no reconciliation to withdraw")
+    settled = {r["approval_id"] for r in ledger if r["event"] == "settled"}
+    billed = {r["approval_id"] for r in ledger if r["event"] == "billed"}
+    missing = [r["approval_id"] for r in ledger if r["event"] == "approved" and line_of(r) == line and r["approval_id"] in settled - billed]
+    if missing:
+        raise BudgetRefused(f"the {line} line still has settled launches without a bill of their own: {missing}")
+    record = {
+        "event": "reconciled",
+        "withdrawn": True,
+        "budget_line": line,
+        "time_utc": now().isoformat(timespec="seconds"),
+        "through": max(r["through"] for r in records),
+        "approvals": 0,
+        "modal_billed_usd": 0.0,
+        "ledger_usd": standing,
+        "adjustment_usd": -standing,
+        "note": note,
+    }
+    append_ledger(record)
+    return record
 
 
 def record_billed(approval_id: str, billed_usd: float, ledger: list[dict] | None = None, confirm: bool = False) -> dict | None:
@@ -729,7 +803,11 @@ def main() -> int:
     parser.add_argument("--reconcile", metavar="LINE", help="record the difference between Modal's bill and a budget line's ledger")
     parser.add_argument("--modal-billed", type=float, help="with --reconcile: Modal's bill for that line's launches without an app id")
     parser.add_argument("--through", help="with --reconcile: the last day (YYYY-MM-DD) the bill covers")
-    parser.add_argument("--note", default="", help="with --reconcile: where the figure comes from")
+    parser.add_argument("--note", default="", help="with --reconcile or --withdraw-reconciliation: where the figure comes from")
+    parser.add_argument("--identify", nargs=2, metavar=("APPROVAL_ID", "APP_ID"), help="tie a launch made before app ids were recorded to its Modal app")
+    parser.add_argument("--how", default="", help="with --identify: how the app was found")
+    parser.add_argument("--billed", type=float, help="with --identify: Modal's bill for that app, from `modal billing report`")
+    parser.add_argument("--withdraw-reconciliation", metavar="LINE", help="take a line's reconciliation back out: each launch has its own bill")
     args = parser.parse_args()
 
     try:
@@ -764,30 +842,41 @@ def main() -> int:
                 return 1
             fixed, multiplier = billed_terms(budget, "H100")
             print(f"billed cost = ${fixed:.2f} a launch + {multiplier:.4g} x GPU-hours x ${gpu_hourly(budget, 'H100'):.2f} (H100)")
-            print(f"{'workload':<38}{'GPU':<8}{'launches':>9}{'GPU-hours':>11}{'playbook hours':>16}{'measured hours':>16}")
+            print(f"{'workload':<38}{'GPU':<8}{'launches':>9}{'GPU-hours':>11}{'playbook hours':>16}{'measured hours':>16}{'finished':>11}")
             for r in p["rows"]:
                 gpus = "" if "allowance_usd" in r else r["gpu"] if r.get("n_gpus", 1) == 1 else f"{r['gpu']}:{r['n_gpus']}"
                 measured = f"{r['usd_measured']:>16.2f}" if "measured_gpu_hours_each" in r else f"{'same':>16}"
-                print(f"{r['name']:<38}{gpus:<8}{r['launches'] or '':>9}{r['gpu_hours'] or '':>11}{r['usd']:>16.2f}{measured}")
-            for label, keep in (("plan", lambda r: True), ("plan without the rows marked cut 1", lambda r: r.get("cut") != 1)):
+                finished = "" if "allowance_usd" in r else r["launches"] - r["left"] if r.get("run_ids") else "not named"
+                print(f"{r['name']:<38}{gpus:<8}{r['launches'] or '':>9}{r['gpu_hours'] or '':>11}{r['usd']:>16.2f}{measured}{finished:>11}")
+            total = lambda key, rows=p["rows"]: sum(r[key] for r in rows)  # noqa: E731
+            print(f"{'plan':<38}{'':<8}{total('launches'):>9}{total('gpu_hours'):>11.1f}{total('usd'):>16.2f}{total('usd_measured'):>16.2f}")
+            if p["stop_usd"] is None:
+                return 0
+            spent, stop, credit = p["spent_usd"], p["stop_usd"], p["credit_usd"]
+            against = lambda usd, limit: f"{abs(limit - usd):.2f} {'under' if usd <= limit else 'OVER'}"  # noqa: E731
+            two = lambda label, x, y: print(f"{label:<66}{x:>16}{y:>16}")  # noqa: E731
+            money = lambda label, x, y: two(label, f"{x:.2f}", f"{y:.2f}")  # noqa: E731
+            print()
+            two(f"against the ${credit:.2f} of Modal credit", "playbook hours", "measured hours")
+            money("spend to date (every row of the ledger, both lines)", spent, spent)
+            for heading, keep in (("", lambda r: True), ("for information, not applied: without the rows marked cut 1", lambda r: r.get("cut") != 1)):
                 rows = [r for r in p["rows"] if keep(r)]
-                usd, measured = sum(r["usd"] for r in rows), sum(r["usd_measured"] for r in rows)
-                print(f"{label:<38}{'':<8}{sum(r['launches'] for r in rows):>9}{sum(r['gpu_hours'] for r in rows):>11.1f}{usd:>16.2f}{measured:>16.2f}")
-                if p["stop_usd"] is not None:
-                    for name, total in (("playbook hours", usd + p["spent_usd"]), ("measured hours", measured + p["spent_usd"])):
-                        side = "under" if total <= p["stop_usd"] else "OVER"
-                        print(
-                            f"  {name}: ${total:.2f} with the ${p['spent_usd']:.2f} committed since the credit was read; "
-                            f"{total / p['credit_usd']:.0%} of ${p['credit_usd']:.0f}; {side} the ${p['stop_usd']:.0f} stop by ${abs(p['stop_usd'] - total):.2f}"
-                        )
+                usd, measured = total("usd_left", rows), total("usd_measured_left", rows)
+                if heading:
+                    print(heading)
+                money(f"remaining plan ({total('left', rows)} of {total('launches', rows)} launches left, and the allowance)", usd, measured)
+                money("total, spend to date + remaining plan", spent + usd, spent + measured)
+                two("  as a share of the credit", f"{(spent + usd) / credit:.1%}", f"{(spent + measured) / credit:.1%}")
+                two(f"  against the 85% line of ${stop:.2f}", against(spent + usd, stop), against(spent + measured, stop))
+                two(f"  against the credit of ${credit:.2f}", against(spent + usd, credit), against(spent + measured, credit))
             return 0
         if args.status:
             budget, ledger = load_budget(), read_ledger()
-            if stop := credit_stop(budget):
-                used = spent_since(ledger, stop[1])
+            if (stop := credit_stop(budget)) is not None:
+                used = spent_total(ledger)
                 print(
-                    f"credit   ${budget['credit']['remaining_usd']:.2f} left on {stop[1][:10]} | committed since ${used:.2f} | "
-                    f"stop and ask at ${stop[0]:.2f} | ${stop[0] - used:.2f} to go"
+                    f"credit   ${budget['credit']['total_usd']:.2f} in all | committed to date ${used:.2f} | "
+                    f"stop and ask at ${stop:.2f} | ${stop - used:.2f} to go"
                 )
             settled = {r["approval_id"]: r for r in ledger if r["event"] == "settled"}
             for line in (MAIN, FALLBACK):
@@ -808,10 +897,24 @@ def main() -> int:
                     gpus = r["gpu"] if r.get("n_gpus", 1) == 1 else f"{r['gpu']}:{r['n_gpus']}"
                     print(f"  {r['approval_id']}  {r['time_utc']}  {r['run_id']}  {gpus}  {cost}")
                 for r in (r for r in ledger if r["event"] == "reconciled" and line_of(r) == line):
+                    if r.get("withdrawn"):
+                        print(f"  reconciliation through {r['through']} withdrawn, each launch has its own bill: adjustment ${r['adjustment_usd']:+.2f}")
+                        continue
                     print(
                         f"  reconciled through {r['through']}: Modal billed ${r['modal_billed_usd']:.2f} for {r['approvals']} "
                         f"launches the ledger had at ${r['ledger_usd']:.2f}; adjustment ${r['adjustment_usd']:+.2f}"
                     )
+            return 0
+        if args.identify:
+            if args.billed is None:
+                parser.error("--identify needs --billed and --how")
+            record = identify_app(*args.identify, args.how)
+            bill = record_billed(args.identify[0], args.billed)
+            print(f"{record['approval_id']}: app {record['app_id']} ({record['how']}); billed by Modal ${bill['billed_usd']:.2f}")
+            return 0
+        if args.withdraw_reconciliation:
+            record = withdraw_reconciliation(args.withdraw_reconciliation, args.note)
+            print(f"withdrew the {record['budget_line']} line's reconciliation through {record['through']}: adjustment ${record['adjustment_usd']:+.2f}")
             return 0
         if args.reconcile:
             if args.modal_billed is None or not args.through:
@@ -850,7 +953,7 @@ def main() -> int:
     if record["max_usd"] is not None:
         print(f"  --max-usd ${record['max_usd']:.2f}: the {'estimate' if record['estimate_usd'] is not None else 'worst case'} is within it")
     if record["credit_stop_usd"] is not None:
-        print(f"  credit: ${record['credit_spent_before_usd']:.2f} committed since it was read; stop and ask at ${record['credit_stop_usd']:.2f}")
+        print(f"  credit: ${record['credit_spent_before_usd']:.2f} committed to date; stop and ask at ${record['credit_stop_usd']:.2f}")
     print(f"  {record['budget_line']} line: cap ${record['cap_usd']:.2f}, committed before this ${record['committed_before_usd']:.2f}")
     if args.record:
         print(f"approval_id {record['approval_id']}")

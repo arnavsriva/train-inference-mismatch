@@ -333,32 +333,32 @@ def test_the_repo_ledger_adds_up_and_its_table_is_that_ledger():
     assert mb.REPO_LEDGER_FILE.exists() and mb.CSV_FILE.exists()
     assert modal_preflight.ledger_problems() == []
     budget = mb.load_budget(mb.BUDGET_FILE)
-    assert budget["attempt_hours"] == 8 and budget["credit"]["stop_fraction"] == 0.85 and budget["total_cap_usd"] == 130.0
+    assert budget["attempt_hours"] == 8 and budget["credit"] == {"total_usd": 1900.0, "stop_fraction": 0.85} and budget["total_cap_usd"] == 130.0
 
 
 # --- The credit stop, the estimate from a measured speed, and the ledger as a table (D-061) ---
 
-CREDIT = {"remaining_usd": 100.0, "as_of_utc": "2026-12-19T08:00:00+00:00", "stop_fraction": 0.85}
+CREDIT = {"total_usd": 100.0, "stop_fraction": 0.85}
 
 
 def test_a_launch_that_would_pass_85_percent_of_the_credit_is_refused():
     budget = {**BUDGET, "total_cap_usd": 1000.0, "credit": CREDIT}
     spent = [
-        # Before the credit was read: does not count against it (it counts against the cap).
-        {"event": "approved", "approval_id": "old", "worst_case_usd": 500.0, "time_utc": "2026-12-18T00:00:00+00:00"},
-        {"event": "approved", "approval_id": "a", "worst_case_usd": 60.0, "time_utc": "2026-12-19T09:00:00+00:00", "budget_line": "fallback"},
+        # Every row counts against the credit, whenever it was launched and on either line (D-068).
+        {"event": "approved", "approval_id": "old", "worst_case_usd": 30.0, "time_utc": "2026-11-27T00:00:00+00:00", "budget_line": "fallback"},
+        {"event": "approved", "approval_id": "a", "worst_case_usd": 30.0, "time_utc": "2026-12-19T09:00:00+00:00", "budget_line": "fallback"},
         {"event": "approved", "approval_id": "b", "worst_case_usd": 20.0, "time_utc": "2026-12-19T10:00:00+00:00"},
     ]
-    assert mb.spent_since(spent, CREDIT["as_of_utc"]) == 80.0  # both lines
+    assert mb.spent_total(spent) == 80.0
     with pytest.raises(mb.BudgetRefused, match=r"stop and ask the user: \$80.00 committed .* worst case \$6.52 passes \$85.00, 85%"):
         mb.evaluate(CHECK, "A100-40GB", 2.5, budget=budget, ledger=spent)
     r = mb.evaluate(CHECK, "A100-40GB", 1.0, budget=budget, ledger=spent)  # $2.61: 82.61 of 85
     assert (r["credit_spent_before_usd"], r["credit_stop_usd"]) == (80.0, 85.0)
-    # Settling b at $5 frees room; a reconciliation made since counts too.
+    # Settling b at $5 frees room; a reconciliation counts too.
     spent.append({"event": "settled", "approval_id": "b", "actual_usd": 5.0, "time_utc": "2026-12-19T11:00:00+00:00"})
-    assert mb.spent_since(spent, CREDIT["as_of_utc"]) == 65.0
+    assert mb.spent_total(spent) == 65.0
     spent.append({"event": "reconciled", "budget_line": "main", "adjustment_usd": 1.5, "time_utc": "2026-12-19T12:00:00+00:00"})
-    assert mb.spent_since(spent, CREDIT["as_of_utc"]) == 66.5
+    assert mb.spent_total(spent) == 66.5
     assert mb.evaluate(CHECK, "A100-40GB", 2.5, budget=BUDGET, ledger=[])["credit_stop_usd"] is None  # no credit recorded
 
 
@@ -486,6 +486,97 @@ def test_the_plan_is_costed_with_the_formula_against_the_credit():
     assert b["usd"] == b["usd_measured"] == pytest.approx(0.20 + 1.30 * 16.0 * H100_HOUR) and b["gpu_hours"] == 16.0
     assert (smoke["usd"], smoke["usd_measured"]) == (10.0, 10.0)
     assert (p["stop_usd"], p["credit_usd"], p["spent_usd"]) == (85.0, 100.0, 0)
+    # Nothing has run: all of the plan remains.
+    assert [r["left"] for r in p["rows"]] == [3, 1, 0] and all(r["usd_left"] == r["usd"] for r in p["rows"])
+
+
+def test_a_finished_run_leaves_the_remaining_plan_and_is_not_counted_twice():
+    row = {"name": "a", "gpu": "H100", "launches": 3, "gpu_hours_each": 4.0, "run_ids": ["x__s0", "x__s1", "x__s2"]}
+    budget = {**FITTED, "credit": CREDIT, "plan": [row, {"name": "smoke", "allowance_usd": 10.0}]}
+    each = 0.20 + 1.30 * 4.0 * H100_HOUR
+    approved = lambda i, run: {"event": "approved", "approval_id": i, "run_id": run, "time_utc": "2026-12-19T09:00:00+00:00", "worst_case_usd": 30.0}  # noqa: E731
+    settled = lambda i, ended: {"event": "settled", "approval_id": i, "actual_hours": 4.0, "actual_usd": 20.0, "ended": ended}  # noqa: E731
+    ledger = [approved("1", "x__s0"), settled("1", "finished"), approved("2", "x__s1"), settled("2", "interrupted"), approved("3", "other"), settled("3", "finished")]
+    assert mb.finished_runs(ledger) == {"x__s0", "other"}
+    a, smoke = mb.projection(budget, ledger)["rows"]
+    # x__s0 is finished and leaves the plan; x__s1 was cut off and is still to run; a run
+    # of no row changes no row. The whole row is still shown at its full cost.
+    assert (a["left"], a["usd_left"], a["usd"]) == (2, pytest.approx(2 * each), pytest.approx(3 * each))
+    assert smoke["usd_left"] == 10.0
+    # What the three launches cost is in the spend to date.
+    assert mb.projection(budget, ledger)["spent_usd"] == pytest.approx(60.0)
+
+
+def test_an_early_launch_gets_its_own_bill_and_the_lines_reconciliation_is_withdrawn(ledger, monkeypatch):
+    clock = {"t": mb.dt.datetime(2026, 12, 17, 12, tzinfo=mb.dt.timezone.utc)}
+    monkeypatch.setattr(mb, "now", lambda: clock["t"])
+    old = mb.approve(CHECK, "A100-40GB", 2.5)  # a launch from before app ids were recorded
+    mb.claim(old["approval_id"])
+    mb.settle(old["approval_id"], 1.0)  # $2.61 by hours x rate
+    mb.reconcile("main", 2.80, "2026-12-18", "the line's bill")
+    assert mb.committed(mb.read_ledger()) == pytest.approx(2.80)
+    with pytest.raises(mb.BudgetRefused, match="still has settled launches without a bill"):
+        mb.withdraw_reconciliation("main", "too early")
+    # Three days later the launch's app is found.
+    clock["t"] = mb.dt.datetime(2026, 12, 20, 12, tzinfo=mb.dt.timezone.utc)
+    with pytest.raises(mb.BudgetRefused, match="app id .* and how it was found"):
+        mb.identify_app(old["approval_id"], "ap-OLD", "")
+    record = mb.identify_app(old["approval_id"], "ap-OLD", "its console log names this app")
+    assert (record["event"], mb.app_of(old["approval_id"], mb.read_ledger())) == ("identified", "ap-OLD")
+    with pytest.raises(mb.BudgetRefused, match="already has the app ap-OLD"):
+        mb.identify_app(old["approval_id"], "ap-OTHER", "again")
+    mb.record_billed(old["approval_id"], 2.80)
+    # Bill and reconciliation would now count the difference twice ...
+    assert mb.committed(mb.read_ledger()) == pytest.approx(2.80 + 0.19)
+    withdrawn = mb.withdraw_reconciliation("main", "each launch has its own bill")
+    assert (withdrawn["withdrawn"], withdrawn["adjustment_usd"], withdrawn["through"]) == (True, -0.19, "2026-12-18")
+    # ... and after the withdrawal the line is Modal's bill again, row by row.
+    after = mb.read_ledger()
+    assert mb.committed(after) == pytest.approx(2.80) and mb.cost_of(old, after) == (2.80, "billed")
+    assert mb.spent_total(after) == pytest.approx(2.80)
+    rows = mb.ledger_rows(after)
+    assert (rows[0]["app_id"], rows[0]["billed_usd"], rows[0]["cost_source"]) == ("ap-OLD", 2.80, "billed")
+    assert "withdrawn" in rows[-1]["run_id"] and sum(r["cost_usd"] for r in rows) == pytest.approx(2.80)
+    with pytest.raises(mb.BudgetRefused, match="no reconciliation to withdraw"):
+        mb.withdraw_reconciliation("main", "twice")
+    new = mb.approve(CHECK, "A100-40GB", 1.0)
+    with pytest.raises(mb.BudgetRefused, match="already the app of approval"):
+        mb.identify_app(new["approval_id"], "ap-OLD", "the same app")
+
+
+def test_spend_to_date_is_every_row_of_the_ledger_and_all_of_it_counts_against_the_credit():
+    row = {"name": "a", "gpu": "H100", "launches": 1, "gpu_hours_each": 4.0}
+    budget = {**FITTED, "total_cap_usd": 1000.0, "credit": {"total_usd": 1000.0, "stop_fraction": 0.85}, "plan": [row]}
+    approved = lambda i, when, line: {"event": "approved", "approval_id": i, "run_id": i, "time_utc": when, "worst_case_usd": 99.0, "budget_line": line}  # noqa: E731
+    settled = lambda i, usd: {"event": "settled", "approval_id": i, "actual_hours": 1.0, "actual_usd": usd}  # noqa: E731
+    ledger = [
+        approved("c0", "2026-12-17T18:00:00+00:00", "fallback"), settled("c0", 120.0),  # the C0 batch, on the fallback line
+        approved("p5", "2026-12-19T09:00:00+00:00", "main"), settled("p5", 5.0),
+    ]  # fmt: skip
+    p = mb.projection(budget, ledger)
+    assert (p["spent_usd"], p["stop_usd"], p["credit_usd"]) == (125.0, 850.0, 1000.0)
+    # The guard counts the same $125: a launch on the main line starts from it.
+    assert mb.evaluate(CHECK, "A100-40GB", 1.0, budget=budget, ledger=ledger)["credit_spent_before_usd"] == 125.0
+
+
+@pytest.mark.parametrize("run_ids", [["x__s0"], ["x__s0", "x__s0"], ["x__s0", "y__s0"]])
+def test_a_plan_row_must_name_each_of_its_launches_once(run_ids):
+    plan = [
+        {"name": "a", "gpu": "H100", "launches": 2, "gpu_hours_each": 4.0, "run_ids": run_ids},
+        {"name": "b", "gpu": "H100", "launches": 1, "gpu_hours_each": 4.0, "run_ids": ["y__s0"]},
+    ]
+    with pytest.raises(mb.BudgetRefused, match="run_ids must name each"):
+        mb.projection({**FITTED, "credit": CREDIT, "plan": plan}, [])
+
+
+@pytest.mark.repo_files
+def test_the_repo_plan_counts_the_first_15b_run_as_seed_0_of_c1_and_has_no_evaluation_row():
+    rows = mb.projection(mb.load_budget(mb.BUDGET_FILE), [])["rows"]
+    holding = [r for r in rows if "q15b__c1__s0" in (r.get("run_ids") or [])]
+    assert len(holding) == 1 and holding[0]["launches"] == 9 and holding[0]["n_gpus"] == 2
+    assert {"q15b__c1__s1", "q15b__c1__s2"} <= set(holding[0]["run_ids"])
+    # D-065: the P8 evaluations run on Colab, so the Modal plan holds no evaluation.
+    assert not any("eval" in r["name"].lower() for r in rows)
 
 
 @pytest.mark.repo_files

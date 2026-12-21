@@ -14,14 +14,14 @@
 # caps for the 1.5B grid and the 7B runs are set when their smoke tests give a speed.
 total_cap_usd: 130.0
 
-# Modal credit left in the workspace, as the user gave it, and the playbook's rule: "stop
-# and ask me if cumulative spend passes 85% of remaining credit" (D-060, D-061). The guard
-# refuses a launch that would take what both lines have committed since `as_of_utc` past
-# stop_fraction x remaining_usd ($1,615). `as_of_utc` is just after the lines were
-# reconciled with Modal's bill.
+# The project's Modal credit, as the user gave it, and the playbook's rule: "stop and ask
+# me if cumulative spend passes 85% of remaining credit" (D-060, D-061). The $1,900 is the
+# total: every row of the ledger counts against it, on both lines, the launches from
+# before 2026-12-19 included (the user, D-068; until then only launches since the day the
+# figure was read were counted). The guard refuses a launch that would take the spend to
+# date past stop_fraction x total_usd ($1,615).
 credit:
-  remaining_usd: 1900.0
-  as_of_utc: "2026-12-19T07:53:00+00:00"
+  total_usd: 1900.0
   stop_fraction: 0.85
 
 # Modal's prices, USD per second. Source: `modal billing rates`, read 2026-12-19 (per hour:
@@ -70,6 +70,12 @@ billed_cost:
 # for a 1.5B and a 7B run, at its $3.95 an H100-hour. `measured_gpu_hours_each` replaces
 # them where a smoke test on that hardware has given a speed. `cut: 1` marks what the
 # playbook cuts first. This block is a projection only: it approves nothing.
+# `run_ids` names a row's runs, one per launch. A run the ledger has as finished leaves the
+# "remaining plan" (its cost is then in the spend to date), so no run is counted twice and
+# none is counted outside its row: q15b__c1__s0 is seed 0 of 1.5B C1, one of that row's
+# nine, whenever it is launched (D-065). The 7B run ids are not fixed yet; name them here
+# when they are. There is no row for evaluation: the P8 evaluations are single-GPU jobs and
+# run on Colab (CLAUDE.md, D-065), so they cost no Modal credit.
 plan:
   - name: 0.5B C3 x 3 seeds
     gpu: H100
@@ -77,25 +83,31 @@ plan:
     gpu_hours_each: 4.22
     # 300 steps x 25.2 s (p5_smoke_c3_qwen05b_gsm8k_s0, O-058) + 0.25 h outside the steps
     measured_gpu_hours_each: 2.35
+    run_ids: [q05b__c3__s0, q05b__c3__s1, q05b__c3__s2]
   - name: 0.5B C1-H100 x 3 seeds
     gpu: H100
     launches: 3
     gpu_hours_each: 4.22     # C1 has not run on an H100
+    run_ids: [q05b__c1h100__s0, q05b__c1h100__s1, q05b__c1h100__s2]
   - name: 1.5B C1, C2, C4 x 3 seeds
     gpu: H100
     n_gpus: 2
     launches: 9
     gpu_hours_each: 16
+    run_ids: [q15b__c1__s0, q15b__c1__s1, q15b__c1__s2, q15b__c2__s0, q15b__c2__s1, q15b__c2__s2,
+              q15b__c4__s0, q15b__c4__s1, q15b__c4__s2]
   - name: 1.5B C3, seeds 0 and 1
     gpu: H100
     n_gpus: 2
     launches: 2
     gpu_hours_each: 16
+    run_ids: [q15b__c3__s0, q15b__c3__s1]
   - name: 1.5B C3, seed 2 (cut 1)
     gpu: H100
     n_gpus: 2
     launches: 1
     gpu_hours_each: 16
+    run_ids: [q15b__c3__s2]
     cut: 1
   - name: 7B C1 and C2, 1 seed
     gpu: H100

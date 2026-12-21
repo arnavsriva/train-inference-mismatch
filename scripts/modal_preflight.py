@@ -48,7 +48,7 @@ import modal_budget  # noqa: E402
 APP_FILE = REPO_ROOT / "modal" / "app.py"
 # What the launcher itself reads, besides what modal/app.py sends to the image.
 LAUNCHER_FILES = ("modal/app.py", "modal/budget.yaml", "modal/ledger.jsonl", "scripts/launch.py", "scripts/modal_budget.py")
-LEDGER_EVENTS = ("approved", "launched", "started", "settled", "estimated", "billed", "reconciled")
+LEDGER_EVENTS = ("approved", "launched", "started", "settled", "estimated", "billed", "reconciled", "identified")
 IN_IMAGE_TESTS = '"-m", "not repo_files"'  # how modal/app.py must call pytest
 
 

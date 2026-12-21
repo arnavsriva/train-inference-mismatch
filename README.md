@@ -214,7 +214,7 @@ the launcher stops with an error.
 ```bash
 python scripts/modal_launch.py --config configs/runs/<run_id>.yaml --gpu H100 --max-hours 2.5 --max-usd 12
 python scripts/modal_sync.py <run_id>           # logs back, ledger settled with Modal's bill, summary rebuilt
-python scripts/modal_budget.py --projection     # the planned Modal work, costed, against the credit
+python scripts/modal_budget.py --projection     # the plan costed; spend to date, remaining plan, total against the 85% line
 ```
 
 The launcher first runs a local preflight (`scripts/modal_preflight.py`; `--preflight-only`

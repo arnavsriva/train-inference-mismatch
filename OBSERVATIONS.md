@@ -2651,3 +2651,192 @@ ends belong here too.
   setting); not done and not looked up, as it is worth cents a launch. Fit again when
   the 0.5B runs are billed: a multiplier of 1.15 rather than 1.12 would add about $43
   to the plan (D-063).
+
+## O-061 — P5's final numbers: the three smoke-test launches billed $4.45, five launches $4.77; plan $1,689.76; total $1,694.53 against the $1,615 line
+
+- **Date:** 2026-12-20
+- **Phase:** P5
+- **Run id(s):** p5_smoke_c3_qwen05b_gsm8k_s0 (launches 97415b3fd019 and 8a7a402e7f96),
+  p5_smoke_c3stop_qwen05b_gsm8k_s0 (2df99aaab4ef); with p5_stoptest_c3_qwen05b_gsm8k_s0
+  (d419e45afbe9, 1e10d09eac66) in the totals.
+- **What was seen** (`results/modal_ledger.csv`; `modal billing report --start 2026-12-19
+  -r h --show-resources --json` read at 03:44 UTC on 2026-12-21; `python
+  scripts/modal_budget.py --status` and `--projection`):
+  - **The three smoke-test launches are in `results/modal_ledger.csv`** (lines 29 to 31
+    of the file), each with Modal's bill as its cost (`cost_source` = `billed`):
+
+    | Launch | Run | Ended | Hours | Hours x rate | Estimated bill | Billed (`billed_usd`) | Modal's report now |
+    |---|---|---|---|---|---|---|---|
+    | 97415b3fd019 | p5_smoke_c3_qwen05b_gsm8k_s0 | tests_failed | 0.011 | $0.05 | $0.25 | $0.15 | $0.1520 |
+    | 8a7a402e7f96 | p5_smoke_c3_qwen05b_gsm8k_s0 | finished | 0.308 | $1.48 | $1.68 | $1.68 | $1.6754 |
+    | 2df99aaab4ef | p5_smoke_c3stop_qwen05b_gsm8k_s0 | finished (2 containers) | 0.530 | $2.54 | $2.75 | $2.62 | $2.6236 |
+    | The three | | | 0.849 | $4.07 | $4.68 | **$4.45** | $4.4511 |
+
+    The report, read again about 42 hours after the launches, gives the same amounts as
+    the ledger: the bills are final. The two stop-test launches are lines 32 and 33,
+    $0.12 and $0.20 (O-060). **Five launches in P5: $4.77** ($4.7706 in the report).
+  - **Budget lines.** Main: $7.16 committed of the $130 cap, $122.84 left. Fallback:
+    $213.69 of $250, $36.31 left. This project on Modal to date: $220.85.
+  - **Credit.** $1,900 on 2026-12-19; stop and ask at $1,615 (85%); $4.77 committed
+    since; $1,610.23 to go before the stop.
+  - **Projection** (billed cost = $0.20 a launch + 1.12 x GPU-hours x $4.29; D-062):
+
+    | Workload | GPU | Launches | GPU-hours | Playbook hours | Measured hours |
+    |---|---|---|---|---|---|
+    | 0.5B C3 x 3 seeds | H100 | 3 | 12.66 | $61.43 | $34.47 |
+    | 0.5B C1-H100 x 3 seeds | H100 | 3 | 12.66 | $61.43 | same |
+    | 1.5B C1, C2, C4 x 3 seeds | H100:2 | 9 | 144 | $693.69 | same |
+    | 1.5B C3, seeds 0 and 1 | H100:2 | 2 | 32 | $154.15 | same |
+    | 1.5B C3, seed 2 (cut 1) | H100:2 | 1 | 16 | $77.08 | same |
+    | 7B C1 and C2, 1 seed | H100:4 | 2 | 120 | $576.98 | same |
+    | Smoke tests still to run (a guess) | | | | $65.00 | same |
+    | Plan | | 20 | 337.3 | $1,689.76 | $1,662.80 |
+
+    | Against the $1,900 of credit | Playbook hours | Measured hours |
+    |---|---|---|
+    | Spend to date (every launch since the credit was read) | $4.77 | $4.77 |
+    | Remaining plan (20 of 20 launches left, and the allowance) | $1,689.76 | $1,662.80 |
+    | Total | $1,694.53 | $1,667.57 |
+    | Total as a share of the credit | 89.2% | 87.8% |
+    | Total against the 85% line of $1,615 | $79.53 over | $52.57 over |
+    | Without cut 1: remaining plan (19 launches) | $1,612.68 | $1,585.73 |
+    | Without cut 1: total | $1,617.45 | $1,590.50 |
+    | Without cut 1: share of the credit | 85.1% | 83.7% |
+    | Without cut 1: against the 85% line | $2.45 over | $24.50 under |
+
+    "Measured hours" differs from the playbook's in one row only, 0.5B C3 (25.2 s a
+    step on the H100, O-058). No run of the plan has been launched; no plan row has a
+    finished run.
+  - **State at the end of P5.** No app of this project is running on Modal. Tests: 319
+    passed, 34 skipped; with verl 326 passed, 32 skipped. The preflight passes for the
+    C3 smoke configuration.
+- **Possible explanation:** none needed for the bills; they did not move. The plan is
+  over the line at the playbook's hours because the playbook priced an H100-hour at
+  $3.95 and Modal bills $4.80 with the container's cores and memory (D-060).
+- **Follow-up:** D-063's rules stand: the third seed of 1.5B C3 goes last and only if the
+  projection from measured speeds is under $1,615. The first speeds that can move these
+  numbers are C1 on the H100 and the 1.5B smoke test. Q43, Q44 and Q46 are open.
+
+## O-062 — The C0 batch was billed $129.18, not $121.54; all 32 launches now have their own bill in the ledger table; spend to date is $220.88
+
+- **Date:** 2026-12-20
+- **Phase:** P5
+- **Run id(s):** q05b__c0__s0, q05b__c0__s1, q05b__c0__s2 (launches 52117d0db0e3,
+  d3cb9a50ddf8, 74720e351507); and the 24 other launches from before 2026-12-19.
+- **What was seen** (`results/modal_ledger.csv`; `modal billing report -r h
+  --show-resources --json` for 2026-11-25 to 2026-12-18 and `-r d` for 2026-11-01 to
+  now, read at about 03:50 UTC on 2026-12-21; `python scripts/modal_budget.py --status`,
+  `--projection`, `--fit-billed A100-80GB`):
+  - **Before:** the three C0 launches were in the table at hours x rate, $43.96, $33.98
+    and $43.60 = $121.54, with no app id and no bill of their own. Modal's bill for
+    the fallback line was one row for all 26 launches ($213.69 against $200.77,
+    +$12.92). `--projection` counted as spend only the launches since the credit was
+    read: $4.77.
+  - **The C0 batch, from Modal's report** (each launch is one app; A100-80GB):
+
+    | Launch | Run | Hours | Hours x rate | App | Billed |
+    |---|---|---|---|---|---|
+    | 52117d0db0e3 | q05b__c0__s0 | 14.62 | $43.96 | ap-E2YtNjeZAcunRlU5uW7Udj | $46.81 |
+    | d3cb9a50ddf8 | q05b__c0__s1 | 11.30 | $33.98 | ap-6ShZqvzVUbS11MvoNTTZoE | $36.06 |
+    | 74720e351507 | q05b__c0__s2 | 14.50 | $43.60 | ap-DyLoeoLbfGM05tMCNM6D1X | $46.31 |
+    | The batch | | 40.42 | $121.54 | | **$129.18** |
+
+    $7.64 more, 6.3%. $121.54 is the hours at $3.0067 an hour, the price read on
+    2026-11-25 (A100-80GB $2.50 with 4 cores and 40 GiB). Modal billed $3.20 an hour:
+    the A100-80GB at $2.69, the price in `modal billing rates` since (D-060).
+  - **How the apps were found.** The report has 27 apps named mismatch-rl from before
+    2026-12-19 ($216.0817) and the ledger 27 launches without an app id. 14 launches
+    name their app in their saved console log (`results/raw/<run>/modal_console*.log`
+    holds the approval id and the app id). The other 13, the three C0 launches among
+    them, were paired by the hourly report: the app that starts billing in the launch's
+    hour and bills the launch's length. The C0 apps start at about 18:35, 18:55 and
+    18:56 UTC and end at about 09:13, 06:14 and 09:26, as the launches do (14.62, 11.3
+    and 14.5 hours). Every pairing was then checked: same GPU type, first billed hour
+    the launch's, billed GPU-hours within 0.92 to 1.12 of the recorded hours for the 23
+    launches of 0.2 hours or more. The 14 pairings from logs pass the
+    same check, which is the check on the method.
+  - **After.** All 32 launches in `results/modal_ledger.csv` have an app id and
+    `billed_usd`, and their cost is the bill (`cost_source` = `billed`). The two
+    reconciliation rows are followed by two rows that withdraw them (-$0.04, -$12.92).
+    Main line $7.16 of $130 (unchanged). Fallback line $213.72 of $250, $36.28 left: 3
+    cents more than before, because 26 bills are each rounded to the cent (the report's
+    total for them is $213.6966). `modal_sync.py`: "every launch in the ledger is
+    settled and billed".
+  - **Spend to date: $220.88.** $216.11 for the 27 launches before the credit was read
+    ($203.12 at hours x rate), $4.77 for the five of P5.
+  - **Projection, the lines under the table** (the table itself is as in O-061):
+
+    | Against the $1,900 of credit read on 2026-12-19 | Playbook hours | Measured hours |
+    |---|---|---|
+    | Spend to date (every row of the ledger, both lines) | $220.88 | $220.88 |
+    | of it billed before the credit was read | $216.11 | $216.11 |
+    | of it since the credit was read | $4.77 | $4.77 |
+    | Remaining plan (20 of 20 launches left, and the allowance) | $1,689.76 | $1,662.80 |
+    | Project total, spend to date + remaining plan | $1,910.64 | $1,883.68 |
+    | Out of the credit: spend since it was read + remaining plan | $1,694.53 | $1,667.57 |
+    | as a share of the credit | 89.2% | 87.8% |
+    | against the 85% line of $1,615 | $79.53 over | $52.57 over |
+
+    For information, not applied (D-067): without the third 1.5B C3 seed the last four
+    lines are $1,833.56 / $1,806.61, $1,617.45 / $1,590.50, 85.1% / 83.7%, $2.45 over /
+    $24.50 under.
+  - **What "measured hours" is.** One row differs from the playbook's hours: 0.5B C3,
+    2.35 GPU-hours a run where the playbook allows 4.22. It is 300 steps x 25.2 s, the
+    mean step of the 20-step C3 smoke test on one H100 (p5_smoke_c3_qwen05b_gsm8k_s0,
+    launch 8a7a402e7f96, O-058), plus 0.25 h outside the steps. Every other row has no
+    measurement and uses the playbook's hours in both columns.
+  - **A100-80GB fit.** With 26 bills the fit is fixed $0.009, multiplier 1.188 on
+    $2.69 an hour; the guard already uses 1.189 for this GPU (cores and memory).
+  - Tests: 321 passed, 34 skipped; with verl 328 passed, 32 skipped. Preflight passes.
+- **Possible explanation:** the prices rose between the reading of 2026-11-25 and the
+  runs of 2026-12-17 (A100-80GB $2.50 to $2.69). For the GPU alone, the launches of 27
+  November to 1 December were billed $2.47 to $2.51 a recorded hour and those of 17 and
+  18 December $2.57 to $2.75 (the three 15-minute smoke tests of 16 December $2.84 to
+  $3.00: their idle time weighs more). At the price of the day the recorded hours are
+  within a few percent of Modal's.
+- **Follow-up:** Q47, whether the line is compared with all spend to date. The 20-step
+  basis of "measured hours" is thin: the first full 0.5B C3 run replaces it. After P6
+  the plan is projected again and Claude stops if it is still above the line (D-067).
+
+## O-063 — Against a total credit of $1,900 with all spend counted, the plan is $1,910.64: $295.64 over the 85% line and $10.64 over the credit
+
+- **Date:** 2026-12-20
+- **Phase:** P5
+- **Run id(s):** none (budget); the ledger's 32 launches.
+- **What was seen** (`python scripts/modal_budget.py --projection` and `--status`, after
+  D-068; the plan table is unchanged from O-061):
+
+  | Against the $1,900 of Modal credit | Playbook hours | Measured hours |
+  |---|---|---|
+  | Spend to date (every row of the ledger, both lines) | $220.88 | $220.88 |
+  | Remaining plan (20 of 20 launches left, and the allowance) | $1,689.76 | $1,662.80 |
+  | Total, spend to date + remaining plan | $1,910.64 | $1,883.68 |
+  | as a share of the credit | 100.6% | 99.1% |
+  | against the 85% line of $1,615 | $295.64 over | $268.68 over |
+  | against the credit of $1,900 | $10.64 over | $16.32 under |
+
+  For information, not applied: without the third 1.5B C3 seed the total is $1,833.56 /
+  $1,806.61 (96.5% / 95.1%), $218.56 / $191.61 over the line and $66.44 / $93.39 under
+  the credit.
+  - **Spend to date** is $7.16 on the main line and $213.72 on the fallback line: the 27
+    launches before 2026-12-19 at $216.11 (the C0 batch $129.18 of it) and the five of
+    P5 at $4.77.
+  - **Status:** "credit $1900.00 in all | committed to date $220.88 | stop and ask at
+    $1615.00 | $1394.12 to go". Main line $122.84 left of $130; fallback $36.28 of $250.
+  - **The guard.** A launch today starts from $220.88 (`credit_spent_before_usd`). With
+    $1,390 more put into a copy of the ledger in memory, a one-hour H100 launch is
+    refused: "stop and ask the user: $1610.88 committed to date on both lines plus this
+    launch's worst case $5.00 passes $1615.00, 85% of the $1900.00 of Modal credit".
+    Nothing was recorded; the ledger has 170 lines before and after.
+  - **What fits.** $1,394.12 can still be committed before the stop; the remaining plan
+    is $1,689.76. The six 0.5B runs of P6 ($122.86 at the playbook's hours) fit. The
+    1.5B grid with all twelve runs ($924.92) fits after them; the two 7B runs ($576.98)
+    then do not, by about $296 with the smoke-test allowance.
+  - Tests: 321 passed, 34 skipped; with verl 328 passed, 32 skipped. The preflight
+    passes all six checks for the C3 smoke configuration.
+- **Possible explanation:** not a change in spending. The same plan and the same bills
+  are now measured against the $1,900 as a total, where O-061 and O-062 measured the
+  plan and $4.77 against it.
+- **Follow-up:** P6 next, under its $120 cap and step-25 check (Q48); then the plan is
+  projected again with measured speeds and Claude stops for the user's decision (D-068).
+  Only one row has a measured speed so far, from 20 steps (O-062).
