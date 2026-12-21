@@ -316,7 +316,8 @@ def test_compute_score_returns_what_verl_needs():
     """Runs through the worker-process pool, the way verl calls it (from a thread)."""
     out = reward.compute_score("openai/gsm8k", "So 18.\n#### $18", "18", {})
     assert out == {
-        "score": 1.0, "acc": 1.0, "acc_strict": 1.0, "acc_flex": 1.0, "acc_flex_v1": 1.0, "has_hashes": 1.0, "reward_timeout": 0.0,
+        "score": 1.0, "acc": 1.0, "acc_strict": 1.0, "acc_flex": 1.0, "acc_flex_v1": 1.0, "has_hashes": 1.0, "has_boxed": 0.0,
+        "reward_timeout": 0.0,
     }  # fmt: skip
     out = reward.compute_score("openai/gsm8k", "So it is 18.", "18", {})
     assert (out["score"], out["acc_flex"], out["acc_flex_v1"], out["has_hashes"]) == (0.0, 1.0, 1.0, 0.0)
@@ -356,3 +357,81 @@ def test_validation_metrics_get_the_project_names():
     # Two data sources would make the name ambiguous: left out, so the run fails loudly.
     two = verl_metrics | {"val-aux/other/acc_flex/mean@1": 0.9}
     assert "val_acc_flex" not in reward.named_validation_metrics(two)
+
+
+# --- MATH (D-069): a LaTeX reference stored as \\boxed{...}, the answer in the last box ---
+
+
+def boxed(answer: str) -> str:
+    return "\\boxed{" + answer + "}"
+
+
+MATH_CASES = [
+    # response, reference answer, (strict, flex, flex v1)
+    ("So the answer is $\\boxed{\\dfrac{14}{3}}$.", "\\frac{14}{3}", (1, 1, 1)),
+    ("We get \\boxed{4.6667}", "\\frac{14}{3}", (0, 0, 0)),
+    ("Thus $(r,\\theta)=\\boxed{\\left(3,\\frac{\\pi}{2}\\right)}$", "\\left( 3, \\frac{\\pi}{2} \\right)", (1, 1, 1)),
+    ("The answer is \\boxed{x^2+1}.", "1+x^2", (1, 1, 1)),
+    ("\\boxed{\\frac{\\sqrt{3}}{2}}", "\\frac{\\sqrt3}{2}", (1, 1, 1)),
+    ("\\boxed{[2,5)}", "[2,5)", (1, 1, 1)),
+    ("\\boxed{[2,5]}", "[2,5)", (0, 0, 0)),
+    ("\\boxed{\\text{east}}", "\\text{east}", (1, 1, 1)),
+    # The last box is the answer, whichever came first.
+    ("first \\boxed{3} then the final answer is \\boxed{5}", "5", (1, 1, 1)),
+    ("first \\boxed{5} then the final answer is \\boxed{3}", "5", (0, 0, 0)),
+    # No box: no training reward; the flexible extractors still read the answer.
+    ("The answer is 5.", "5", (0, 1, 1)),
+    # A box that never closes is not an answer.
+    ("no answer here, \\boxed{12", "12", (0, 0, 0)),
+]
+
+
+@pytest.mark.parametrize("response, answer, expected", MATH_CASES)
+def test_math_answers_are_graded_on_the_last_box(response, answer, expected):
+    assert reward.grade(response, boxed(answer)) == tuple(float(x) for x in expected)
+
+
+def test_last_boxed_balances_braces():
+    assert reward.last_boxed("a \\boxed{\\frac{1}{2}} b") == "\\boxed{\\frac{1}{2}}"
+    assert reward.last_boxed("\\boxed{1} and \\boxed{\\text{no}}.") == "\\boxed{\\text{no}}"
+    assert reward.last_boxed("\\boxed{1} and then \\boxed{2") == "\\boxed{1}"  # the cut-off box is not an answer
+    assert reward.last_boxed("no box") is None and reward.last_boxed("\\boxed{") is None
+
+
+def test_the_reference_answer_tells_the_tasks_apart():
+    """A GSM8K reference is a number and is graded as before; a MATH one is \\boxed{...}."""
+    assert not reward.is_latex_reference("18") and not reward.is_latex_reference("1,234")
+    assert reward.is_latex_reference(boxed("\\frac12")) and reward.is_latex_reference(" " + boxed("5"))
+    # The same response under each task's rule: GSM8K's strict score wants "####", MATH's a box.
+    assert reward.grade("work\n#### 18", "18") == (1.0, 1.0, 1.0)
+    assert reward.grade("\\boxed{18}", "18") == (0.0, 1.0, 1.0)
+    assert reward.grade("work\n#### 18", boxed("18")) == (0.0, 1.0, 1.0)
+    assert reward.grade("\\boxed{18}", boxed("18")) == (1.0, 1.0, 1.0)
+
+
+def test_a_cut_off_math_response_is_read_without_its_last_line():
+    """D-057, D-058 at MATH: flex drops the cut-off line; with no box and no marked answer it is 0."""
+    cut = "x = 5 and so on\nthe value 7 is"
+    assert reward.grade(cut, boxed("7"), truncated=True) == (0.0, 0.0, 1.0)
+    assert reward.grade(cut, boxed("7")) == (0.0, 1.0, 1.0)
+    assert reward.grade("so \\boxed{7}\nand then we chec", boxed("7"), truncated=True) == (1.0, 1.0, 1.0)
+
+
+def test_compute_score_on_a_math_problem():
+    out = reward.compute_score("DigitalLearningGmbH/MATH-lighteval", "Hence $\\boxed{\\frac{14}{3}}$.", boxed("\\frac{14}{3}"), {})
+    assert (out["score"], out["acc_strict"], out["acc_flex"], out["has_boxed"], out["has_hashes"]) == (1.0, 1.0, 1.0, 1.0, 0.0)
+    out = reward.compute_score("DigitalLearningGmbH/MATH-lighteval", "Hence the answer is 5.", boxed("5"), {})
+    assert (out["score"], out["acc_flex"], out["has_boxed"]) == (0.0, 1.0, 0.0)
+
+
+def test_math_500_validation_metrics_get_the_project_names():
+    verl_metrics = {
+        "val-core/HuggingFaceH4/MATH-500/acc/mean@1": 0.31,
+        "val-aux/HuggingFaceH4/MATH-500/acc_strict/mean@1": 0.31,
+        "val-aux/HuggingFaceH4/MATH-500/acc_flex/mean@1": 0.44,
+        "val-aux/HuggingFaceH4/MATH-500/acc_flex_v1/mean@1": 0.43,
+        "val-aux/HuggingFaceH4/MATH-500/has_hashes/mean@1": 0.0,
+        "val-aux/HuggingFaceH4/MATH-500/has_boxed/mean@1": 0.9,
+    }
+    named = {"val_acc_strict": 0.31, "val_acc_flex": 0.44, "val_acc_flex_v1": 0.43, "val_has_hashes": 0.0, "val_has_boxed": 0.9}
+    assert reward.named_validation_metrics(verl_metrics) == named

@@ -254,8 +254,8 @@ R, T = "actor_rollout_ref.rollout.", "+actor_rollout_ref.actor.fsdp_config.mixed
 IS = "algorithm.rollout_correction."
 
 
-def condition(name: str, config_dir: Path = rc.CONFIG_DIR) -> dict:
-    run = {"run_id": "x", "phase": "P3", "purpose": "smoke", "condition": name, "model": "qwen2.5-0.5b", "seed": 0, "total_steps": 20}
+def condition(name: str, config_dir: Path = rc.CONFIG_DIR, model: str = "qwen2.5-0.5b") -> dict:
+    run = {"run_id": "x", "phase": "P3", "purpose": "smoke", "condition": name, "model": model, "seed": 0, "total_steps": 20}
     return rc.resolve_run(run, config_dir)
 
 
@@ -465,3 +465,110 @@ def test_only_a_smoke_test_may_set_its_checkpoint_interval(tmp_path):
         rc.resolve(run_file(purpose="smoke", save_freq=0))
     # The interval is part of what the run is: its hash differs from the same run without it.
     assert rc.resolve(run_file(purpose="smoke", save_freq=5))["config_hash"] != rc.resolve(run_file(purpose="smoke"))["config_hash"]
+
+
+# --- The second model: Qwen2.5-Math-1.5B on MATH (D-069) ---
+
+M15 = "qwen15b_math"
+RESPONSE, PROMPT, N_GPUS = "data.max_response_length", "data.max_prompt_length", "trainer.n_gpus_per_node"
+
+
+def test_the_15b_run_differs_from_a_05b_run_only_where_d069_says():
+    small = rc.resolve(rc.CONFIG_DIR / "runs" / "q05b__c1__s0.yaml")
+    big = rc.resolve(rc.CONFIG_DIR / "runs" / "q15b__c1__s0.yaml")
+    assert set(small["verl"]) == set(big["verl"])
+    changed = {k: (small["verl"][k], big["verl"][k]) for k in big["verl"] if small["verl"][k] != big["verl"][k]}
+    assert changed == {RESPONSE: (1024, 2048), PROMPT: (512, 1024), N_GPUS: (1, 2)}
+    # 8 rollouts per prompt, validation every 25 steps and greedy, as at 0.5B.
+    v = big["verl"]
+    assert (v["actor_rollout_ref.rollout.n"], v["trainer.test_freq"], v["trainer.save_freq"], v["data.train_batch_size"]) == (8, 25, 25, 64)
+    assert v["actor_rollout_ref.rollout.val_kwargs.do_sample"] is False and v["actor_rollout_ref.rollout.val_kwargs.n"] == 1
+    assert big["run"]["total_steps"] == 400 and small["run"]["total_steps"] == 300
+    assert big["task"] == {
+        "name": "math", "dataset": "DigitalLearningGmbH/MATH-lighteval", "dataset_revision": "0530c78699ea5e8eb5530600900e1f328b48acad",
+        "train_levels": [3, 4, 5], "val_dataset": "HuggingFaceH4/MATH-500", "val_dataset_revision": "6e4ed1a2a79af7d8630a6b768ec859cb5af4d3be",
+    }  # fmt: skip
+    assert big["model"]["hf_repo"] == "Qwen/Qwen2.5-Math-1.5B" and len(big["model"]["hf_revision"]) == 40
+    assert small["task"]["name"] == "gsm8k" and big["wandb"]["tags"] == ["1.5b", "C1", "seed0"]
+    # On Modal, two H100s: a grid run that names its GPU.
+    assert rc.gpu_count(big["verl"]) == 2 and rc.gpu_count(small["verl"]) == 1
+    assert rc.required_gpu(big["run"]) == "H100" and rc.gpu_problem(big["run"], "NVIDIA H100 80GB HBM3", big["condition"]) is None
+    assert "allow_gpu: H100" in rc.gpu_problem(big["run"], "NVIDIA A100-SXM4-80GB", big["condition"])
+
+
+def test_the_05b_runs_keep_their_config_hashes():
+    """D-069 changed how a run is resolved; no run made before it may change its identity."""
+    for name, start in (("p5_smoke_c3_qwen05b_gsm8k_s0", "388390af5e27"), ("q05b__c1__s0", "9682b257283f")):
+        assert rc.resolve(rc.CONFIG_DIR / "runs" / f"{name}.yaml")["config_hash"].startswith(start)
+
+
+def test_every_condition_resolves_with_the_15b_model():
+    for name in ("c0", "c1", "c2", "c3", "c4"):
+        r = condition(name, model=M15)
+        assert r["verl"][RESPONSE] == 2048 and r["task"]["name"] == "math"
+
+
+def test_a_model_changes_a_base_value_only_by_naming_it(configs):
+    model, run = configs / "models" / f"{M15}.yaml", configs / "runs" / "q15b__c1__s0.yaml"
+    assert rc.resolve(run, configs)["verl"][RESPONSE] == 2048
+    # Under `verl:` a base.yaml key is still an error, as it always was.
+    edit(model, lambda d: d["verl"].update({RESPONSE: 4096}))
+    with pytest.raises(rc.ConfigError, match="already set by base.yaml"):
+        rc.resolve(run, configs)
+    edit(model, lambda d: d["verl"].pop(RESPONSE))
+    # `replaces_base` holds only keys base.yaml sets, and never a condition's field.
+    edit(model, lambda d: d["replaces_base"].update({"actor_rollout_ref.rollout.max_num_seqs": 256}))
+    with pytest.raises(rc.ConfigError, match="replaces_base names fields base.yaml does not set"):
+        rc.resolve(run, configs)
+    edit(model, lambda d: (d["replaces_base"].pop("actor_rollout_ref.rollout.max_num_seqs"), d["replaces_base"].update({rc.UPDATE_TOKENS: 8192})))
+    with pytest.raises(rc.ConfigError, match="replaces_base names fields|belong to a condition"):
+        rc.resolve(run, configs)
+    edit(model, lambda d: (d["replaces_base"].pop(rc.UPDATE_TOKENS), d["replaces_base"].update({"data.seed": 3})))
+    with pytest.raises(rc.ConfigError, match="replaces_base names fields|launcher-owned"):
+        rc.resolve(run, configs)
+    edit(model, lambda d: (d["replaces_base"].pop("data.seed"), d["replaces_base"].update({"actor_rollout_ref.actor.ppo_epochs": 2})))
+    with pytest.raises(rc.ConfigError, match="only off-policy source"):
+        rc.resolve(run, configs)
+    edit(model, lambda d: (d["replaces_base"].pop("actor_rollout_ref.actor.ppo_epochs"), d.update(hyperparameters={"lr": 1})))
+    with pytest.raises(rc.ConfigError, match="keys not allowed in a model file"):
+        rc.resolve(run, configs)
+
+
+def test_a_models_task_is_checked_and_is_part_of_the_run_identity(configs):
+    model, run = configs / "models" / f"{M15}.yaml", configs / "runs" / "q15b__c1__s0.yaml"
+    before = rc.resolve(run, configs)["config_hash"]
+    edit(model, lambda d: d["task"].update(train_levels=[4, 5]))
+    assert rc.resolve(run, configs)["config_hash"] != before
+    edit(model, lambda d: d["task"].update(val_ids="configs/gsm8k_val_ids.json"))
+    with pytest.raises(rc.ConfigError, match="a math task sets exactly"):
+        rc.resolve(run, configs)
+    edit(model, lambda d: d["task"].update(name="aime"))
+    with pytest.raises(rc.ConfigError, match="task.name must be one of"):
+        rc.resolve(run, configs)
+
+
+def test_only_a_smoke_test_may_change_the_batch_or_the_number_of_gpus(tmp_path):
+    colab = rc.resolve(rc.CONFIG_DIR / "runs" / "p6_smoke_c1_qwen15b_math_a100_s0.yaml")
+    assert [colab["verl"][k] for k in rc.BATCH_KEYS] == [16, 16] and rc.gpu_count(colab["verl"]) == 1
+    assert colab["run"]["total_steps"] == 10 and colab["verl"]["trainer.save_freq"] == 5 and rc.required_gpu(colab["run"]) is None
+    # The Modal smoke test is the full run's configuration but for its length and checkpoints.
+    full, modal = (rc.resolve(rc.CONFIG_DIR / "runs" / f"{n}.yaml") for n in ("q15b__c1__s0", "p6_smoke_c1_qwen15b_math_h100x2_s0"))
+    assert {k for k in full["verl"] if full["verl"][k] != modal["verl"][k]} == {"trainer.save_freq"}
+    assert modal["run"]["total_steps"] == 20 and rc.gpu_count(modal["verl"]) == 2 and rc.required_gpu(modal["run"]) == "H100"
+
+    def run_file(**keys):
+        run = {"run_id": "x", "phase": "P6", "condition": "c1", "model": M15, "seed": 0, "total_steps": 10, **keys}
+        path = tmp_path / "x.yaml"
+        path.write_text("".join(f"{k}: {v}\n" for k, v in run.items()))
+        return path
+
+    for key in ("train_batch_size", "n_gpus"):
+        with pytest.raises(rc.ConfigError, match=f"{key} is for smoke tests only"):
+            rc.resolve(run_file(purpose="grid", **{key: 1}))
+        with pytest.raises(rc.ConfigError, match=f"{key} is for smoke tests only"):
+            rc.resolve(run_file(**{key: 1}))
+        with pytest.raises(rc.ConfigError, match=f"{key} must be a whole number"):
+            rc.resolve(run_file(purpose="smoke", **{key: 0}))
+    plain = rc.resolve(run_file(purpose="smoke"))
+    small = rc.resolve(run_file(purpose="smoke", train_batch_size=16))
+    assert small["config_hash"] != plain["config_hash"] != rc.resolve(run_file(purpose="smoke", n_gpus=1))["config_hash"]

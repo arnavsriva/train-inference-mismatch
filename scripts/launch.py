@@ -6,10 +6,12 @@
 What it does:
   1. resolves base + model + condition + run into verl overrides (src/mismatch_rl/runconfig.py);
   2. refuses a grid run on anything but an A100, unless the run YAML sets allow_gpu (D-019),
-     and refuses a condition that names a GPU requirement (C3: Hopper) on any other GPU (D-034);
+     refuses a condition that names a GPU requirement (C3: Hopper) on any other GPU (D-034),
+     and refuses a machine that does not have exactly the run's number of GPUs (D-069);
   3. writes run_meta.json: git commit, config hash, platform, GPU, library versions;
   4. prepares the dataset and the model snapshot at their pinned revisions;
-  5. runs `python -m mismatch_rl.train` (verl's GRPO trainer plus the mismatch hook);
+  5. runs `python -m mismatch_rl.train` (verl's GRPO trainer plus the mismatch hook), and
+     samples GPU utilisation into gpu_usage.jsonl while it runs (D-071);
   6. checks that every step logged every required metric and every validation saved its
      per-problem results. If not, the run has failed.
 
@@ -41,7 +43,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 load_dotenv(REPO_ROOT / ".env", override=False)
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from mismatch_rl import runconfig  # noqa: E402
+from mismatch_rl import gpu_usage, runconfig  # noqa: E402
 from mismatch_rl.pins import installed_version, read_pins  # noqa: E402
 from mismatch_rl.provenance import git_info  # noqa: E402
 
@@ -176,13 +178,17 @@ def main() -> int:
         print(f"ERROR: installed packages differ from requirements.txt: {mismatches}")
         return 1
     gpus = gpu_info()
-    if len(gpus) != 1:
-        print(f"ERROR: expected exactly one GPU for a local/Colab run, found {len(gpus)}")
+    # The run's own number of GPUs, no more and no fewer: with more, verl would leave the
+    # rest idle and they would still be paid for.
+    wanted = runconfig.gpu_count(resolved["verl"])
+    if len(gpus) != wanted:
+        print(f"ERROR: {run_id} runs on {wanted} GPU(s) ({runconfig.N_GPUS_KEY}); this machine has {len(gpus)}")
         return 1
-    if problem := runconfig.gpu_problem(run, gpus[0]["name"], resolved["condition"]):
-        print(f"ERROR: {problem}")
-        return 1
-    print(f"gpu        {gpus[0]['name']}, {gpus[0]['memory_total']}")
+    for gpu in gpus:
+        if problem := runconfig.gpu_problem(run, gpu["name"], resolved["condition"]):
+            print(f"ERROR: {problem}")
+            return 1
+    print(f"gpu        {len(gpus)} x {gpus[0]['name']}, {gpus[0]['memory_total']}" if len(gpus) > 1 else f"gpu        {gpus[0]['name']}, {gpus[0]['memory_total']}")
     if runconfig.required_gpu(run) == runconfig.GRID_GPU and "80GB" not in gpus[0]["name"]:
         print("           note: grid runs prefer the A100 80GB; the 40GB is for when the 80GB is unavailable (D-019)")
 
@@ -236,13 +242,15 @@ def main() -> int:
 
     from huggingface_hub import snapshot_download
 
-    from mismatch_rl.data import prepare_gsm8k, prepare_val_subset
+    from mismatch_rl.data import prepare_gsm8k, prepare_math, prepare_val_subset
 
-    if task.get("name") != "gsm8k":
-        print(f"ERROR: unknown task {task.get('name')!r}")
-        return 1
-    files = prepare_gsm8k(data_dir, task["dataset"], task["dataset_config"], task["dataset_revision"])
-    val_file = prepare_val_subset(files, REPO_ROOT / task["val_ids"]) if task.get("val_ids") else files["test"]
+    if task["name"] == "math":
+        files = prepare_math(data_dir, task)
+        val_file = files["test"]
+    else:
+        files = prepare_gsm8k(data_dir, task["dataset"], task["dataset_config"], task["dataset_revision"])
+        val_file = prepare_val_subset(files, REPO_ROOT / task["val_ids"]) if task.get("val_ids") else files["test"]
+    print(f"train set  {files['train']}")
     print(f"val set    {val_file}")
     model_path = snapshot_download(model["hf_repo"], revision=model["hf_revision"])
 
@@ -265,7 +273,8 @@ def main() -> int:
     log_path = run_dir / "train.log"
     print(f"log        {log_path}")
     print("$ " + " ".join(command), flush=True)
-    with open(log_path, "a") as log:
+    # GPU utilisation every 15 s, beside the run's logs (D-071): a measurement of the machine.
+    with open(log_path, "a") as log, gpu_usage.Sampler(run_dir / gpu_usage.USAGE_FILE):
         log.write(f"\n===== launch {launch_record['started_utc']} =====\n$ {' '.join(command)}\n")
         process = subprocess.Popen(
             command,

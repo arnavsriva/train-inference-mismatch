@@ -3,7 +3,8 @@
 A run is configs/base.yaml + one model file + one condition file + the run file:
 
     configs/base.yaml              settings shared by every run
-    configs/models/<model>.yaml    model identity and size-dependent settings
+    configs/models/<model>.yaml    model identity and size-dependent settings; a model may bring
+                                   its own task and replace named base.yaml values (D-069)
     configs/conditions/<c>.yaml    the ONLY fields allowed to differ between conditions
     configs/runs/<run>.yaml        run id, phase, condition, model, seed, steps
 
@@ -16,7 +17,12 @@ Rules enforced here (CLAUDE.md, DECISIONS.md D-011 and D-013):
     the run file says;
   * mismatch is the only off-policy source: one gradient update per rollout batch, and
     training rollouts sampled from the untruncated distribution;
-  * a run that is not a smoke test starts only on the GPU type it is meant for (D-019).
+  * a run that is not a smoke test starts only on the GPU type it is meant for (D-019);
+  * a model file adds fields under `verl:` and changes a base.yaml value only under
+    `replaces_base:`, where every key must be one base.yaml sets. base.yaml itself is
+    frozen (D-018); a second model changes what its size and task need, in plain sight;
+  * only a smoke test may change the batch size, the number of GPUs or the checkpoint
+    interval in its run file (D-061, D-069).
 
 Standard library plus PyYAML only.
 """
@@ -32,10 +38,30 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONFIG_DIR = REPO_ROOT / "configs"
 
-RUN_KEYS = {"run_id", "phase", "purpose", "condition", "model", "seed", "total_steps", "hist_freq", "allow_gpu", "save_freq"}
+RUN_KEYS = {
+    "run_id", "phase", "purpose", "condition", "model", "seed", "total_steps", "hist_freq", "allow_gpu",
+    "save_freq", "train_batch_size", "n_gpus",
+}  # fmt: skip
 # A smoke test may checkpoint more often than base.yaml's every 25 steps, so that a 20-step
 # run has something to resume from (DECISIONS.md D-061). No other run may set it.
 SAVE_FREQ_KEY = "trainer.save_freq"
+# A smoke test may also run with fewer prompts per step and on fewer GPUs than its model's
+# runs, to catch configuration errors cheaply (D-069). The batch size sets both verl fields,
+# so a smoke test still makes one update per rollout batch (D-013).
+BATCH_KEYS = ("data.train_batch_size", "actor_rollout_ref.actor.ppo_mini_batch_size")
+N_GPUS_KEY = "trainer.n_gpus_per_node"
+SMOKE_ONLY_KEYS = {
+    "save_freq": "every other run checkpoints as base.yaml says (D-061)",
+    "train_batch_size": "every other run uses its model's batch size (D-069)",
+    "n_gpus": "every other run uses its model's number of GPUs (D-069)",
+}
+# What a model file may hold. `task` replaces base.yaml's task for this model; `replaces_base`
+# changes values base.yaml sets (D-069).
+MODEL_KEYS = {"id", "scale", "hf_repo", "hf_revision", "verl", "replaces_base", "task"}
+TASK_KEYS = {
+    "gsm8k": {"name", "dataset", "dataset_config", "dataset_revision", "val_ids"},
+    "math": {"name", "dataset", "dataset_revision", "train_levels", "val_dataset", "val_dataset_revision"},
+}
 REQUIRED_RUN_KEYS = {"run_id", "phase", "condition", "model", "seed", "total_steps"}
 DEFAULT_HIST_FREQ = 100
 
@@ -177,6 +203,11 @@ def off_policy_problems(verl: dict) -> list[str]:
     return problems
 
 
+def gpu_count(verl: dict) -> int:
+    """How many GPUs a run uses: verl's GPUs per node times its nodes."""
+    return int(verl.get(N_GPUS_KEY, 1)) * int(verl.get("trainer.nnodes", 1))
+
+
 def required_gpu(run: dict) -> str | None:
     """The text the GPU's name must contain for this run to start, or None if any GPU will do."""
     if run.get("allow_gpu"):
@@ -217,11 +248,14 @@ def resolve(run_path: Path, config_dir: Path = CONFIG_DIR) -> dict:
         raise ConfigError(f"{run_path}: missing keys: {sorted(missing)}")
     if "allow_gpu" in run and not (isinstance(run["allow_gpu"], str) and run["allow_gpu"].strip()):
         raise ConfigError(f"{run_path}: allow_gpu must be a GPU type such as H100, got {run['allow_gpu']!r}")
-    if "save_freq" in run:
+    for key, rule in SMOKE_ONLY_KEYS.items():
+        if key not in run:
+            continue
         if run.get("purpose") not in ANY_GPU_PURPOSES:
-            raise ConfigError(f"{run_path}: save_freq is for smoke tests only; every other run checkpoints as base.yaml says (D-061)")
-        if not (isinstance(run["save_freq"], int) and not isinstance(run["save_freq"], bool) and run["save_freq"] >= 1):
-            raise ConfigError(f"{run_path}: save_freq must be a whole number of steps, got {run['save_freq']!r}")
+            raise ConfigError(f"{run_path}: {key} is for smoke tests only; {rule}")
+        if not (isinstance(run[key], int) and not isinstance(run[key], bool) and run[key] >= 1):
+            what = "steps" if key == "save_freq" else "prompts" if key == "train_batch_size" else "GPUs"
+            raise ConfigError(f"{run_path}: {key} must be a whole number of {what}, got {run[key]!r}")
     if Path(run_path).stem != run["run_id"]:
         raise ConfigError(f"{run_path}: file name must match run_id {run['run_id']!r}")
     return resolve_run(run, config_dir)
@@ -240,15 +274,29 @@ def resolve_run(run: dict, config_dir: Path = CONFIG_DIR) -> dict:
     allowed = condition_keys(config_dir)
     if problems := condition_problems(condition):
         raise ConfigError(f"conditions/{run['condition']}.yaml: " + "; ".join(problems))
+    model_name = f"models/{run['model']}.yaml"
+    if unknown := sorted(set(model) - MODEL_KEYS):
+        raise ConfigError(f"{model_name}: keys not allowed in a model file: {unknown}")
     verl: dict = {}
-    for name, part in (("base.yaml", base), (f"models/{run['model']}.yaml", model)):
+    for name, part in (("base.yaml", base), (model_name, model)):
         part_verl = part.get("verl", {})
         if clash := sorted(set(part_verl) & allowed):
             raise ConfigError(f"{name} sets fields that belong to a condition: {clash}")
         if clash := sorted(set(part_verl) & set(verl)):
             raise ConfigError(f"{name} sets fields already set by base.yaml: {clash}")
         verl.update(part_verl)
+    # Base values this model replaces (D-069): named one by one, never by accident.
+    replaced = model.get("replaces_base") or {}
+    if unknown := sorted(set(replaced) - set(base.get("verl", {}))):
+        raise ConfigError(f"{model_name}: replaces_base names fields base.yaml does not set: {unknown} (a new field goes under verl)")
+    if clash := sorted(set(replaced) & allowed):
+        raise ConfigError(f"{model_name} sets fields that belong to a condition: {clash}")
+    verl.update(replaced)
     verl.update(condition["verl"])
+    if "train_batch_size" in run:
+        verl.update({key: run["train_batch_size"] for key in BATCH_KEYS})
+    if "n_gpus" in run:
+        verl[N_GPUS_KEY] = run["n_gpus"]
     if reserved := sorted(set(verl) & (set(SEED_KEYS) | set(LAUNCHER_KEYS))):
         raise ConfigError(f"config files may not set launcher-owned fields: {reserved}")
     if problems := off_policy_problems(verl):
@@ -257,11 +305,17 @@ def resolve_run(run: dict, config_dir: Path = CONFIG_DIR) -> dict:
     if "save_freq" in run:
         verl[SAVE_FREQ_KEY] = run["save_freq"]
 
-    task = dict(base.get("task") or {})
+    # The model's own task if it names one (D-069), else base.yaml's.
+    task_file = model_name if model.get("task") else "base.yaml"
+    task = dict(model.get("task") or base.get("task") or {})
+    if task.get("name") not in TASK_KEYS:
+        raise ConfigError(f"{task_file}: task.name must be one of {sorted(TASK_KEYS)}, got {task.get('name')!r}")
+    if set(task) != TASK_KEYS[task["name"]]:
+        raise ConfigError(f"{task_file}: a {task['name']} task sets exactly {sorted(TASK_KEYS[task['name']])}, got {sorted(task)}")
     if task.get("val_ids"):
         ids_path = config_dir.parent / task["val_ids"]
         if not ids_path.exists():
-            raise ConfigError(f"base.yaml task.val_ids: {ids_path} does not exist")
+            raise ConfigError(f"{task_file} task.val_ids: {ids_path} does not exist")
         # The subset itself, not its file name, defines the run (D-025).
         task["val_ids_sha256"] = hashlib.sha256(ids_path.read_bytes()).hexdigest()
 

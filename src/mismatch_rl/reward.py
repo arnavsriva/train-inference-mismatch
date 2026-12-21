@@ -1,4 +1,8 @@
-"""GSM8K reward: math-verify on the final answer, 1 if correct and 0 otherwise (DECISIONS.md D-022).
+"""The reward: math-verify on the final answer, 1 if correct and 0 otherwise (DECISIONS.md D-022).
+
+Two tasks, told apart by the reference answer itself (D-069): a GSM8K reference is a plain
+number; a MATH reference is LaTeX and is stored as "\\boxed{...}". What follows first
+describes GSM8K; MATH is at the end.
 
 Two extractors read the same response:
 
@@ -26,6 +30,20 @@ Two extractors read the same response:
           so "#### 3" followed by "So, Jon needs 3 tune-ups in that 30-day month." read as
           30, and "\\( 24 \\times 5 = 120 \\)" followed by "#### 36" read as 120. Kept
           as val_acc_flex_v1, for the comparison the paper's appendix reports.
+
+MATH (D-069). The prompt asks for the final answer within \\boxed{}, as verl's own MATH
+example does, and the three scores are:
+
+  strict  math-verify on the LAST complete \\boxed{...} of the response. The training
+          reward and val_acc_strict. No complete box: 0.
+  flex    the last complete box if there is one, else the whole response, from which
+          math-verify takes the last LaTeX expression or number. For a response that hit
+          the token limit the rules above apply: its cut-off last line is dropped, and if
+          what is left has no box and marks no answer, 0.
+  flex v1 the whole response to math-verify, always.
+
+  The reference is parsed as LaTeX and the answer as LaTeX or a plain expression, the
+  pairing verl's own math-verify scorer uses.
 
 verl calls the reward through `compute_score` (configs/base.yaml:
 reward.custom_reward_function), from a thread pool. math-verify's own time limits use
@@ -183,6 +201,19 @@ def _boxed_answers(response: str) -> list[tuple[int, str]]:
     return found
 
 
+def last_boxed(response: str) -> str | None:
+    """The last complete \\boxed{...} of a response, braces balanced, as written; None if there is none."""
+    last = None
+    for match in _BOXED.finditer(response):
+        depth, pos = 1, match.end()
+        while pos < len(response) and depth:
+            depth += {"{": 1, "}": -1}.get(response[pos], 0)
+            pos += 1
+        if depth == 0:
+            last = response[match.start() : pos]
+    return last
+
+
 def _number(text: str) -> float | None:
     """The value of `text` if it is one plain number ("-70.00", "1,000"), else None."""
     match = _NUMBER.fullmatch(text.strip())
@@ -277,12 +308,43 @@ def is_correct(answer_text: str | None, ground_truth: str) -> bool:
     return bool(gold and pred and verify(gold, pred))
 
 
+BOXED_REFERENCE = "\\boxed{"
+
+
+def is_latex_reference(ground_truth) -> bool:
+    """A MATH reference: LaTeX, stored as "\\boxed{...}" (D-069). A GSM8K reference is a number."""
+    return str(ground_truth).lstrip().startswith(BOXED_REFERENCE)
+
+
+def is_correct_latex(answer_text: str | None, ground_truth: str) -> bool:
+    """math-verify with a LaTeX reference: does the answer in `answer_text` equal it?"""
+    if not answer_text:
+        return False
+    from math_verify import ExprExtractionConfig, LatexExtractionConfig, parse, verify
+
+    gold = parse(str(ground_truth), extraction_config=[LatexExtractionConfig()])
+    pred = parse(answer_text, extraction_config=[ExprExtractionConfig(), LatexExtractionConfig()])
+    return bool(gold and pred and verify(gold, pred))
+
+
+def grade_latex(response: str, ground_truth: str, truncated: bool = False) -> tuple[float, float, float]:
+    """(strict, flex, flex v1) for a response to a MATH problem (see the module's note)."""
+    strict = float(is_correct_latex(last_boxed(response), ground_truth))
+    read = without_cut_off_line(response) if truncated else response
+    answer = last_boxed(read) or ("" if truncated and not marks_an_answer(read) else read)
+    flex = float(is_correct_latex(answer, ground_truth))
+    flex_v1 = float(is_correct_latex(response, ground_truth))
+    return strict, flex, flex_v1
+
+
 def grade(response: str, ground_truth: str, truncated: bool = False) -> tuple[float, float, float]:
     """(strict, flex, flex v1) for one response, computed in this process.
 
     `truncated` (the response hit the token limit) changes flex only (D-057, D-058). Strict and
     flex v1 read the response as it is, as they did in every run.
     """
+    if is_latex_reference(ground_truth):
+        return grade_latex(response, ground_truth, truncated)
     strict = float(is_correct(strict_answer_text(response), ground_truth))
     flex = float(is_correct(flex_answer_text(response, truncated), ground_truth))
     flex_v1 = float(is_correct(flex_v1_answer_text(response), ground_truth))
@@ -299,13 +361,14 @@ VALIDATION_NAMES = {
     "acc_flex": "val_acc_flex",
     "acc_flex_v1": "val_acc_flex_v1",
     "has_hashes": "val_has_hashes",
+    "has_boxed": "val_has_boxed",
 }
 
 
 def named_validation_metrics(val_metrics: dict) -> dict:
     """val_acc_strict, val_acc_flex, val_acc_flex_v1 and val_has_hashes, read from verl's validation metrics.
 
-    A run has one data source (GSM8K). A field found under several sources, or under none, is
+    A run has one data source (GSM8K or MATH-500). A field found under several sources, or under none, is
     left out; the step log then fails the run for a missing metric instead of guessing.
     """
     named = {}
@@ -365,5 +428,6 @@ def compute_score(data_source=None, solution_str: str = "", ground_truth: str = 
         "acc_flex": flex,
         "acc_flex_v1": flex_v1,
         "has_hashes": float(HASHES in solution_str),
+        "has_boxed": float(last_boxed(solution_str) is not None),
         "reward_timeout": timed_out,
     }

@@ -1,0 +1,15 @@
+# Smoke test (P6): 10 steps of C1 with Qwen2.5-Math-1.5B on MATH, on one Colab A100, with
+# 16 prompts a step instead of 64. It is there to catch configuration errors before any
+# Modal credit is spent: data preparation, the \boxed reward, MATH-500 validation (steps 0
+# and 10), the 2,048-token responses, checkpoint and resume (every 5 steps).
+run_id: p6_smoke_c1_qwen15b_math_a100_s0
+phase: P6
+purpose: smoke
+condition: c1
+model: qwen15b_math
+seed: 0
+total_steps: 10
+hist_freq: 5
+save_freq: 5
+train_batch_size: 16
+n_gpus: 1

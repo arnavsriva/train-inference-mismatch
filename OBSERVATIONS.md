@@ -2840,3 +2840,44 @@ ends belong here too.
 - **Follow-up:** P6 next, under its $120 cap and step-25 check (Q48); then the plan is
   projected again with measured speeds and Claude stops for the user's decision (D-068).
   Only one row has a measured speed so far, from 20 steps (O-062).
+
+## O-064 — P6, before any GPU run: the MATH data as prepared, and how the base Qwen2.5-Math-1.5B answers under its chat template
+
+- **Date:** 2026-12-20
+- **Phase:** P6
+- **Run id(s):** none (no run yet). Local checks on the Mac for D-069.
+- **What was seen:**
+  - **Training set.** `DigitalLearningGmbH/MATH-lighteval` at `0530c786…`: 7,500 train
+    problems; by level 564, 1,348, 1,592, 1,690, 2,304, and two marked "Level ?".
+    Levels 3 to 5: 5,586. Two have an empty answer box (rows 5341, 5343) and are left
+    out: 5,584 in `data/math/train.parquet`. One problem text occurs twice.
+  - **Validation set.** `HuggingFaceH4/MATH-500` at `6e4ed1a2…`: 500 problems, all of
+    them in MATH's test split and none in its train split; by level 43, 90, 105, 128,
+    134. The `answer` field equals the last box of the solution for all 500.
+  - **Prompt length** with the model's chat template (system line + problem +
+    instruction): training median 97 tokens, 99th percentile 527, longest 1,697; 59 over
+    512 and 6 over 1,024. MATH-500: median 93, longest 834; 3 over 512, none over 1,024.
+    Reference solutions of the training problems: median 196 tokens, 99th percentile
+    1,037, longest 2,494.
+  - **The grader accepts the references.** Each dataset solution graded against its own
+    reference answer: MATH-500 500 of 500 under strict; training 5,582 of 5,586, the
+    four being the two empty boxes and the two solutions that write `\boxed 2` without
+    braces (their references are read as `\boxed{2}` and `\boxed{9}`).
+  - **Grading speed.** 2 to 8 ms a response on one core for 150 responses of each of
+    four kinds (short, about 1,500 tokens long, code with no box, cut off); the slowest
+    single one 1.0 s. At 512 responses a step that is seconds, not a cost.
+  - **How the base model answers** (six MATH-500 problems, greedy, fp32 on the Mac, at
+    most 700 new tokens, stopping only at `<|endoftext|>`;
+    log `/private/tmp/claude-501/s/670948265397/scratchpad/p6/probe_stop.log`, not kept
+    in the repository). All six answers were Python programs (sympy or numpy) followed
+    by an "output" block the model wrote itself; no code is run. Three ended with
+    `<|endoftext|>` after 200, 374 and 575 tokens with a boxed answer: `6 + 9i`
+    (correct), `90` for 90 degrees, `126.25` (wrong, the answer is 145 degrees). Three
+    were still writing at 700 tokens. None wrote `<|im_end|>`.
+- **Possible explanation:** the base model is not trained as a chat model; under the
+  chat template it continues in the program-then-answer style of its pre-training data.
+  It does stop by itself and does box an answer, so the strict reward has something to
+  select on from step 0. Six problems are an impression, not a rate.
+- **Follow-up:** the step-0 validation of the Colab smoke test gives the real rates
+  (`val_acc_strict`, `val_acc_flex`, `val_has_boxed`, share of responses cut at 2,048
+  tokens) on all 500 problems; if few answers are boxed, D-069's revisit clause applies.

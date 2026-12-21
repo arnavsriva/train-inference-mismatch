@@ -1,0 +1,14 @@
+# Smoke test (P6): 20 steps of q15b__c1__s0's configuration on Modal, two H100s, before
+# the 400-step run (CLAUDE.md: a 20-step smoke test before any full run). The first run of
+# this project on more than one GPU. Same batch and GPUs as the full run, so its seconds
+# per step are the full run's.
+run_id: p6_smoke_c1_qwen15b_math_h100x2_s0
+phase: P6
+purpose: smoke
+condition: c1
+model: qwen15b_math
+seed: 0
+total_steps: 20
+hist_freq: 10
+save_freq: 5
+allow_gpu: H100

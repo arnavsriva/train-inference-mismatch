@@ -1,0 +1,11 @@
+# 1.5B run (P6): 400 steps of C1 (vLLM bf16, trainer bf16: the default) on MATH, seed 0.
+# Seed 0 of the nine C1/C2/C4 runs of the 1.5B grid (D-065); it is also the run that
+# measures what a 1.5B run costs. On Modal, two H100s.
+run_id: q15b__c1__s0
+phase: P6
+purpose: grid
+condition: c1
+model: qwen15b_math
+seed: 0
+total_steps: 400
+allow_gpu: H100

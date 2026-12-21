@@ -20,14 +20,14 @@ Framework: [verl](https://github.com/verl-project/verl) (GRPO). Target: ICML 202
 ```
 configs/base.yaml     settings shared by every run
 configs/conditions/   the only fields allowed to differ between conditions
-configs/models/       model identity and size-dependent settings
+configs/models/       model identity and size-dependent settings; a model's own task (D-069)
 configs/runs/         one YAML per run: id, phase, condition, model, seed, steps
 src/mismatch_rl/      library code (metrics, trainer hook, run logging, config resolution,
                       learning-curve fit)
 scripts/              env_check.py, launch.py, wandb_sync.py, build_summary.py, plot_mismatch.py,
                       plot_training.py, modal_budget.py, modal_preflight.py, modal_launch.py, modal_fetch.py,
                       modal_sync.py, modal_stop.py, modal_stop_all.py,
-                      make_grid.py, status.py, quicklook.py, build_resume_checks.py
+                      make_grid.py, status.py, quicklook.py, build_resume_checks.py, step_check.py
 notebooks/            colab_runner.ipynb
 modal/                Modal app, budget rules and spending ledger
 results/              env_report.json, summary.parquet; results/raw/ is not in git
@@ -76,6 +76,14 @@ settings without starting anything.
 
 `configs/base.yaml` is frozen (DECISIONS.md D-018): its values hold for every condition and
 seed, and none changes without a new decision entry.
+
+Two models (D-069). `qwen2.5-0.5b` trains on GSM8K, the task in `base.yaml`. `qwen15b_math`
+(Qwen2.5-Math-1.5B) brings its own task in its model file: MATH train levels 3 to 5,
+validation on MATH-500, the reward on the last `\boxed{...}` of the response. A model file
+changes a `base.yaml` value only by naming it under `replaces_base` (for 1.5B: 2,048 response
+tokens, 1,024 prompt tokens, 2 GPUs); anything else it sets must be a field `base.yaml` does
+not set. The launcher requires exactly the run's number of GPUs. A smoke test, and only a
+smoke test, may also set `train_batch_size`, `n_gpus` and `save_freq` in its run file.
 
 GPU type (D-019): grid runs use an A100, the 80GB model where there is one. The launcher
 refuses to start a run on any other GPU unless the run is a smoke test (`purpose: smoke`,

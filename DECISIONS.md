@@ -3035,6 +3035,213 @@ revisit it, phase ID (P0-P11).
 - **Revisit if:** the user reads a new figure from the dashboard and says what it
   includes; a bill in Modal's report changes.
 
+## D-069 — P6: Qwen2.5-Math-1.5B on MATH is ported. A model file may bring its own task and replace named base.yaml values; every difference from a 0.5B run is listed here
+
+- **Date:** 2026-12-20
+- **Phase:** P6
+- **Decision:** the second model of the study is `configs/models/qwen15b_math.yaml`
+  (the user's P6 prompt: "MATH train levels 3-5, 8 rollouts per prompt, 2,048 max
+  response tokens, validation every 25 steps on MATH-500 (greedy). Same hyperparameter
+  logic as 0.5B; record changes in DECISIONS.md."). `configs/base.yaml` is not touched
+  and no condition file is touched.
+  1. **What differs from a 0.5B run, all of it.** A test compares the resolved
+     `q15b__c1__s0` with `q05b__c1__s0` and fails on any other difference.
+
+     | | 0.5B | 1.5B | Whose choice |
+     |---|---|---|---|
+     | Model | Qwen/Qwen2.5-0.5B-Instruct | Qwen/Qwen2.5-Math-1.5B, revision `4a83ca6e…` | the user's (P6 prompt) |
+     | Training data | GSM8K train | MATH train, levels 3, 4 and 5 | the user's |
+     | Validation | 500 GSM8K test problems (D-025) | MATH-500, all 500 | the user's |
+     | Reward | math-verify on the line after the last "####" | math-verify on the last `\boxed{...}` | follows from the task |
+     | `data.max_response_length` | 1,024 | 2,048 | the user's |
+     | `data.max_prompt_length` | 512 | 1,024 | Claude's, see item 4 |
+     | `trainer.n_gpus_per_node` | 1 | 2 | the playbook's (1.5B on H100:2) |
+     | `total_steps` (run file) | 300 | 400 | the user's |
+
+     Unchanged, because the user's "same hyperparameter logic" asks for it: 64 prompts a
+     step, 8 rollouts per prompt, one update per rollout batch, lr 1e-6 constant with 10
+     warm-up steps, clip 0.2, no KL or entropy term, rollouts sampled at T=1 untruncated,
+     validation greedy n=1 every 25 steps and before training, checkpoints every 25
+     steps, gradient checkpointing off, vLLM's share of each GPU 0.4, and every condition
+     field, the micro-batch sizes of D-041 included (item 6).
+  2. **How a model file says so.** `base.yaml` stays frozen (D-018) and a model file's
+     `verl:` block still may not set a key `base.yaml` sets. Two new blocks in a model
+     file (`src/mismatch_rl/runconfig.py`):
+     - `task:` replaces `base.yaml`'s task for that model. A task is `gsm8k` or `math`
+       and must hold exactly its own keys; it is part of the config hash, as before.
+     - `replaces_base:` changes values `base.yaml` sets. Every key in it must be one
+       `base.yaml` sets, and none may be a condition field, a seed field or a launcher
+       field; the one-update rule of D-013 is still checked on the result.
+     A model file with any other key is refused. The 0.5B model file has neither block,
+     and all 33 run files that existed before resolve to the same config hash with the
+     code of commit `054ee4b` and with today's (checked by resolving each with both).
+  3. **The model is the base model, not `-Instruct`.** The user named
+     "Qwen2.5-Math-1.5B". Its tokenizer has a chat template whose default system line is
+     "Please reason step by step, and put your final answer within \boxed{}."; verl
+     applies that template. The model's eos token is `<|endoftext|>` and it ends an
+     answer with it (O-064), so a rollout stops where the answer does.
+  4. **Prompts up to 1,024 tokens (Claude's addition).** With the chat template the
+     longest MATH-500 prompt is 834 tokens and three are over 512. verl drops a prompt
+     that is over `data.max_prompt_length` from validation as it does from training, so
+     at `base.yaml`'s 512 validation would run on 497 problems and would not be
+     MATH-500. At 1,024 all 500 stay, and 6 of the 5,584 training problems are dropped
+     (59 at 512). 1,024 + 2,048 = 3,072 tokens, inside the model's 4,096 positions.
+  5. **Data** (`src/mismatch_rl/data.py`, `prepare_math`). Training problems come from
+     `DigitalLearningGmbH/MATH-lighteval` (revision `0530c786…`), the repository verl
+     0.9.1's own MATH example uses, and the prompt is the problem followed by that
+     example's sentence, "Let's think step by step and output the final answer within
+     \boxed{}.". Validation is `HuggingFaceH4/MATH-500` (revision `6e4ed1a2…`). The
+     reference answer is the last `\boxed{...}` of the dataset's solution, kept as
+     written; for MATH-500 it is the file's `answer` field in a box, which is the same
+     thing for all 500. Numbers (O-064): 7,500 train problems, 5,586 at levels 3 to 5.
+     - Two of them (rows 5341 and 5343, level 5) have an empty box for an answer in the
+       dataset. No response can be rewarded on them; they are left out: 5,584 problems.
+     - Two solutions (rows 888 and 1011) write `\boxed 2` without braces; the reference
+       is read as `\boxed{2}`, which verl's own MATH scorer also does.
+     - Preparation fails if a validation problem is also a training problem (none is)
+       or if MATH-500 is not 500 problems.
+  6. **Reward** (`src/mismatch_rl/reward.py`). One function for both tasks, as
+     `base.yaml` names it; it tells them apart by the reference answer, which is a plain
+     number for GSM8K and `\boxed{...}` for MATH. For MATH:
+     - strict, the training reward and `val_acc_strict`: math-verify on the last
+       complete `\boxed{...}` of the response; no complete box scores 0;
+     - flex (`val_acc_flex`): the last complete box if there is one, else the whole
+       response; a response that hit the token limit is read as D-057 and D-058 say;
+     - flex v1: the whole response, always.
+     The reference is parsed as LaTeX and the answer as LaTeX or a plain expression,
+     the pairing of verl's own math-verify scorer. `has_boxed` is logged beside
+     `has_hashes` (`val_has_boxed`). GSM8K grading is unchanged: its tests pass as they
+     were, with the one new field added to the expected output.
+  7. **Micro-batch sizes stay the condition files' (4,096 tokens in the update, 8,192
+     in scoring).** D-041 expected a second model to need its own. The longest sequence
+     is 3,072 tokens, under both, so the runs are valid as they are; whether the sizes
+     are too small to use an H100 well is for the smoke test's timings to show. A change
+     would be a new decision made before `q15b__c1__s0` starts, since it changes the
+     run's config hash.
+  8. **GPUs.** `scripts/launch.py` now requires exactly the run's number of GPUs
+     (`trainer.n_gpus_per_node` x `trainer.nnodes`) and applies the GPU-type rule to each
+     of them; before, it required exactly one. The 1.5B grid runs name their GPU with
+     `allow_gpu: H100` (D-019).
+  9. **Smoke tests may be smaller.** Two more run-file keys that only a run with
+     `purpose: smoke` may set, like `save_freq` (D-061): `train_batch_size` (sets
+     `data.train_batch_size` and `ppo_mini_batch_size` together, so there is still one
+     update per rollout batch) and `n_gpus`. Both are part of the config hash.
+  10. **Run files.** `q15b__c1__s0` (400 steps, C1, seed 0, H100; hash `3f02d960b2f9`);
+      `p6_smoke_c1_qwen15b_math_a100_s0` (the user's step 2: 10 steps on one Colab A100,
+      16 prompts a step, checkpoints every 5 steps; `a212c41f530a`);
+      `p6_smoke_c1_qwen15b_math_h100x2_s0` (20 steps of the full run's configuration on
+      Modal H100:2, required by CLAUDE.md before a full run and the first multi-GPU run
+      of the project; `70f59f1d6cd6`).
+- **Why:** the 1.5B stage needs a harder task than GSM8K and the user chose it. Keeping
+  `base.yaml` frozen and making a model name each value it replaces keeps the rule that
+  a difference between runs is always written down in one place.
+- **Alternatives considered:**
+  - Editing `base.yaml` or adding a second base file (the first breaks D-018 and every
+    0.5B hash; the second lets the two drift apart silently).
+  - Letting a model's `verl:` block override base values (an accidental override would
+    no longer be an error).
+  - Qwen2.5-Math-1.5B-Instruct (not the model the user named; it is already trained to
+    answer in this format, which leaves RL less to learn).
+  - Keeping 512 prompt tokens (validation would not be MATH-500), or 2,048 (no validation
+    problem needs it, and six training problems are too few to matter).
+  - verl's built-in MATH scorer (string normalisation, not math-verify; the study's
+    reward is math-verify, D-022).
+  - Accepting `\boxed 2` without braces in a response (the prompt asks for
+    `\boxed{}`; a rule with one form is easier to audit).
+  - Raising the micro-batch sizes for 1.5B now, by a per-model factor (no measurement
+    yet says it is needed; see item 7).
+  - Generalising `src/mismatch_rl/grid.py` to the 1.5B grid (left for the phase that
+    launches that grid; P6 needs one run).
+- **Checked:** 348 tests pass locally (355 with verl installed), 27 of them new;
+  `scripts/diff_conditions.py --all --composed` passes for both models (10 pairs each);
+  verl composes the 1.5B run's overrides into its full config; `prepare_math` was run
+  on the real files; the local Modal preflight passes for both Modal run files (nothing
+  launched, nothing recorded).
+- **Not checked yet:** anything on a GPU. Memory at 2,048 response tokens, the speed,
+  and the two-GPU path are what the smoke tests are for.
+- **Revisit if:** a smoke test runs out of memory or shows the trainer idle most of a
+  step (items 7 and 1: gradient checkpointing, vLLM's share, micro-batch sizes); the
+  user wants the `-Instruct` model, another prompt limit, or the two dropped problems
+  kept; validation at step 0 shows the base model does not answer in a box often enough
+  for the strict reward to give a signal (O-064).
+
+## D-070 — Q48 answered: $120 is the most P6 may commit on Modal, and q15b__c1__s0 is stopped at step 25 and checked before it runs on
+
+- **Date:** 2026-12-20
+- **Phase:** P6
+- **Decision (the user's):** to Claude's question "Is the $120 cap P6's Modal limit, with
+  a pause at step 25 to check the run before it continues?" the user answered "Yes,
+  that's it". Claude had described the check as a pause "for a look at its first
+  validation, mismatch metrics and projected cost".
+  1. **The cap.** Everything P6 launches on Modal together commits at most $120: the
+     20-step H100:2 smoke test and every launch of `q15b__c1__s0`. Each launch is given
+     `--max-usd` equal to $120 less what P6 has committed by then (a settled launch at
+     its bill, an unsettled one at its worst case), so the guard refuses the launch that
+     would pass the cap. The main line's own cap ($130, $122.84 left) and the 85% stop
+     of D-068 hold as they are.
+  2. **The pause.** `q15b__c1__s0` is launched for the full 400 steps. Once step 25 has
+     its validation and its checkpoint, its app is stopped with
+     `scripts/modal_stop.py --app` (the stop counts only at exit code 0), the run is
+     synced and its bill read. Nothing is billed while it is stopped.
+  3. **The check**, on the synced logs of steps 0 to 25:
+     - every required metric is logged at each of the 25 steps, and the validations at
+       steps 0 and 25 each saved 500 problems;
+     - the mismatch metrics are finite and of the size the smoke tests showed;
+     - the run is learning from something: the share of responses with a boxed answer,
+       the share cut at 2,048 tokens, the training reward and both validation accuracies
+       are recorded, and none shows a collapse;
+     - seconds per step give a projected bill for the remaining 375 steps, and that
+       bill plus what P6 has committed stays inside $120.
+  4. **After the check.** The numbers go to OBSERVATIONS.md whatever they are. If every
+     point holds, Claude relaunches the same run file, which resumes from the step-25
+     checkpoint, with `--max-usd` as in item 1. If any point fails, the run stays
+     stopped and Claude asks the user. *Claude's reading:* the user's words do not say
+     who lets the run continue; this takes "check" to mean the criteria above, not a
+     second approval. The user can say otherwise before the run starts.
+- **Why:** the 400-step run is the first multi-GPU run and the largest single spend so
+  far; 25 steps cost a sixteenth of it and show a wrong configuration, a wrong speed
+  estimate or a dead reward. A cap on the phase bounds what a mistake can cost.
+- **Alternatives considered:** watching step 25 without stopping (not a pause: a run
+  that is wrong keeps spending while it is read); a separate 25-step run file (its
+  steps could not be reused: a run id is one configuration, and `total_steps` is part
+  of it); stopping the container instead of the app (the run would resume by itself).
+- **Revisit if:** the user wants to approve the continuation themselves; the smoke
+  test's speed shows that 400 steps cannot fit in what is left of the $120.
+
+## D-071 — GPU utilisation is sampled beside every run, and the step-25 check is a script
+
+- **Date:** 2026-12-20
+- **Phase:** P6
+- **Decision:**
+  1. `scripts/launch.py` samples `nvidia-smi` every 15 seconds while the training
+     process runs and appends each sample to `<run dir>/gpu_usage.jsonl` (per GPU:
+     utilisation in percent, memory used). `scripts/modal_fetch.py` fetches the file.
+     It is a measurement of the machine: it is not in the config hash, the summary does
+     not read it, and a run without it is complete. A failed sample writes nothing and
+     never stops the run (`src/mismatch_rl/gpu_usage.py`).
+  2. `scripts/step_check.py <run_id> --through N [--gpu H100] [--cap-left USD]` is the
+     check of D-070 item 3 (`src/mismatch_rl/stepcheck.py`): each of steps 1 to N has a
+     finite value for every metric CLAUDE.md lists, each validation up to N saved its
+     500 problems, and it prints seconds per step (wall clock between logged steps,
+     validation and checkpoints included; an interval in which a launch started is left
+     out), the medians of verl's own timings, trainer memory, GPU utilisation, the
+     mismatch metrics and the reward over the first and last third of the steps, and the
+     estimated bill of the remaining steps by the formula of D-062. It exits 1 if
+     anything required is missing or, with `--cap-left`, if that bill is above the sum
+     given. It reads `results/raw/<run_id>/` and changes nothing.
+- **Why:** P6's step 4 asks for GPU utilisation, which no log held. The pause of D-070
+  should be minutes, and the same numbers are wanted again at the end of the run and
+  for every later run; a script gives the same reading each time.
+- **Alternatives considered:** `perf/mfu/actor`, which verl logs (it is the trainer's
+  share of the GPU's peak arithmetic rate during the update, not whether the GPU was
+  busy over the step); sampling inside `modal/app.py` only (a Colab run would have
+  none); a wandb system-metrics panel (not in the run's own files, and absent offline).
+- **Checked:** on the logs of `p5_smoke_c3_qwen05b_gsm8k_s0` the script gives 25.7 s a
+  step over 19 intervals, the launch that resumed it left out (O-058 measured 25.2 s);
+  7 new tests. No run has written `gpu_usage.jsonl` yet.
+- **Revisit if:** the sampler is seen to cost time in a step, or utilisation needs to
+  be split by the phase of the step (rollout, scoring, update).
+
 ## Open questions
 
 - **Q1 (2026-11-25, P0) — Where is the git remote?** This directory is not a git
@@ -3583,4 +3790,31 @@ revisit it, phase ID (P0-P11).
   step-25 check is a look at each run's first validation and mismatch metrics at step 25
   before it is left to run on. Both are taken from the P6 prompt; if it does not define
   them, Claude asks before the first launch. No cap is changed until then.
+  Q43 and Q44 are still open.
+- **Q48, status (2026-12-20, P6):** the P6 prompt has arrived and does not define the
+  "$120 cap" or the "step-25 check". Nothing on Modal is launched until the user says
+  what they are. It does not block P6's steps 1 and 2 (the port, D-069, and the Colab
+  smoke test). Q43 and Q44 are still open.
+- **Q48, answered (2026-12-20):** the user: "Yes, that's it", to "Is the $120 cap P6's
+  Modal limit, with a pause at step 25 to check the run before it continues?". Recorded
+  in D-070. Q43 and Q44 are still open.
+- **Q49 (2026-12-20, P6) — The Colab A100 has 40 GB; by Claude's estimate one gradient
+  update of the 1.5B model does not fit beside vLLM on it. What should the Colab smoke
+  test be?** Every A100 Colab has given this project is the 40 GB model (5 launches).
+  At 0.5B the trainer's peak is 14.4 GB (`q05b__c1__s0`), of which about 8.9 GB is
+  what scales with the parameter count: fp32 weights, their gradients, AdamW's two
+  moments and the bf16 copy, 18 bytes a parameter. For 1.54 billion parameters that is
+  about 28 GB before any activation, against 5.5 GB or more of activations and logits
+  per 4,096-token micro-batch, and vLLM's share of 0.4 is 16 GB: about 50 GB wanted of
+  40. An estimate, not a measurement. On two 80 GB H100s the parameters are sharded
+  and the same sum is about 55 to 60 GB of 80 per GPU. As written, the Colab smoke test
+  (`p6_smoke_c1_qwen15b_math_a100_s0`) would check the install, the data, the model,
+  vLLM's start, the step-0 validation on MATH-500 with the new reward, the rollouts and
+  the scoring pass, and would then most likely stop with out-of-memory in the first
+  update. Options: (a) run it as it is and take what it checks, then check the update
+  on Modal with the 20-step H100:2 smoke test (worst case $9.81 for an hour);
+  (b) give smoke tests memory settings of their own (vLLM's share, gradient
+  checkpointing) so that it might finish, which by the same estimate is still at the
+  edge of 40 GB; (c) skip Colab. Claude recommends (a). Blocking for P6's step 2 only
+  in that the user runs or approves it; the code must be on GitHub first either way.
   Q43 and Q44 are still open.

@@ -5,7 +5,8 @@
 
 Fetches run_meta.json, metrics.jsonl, train.log, histograms/, validation/, hydra/ and wandb/;
 for a run launched more than once resume_checks.jsonl and val_resumed/ (D-052, D-055); and
-modal_attempts.jsonl, the record of each container that ran it (D-059). Safe to run while the
+modal_attempts.jsonl, the record of each container that ran it (D-059), and gpu_usage.jsonl
+(D-071). Safe to run while the
 run is still going: Modal commits the Volume every few seconds.
 """
 
@@ -26,11 +27,11 @@ VOLUME = "mismatch-rl"
 # The last two exist only for a run that was launched more than once (D-052).
 PARTS = (
     "run_meta.json", "metrics.jsonl", "train.log", "histograms", "validation", "hydra", "wandb",
-    "resume_checks.jsonl", "val_resumed", "modal_attempts.jsonl",
+    "resume_checks.jsonl", "val_resumed", "modal_attempts.jsonl", "gpu_usage.jsonl",
 )  # fmt: skip
 # The first two exist only for a run launched more than once; the third only for a run
-# launched since D-059.
-OPTIONAL_PARTS = ("resume_checks.jsonl", "val_resumed", "modal_attempts.jsonl")
+# launched since D-059; the last only for a run launched since D-071.
+OPTIONAL_PARTS = ("resume_checks.jsonl", "val_resumed", "modal_attempts.jsonl", "gpu_usage.jsonl")
 
 
 def run_dir(run_id: str) -> Path:

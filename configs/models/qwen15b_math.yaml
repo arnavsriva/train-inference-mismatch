@@ -1,0 +1,45 @@
+# Qwen2.5-Math-1.5B on MATH (P6, DECISIONS.md D-069): the second model of the study.
+#
+# The base model, not the -Instruct one. Its tokenizer's chat template puts the system
+# line "Please reason step by step, and put your final answer within \boxed{}." before
+# the problem; the model ends an answer with <|endoftext|>, its eos token.
+#
+# Same hyperparameter logic as 0.5B: everything in configs/base.yaml holds unless it is
+# named under `replaces_base` below. What differs from a 0.5B run, all of it (D-069):
+#   task        MATH instead of GSM8K (the `task` block)
+#   reward      math-verify on the last \boxed{...} instead of the line after "####"
+#               (same function, mismatch_rl.reward.compute_score; it tells the tasks
+#               apart by the reference answer)
+#   lengths     2,048 response tokens (1,024), 1,024 prompt tokens (512)
+#   GPUs        2 (1); the 1.5B grid runs on Modal H100:2
+#   steps       400 (300), in the run file
+# Unchanged: 64 prompts a step, 8 rollouts per prompt, one update per rollout batch,
+# lr 1e-6, validation every 25 steps (greedy, n=1), checkpoints every 25 steps, and
+# every condition field.
+id: qwen2.5-math-1.5b
+scale: "1.5b"
+hf_repo: Qwen/Qwen2.5-Math-1.5B
+hf_revision: 4a83ca6e4526a4f2da3aa259ec36c259f66b2ab2
+
+# Training: the level 3, 4 and 5 problems of MATH's train split (5,586 of 7,500).
+# Validation: MATH-500, all 500 problems, every 25 steps.
+task:
+  name: math
+  dataset: DigitalLearningGmbH/MATH-lighteval
+  dataset_revision: 0530c78699ea5e8eb5530600900e1f328b48acad
+  train_levels: [3, 4, 5]
+  val_dataset: HuggingFaceH4/MATH-500
+  val_dataset_revision: 6e4ed1a2a79af7d8630a6b768ec859cb5af4d3be
+
+# base.yaml values this model replaces. Every key here must be one base.yaml sets.
+replaces_base:
+  data.max_response_length: 2048
+  # The longest MATH-500 prompt is 834 tokens with the chat template; at base.yaml's 512,
+  # three validation problems would be dropped and the set would not be MATH-500.
+  data.max_prompt_length: 1024
+  trainer.n_gpus_per_node: 2
+
+verl:
+  actor_rollout_ref.model.enable_gradient_checkpointing: false
+  # vLLM and the trainer share each GPU, as at 0.5B.
+  actor_rollout_ref.rollout.gpu_memory_utilization: 0.4
