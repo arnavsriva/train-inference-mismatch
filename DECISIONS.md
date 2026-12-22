@@ -3525,6 +3525,143 @@ revisit it, phase ID (P0-P11).
   one more 1.5B run. `modal/budget.yaml` says the cap for the 1.5B grid is set when its
   smoke test gives a speed; that is the user's to set when the grid is started (Q51).
 
+## D-076 — P7 runs in two batches, each capped at its estimate plus 10%; batch 7a's runs, prices, hour limits, smoke test and stop rule
+
+- **Date:** 2026-12-21
+- **Phase:** P7
+- **Decision (the user's, 2026-12-21, in two pasted instructions; the items marked
+  "Claude's" are choices made inside it, shown to the user in 7a's launch table before
+  anything is launched):**
+  1. **What P7 runs** (the user: "Run the approved 1.5B grid: C1-C4 x seeds {0,1,2}, plus
+     0.5B C3 x 3 seeds", and in the second instruction also "0.5B C1-H100 × 3"). That is
+     the whole plan D-075 recommended keeping: no seed is cut. The 7B runs are not part
+     of P7 and are not changed. `q15b__c1__s0` exists from P6 and is not run again.
+  2. **Two batches** (the user): "7a: 0.5B C3 × 3, 0.5B C1-H100 × 3, 1.5B C1 seeds 1–2,
+     1.5B C2 × 3. 7b: 1.5B C4 × 3 and 1.5B C3 × 3." 7a is launched after the user
+     approves its launch table. When every 7a run has finished: Modal's bill for each in
+     the ledger, a health check per run, `build_summary.py`, an OBSERVATIONS.md entry,
+     then stop; the user commits and pushes. After that a re-projection with 7a's
+     measured costs and 7b's launch table, and the user is asked before 7b starts.
+  3. **Run files.** `scripts/make_grid.py --grid p7` writes the 17 run files from
+     `src/mismatch_rl/grid.py` (`p7_runs`): `q05b__c3__s{0,1,2}` and
+     `q05b__c1h100__s{0,1,2}` (300 steps, one H100) and `q15b__{c2,c4,c3}__s{0,1,2}`,
+     `q15b__c1__s{1,2}` (400 steps, two H100s), all `purpose: grid`, `phase: P7`,
+     `allow_gpu: H100`. A C1-H100 run has the config hash of the 0.5B grid's C1 run of
+     the same seed: the hash does not include the hardware (D-019).
+  4. **Prices** (the user: "Price the 1.5B runs at P6's measured billed cost"): a 1.5B
+     run is $41.69, what Modal billed for `q15b__c1__s0` (D-075). Claude's, for the 0.5B
+     runs, the plan rows of `modal/budget.yaml` as they stand: C3 $11.49 (2.35
+     H100-hours, from its smoke test's 25.2 s a step, O-058) and C1-H100 $20.48 (the
+     playbook's 4.22 H100-hours: C1 has not run on an H100; on an A100-80GB the three
+     0.5B C1 runs took 1.82 to 2.08 hours).
+  5. **Cap** (the user: "cap each batch at its estimate plus 10%"). 7a's estimate is
+     3 x $11.49 + 3 x $20.48 + 5 x $41.69 = $304.35; its cap is $334.78. Claude's, how it
+     is enforced: the main line's `total_cap_usd` is what the line had committed when the
+     batch was priced ($52.09) plus the batch's cap plus the worst case of the batch's
+     smoke test ($5.01): $391.88, in place of the $130 of D-061, whose 0.5B H100 runs are
+     now in 7a. Each launch also carries `--max-usd`. The cap is set again from the
+     ledger before 7b. This answers Q51.
+  6. **Hour limits (Claude's).** The guard counts a launch at its worst case, the bill at
+     `--max-hours`, until it is settled, so the limits of the eleven launches must add up
+     inside the cap. 1.5B runs: 5.1 hours (worst case $49.21; the estimate from 36.8 s a
+     step is 4.34 hours, so 17% of room). 0.5B runs: 3.0 hours (worst case $14.61; C3's
+     estimate is 2.35 hours). Together $333.71. The 10% is not spread evenly: the C1-H100
+     runs are priced at 4.22 hours and limited to 3.0, and that room goes to the 1.5B
+     runs, whose speed varied between Modal's machines in P6 (O-069). A run that reaches
+     its limit stops with its last checkpoint on the Volume; it is resumed by a new
+     launch only if the batch's cap still has the room, and otherwise the user is asked.
+  7. **Smoke test (Claude's, CLAUDE.md: "Smoke test (20 steps) before any full run").**
+     C2 has not run at 1.5B. `p7_smoke_c2_qwen15b_math_h100x2_s0` (20 steps, the full
+     run's batch and GPUs, as P6's smoke test) runs first, at most 0.5 hours and $5.01,
+     counted against the smoke allowance and not against the batch; the three 1.5B C2
+     runs start only after it passes `scripts/step_check.py`. The other eight runs do
+     not wait for it: 0.5B C3 was smoke-tested on one H100 in P5 (O-058) and 1.5B C1 ran
+     in P6. C1-H100 has no smoke test of its own: its configuration is the 0.5B grid's
+     C1, smoke-tested and run three times, and the one-H100 path was tested with C3; a
+     C1 smoke test on an H100 is not among the runs CLAUDE.md allows on Modal. The user
+     is told so with the launch table.
+  8. **Stop rule** (the user: "if any run's mismatch metric or reward goes NaN, or reward
+     collapses below 50% of its peak for 50 straight steps, stop it, save everything,
+     and report. Collapse is a result, not a bug, so keep the data."). Claude's reading,
+     in `src/mismatch_rl/stoprule.py` and `scripts/stop_rule.py`: reward is the step's
+     mean training reward (`critic/score/mean`); NaN means that it, or one of the five
+     required mismatch metrics over all tokens, is missing or not finite at a training
+     step; the peak is the highest reward of any step so far, and a step is low when its
+     reward is under half of that. Fifty low steps in a row stop the run
+     (`scripts/modal_stop.py --app`), its logs are fetched and kept, and it is reported.
+  9. **Launch order** (the user's for 1.5B: C2, then C1 seeds 1 and 2, then C4, then C3):
+     in 7a the 0.5B C3 runs, the C1-H100 runs, the C2 smoke test and the two 1.5B C1
+     runs are launched together, and the three 1.5B C2 runs when the smoke test has
+     passed. Every launch goes through `scripts/modal_launch.py` (preflight, then
+     `modal_budget.py`).
+- **Why:** the user's instructions, quoted above. Two batches put a measured bill for
+  five more 1.5B runs and for both kinds of 0.5B H100 run in front of the user before
+  the six runs of 7b, three of which (1.5B C3) have no measured speed. A cap ten percent
+  above the estimate, checked by the guard at every launch, bounds what a batch can cost
+  whatever a run does.
+- **Alternatives considered:** a per-batch cap inside `modal_budget.py` (new code in the
+  guard the day before it approves $300; the line cap does the same while one batch is
+  in flight at a time); the same 10% on every launch (1.5B runs would stop at 4.75
+  hours, 9% over an estimate that has moved by 5% between two launches already);
+  pricing C1-H100 at C3's 2.35 hours (a guess in the other direction: the batch estimate
+  would be $277.39 and the cap $305.13); a smoke test for each of the three untested
+  combinations (C1 on one H100 would need a new exception to CLAUDE.md's Modal rule);
+  launching one run at a time (about 30 hours of wall clock for 7a instead of about 6).
+- **Revisit if:** the C2 smoke test fails or is much slower than C1 (the C2 runs are
+  then not launched and the user is asked); a run reaches its hour limit; Modal cannot
+  supply sixteen H100s at once (the launches then go in waves, in the same order); the
+  user wants a smoke test for C1-H100; a bill of 7a is more than 10% from its estimate
+  (7b is priced from 7a's bills in any case).
+
+## D-077 — An H100 is asked for as `H100!`, so that Modal does not run an H100 launch on an H200
+
+- **Date:** 2026-12-21
+- **Phase:** P7
+- **Decision (Claude's, a fix inside the launch of batch 7a that the user approved):**
+  `modal/app.py` asks Modal for `H100!` (and `H100!:2`, `H100!:4`) wherever a launch is
+  approved on the H100 (`gpu_request`). Other GPU types are asked for as before. The
+  ledger, the budget and the run files still say `H100`.
+- **Why:** two of the nine launches of 20:28 to 20:32 UTC were given an H200 and
+  refused to start, as `allow_gpu: H100` makes them (O-071). The refusal is right: C3
+  and its baseline are compared on the same hardware (D-019), the 1.5B grid's speeds
+  and costs are measured on H100s, and CLAUDE.md names the H100. Without the pin each
+  such start costs about $0.20 on one GPU, a relaunch and the time to notice. Modal's
+  documentation gives `H100!` as the way to avoid the upgrade; the pinned client
+  (modal 1.6.4) reads `H100!:2` as the type `H100!` and the count 2, and Modal accepted
+  `H100!` for the two relaunches.
+- **Alternatives considered:** allowing an H200 for these runs (C3's condition file
+  does, `requires_gpu: [H100, H200]`, but a batch would then mix two GPU types within
+  one comparison, and the rule that C3 is compared only with a baseline on its own
+  hardware would rest on a check nobody makes); relaunching until an H100 comes (no
+  bound on the starts paid for).
+- **Revisit if:** `H100!` launches wait long for a GPU; Modal changes the price of a
+  pinned H100; a run is meant for the H200.
+
+## D-078 — A set with runs that ended before their last step gets a quicklook with one line per run
+
+- **Date:** 2026-12-21
+- **Phase:** P7
+- **Decision (Claude's, inside batch 7a):** `scripts/quicklook.py` has a `--per-seed`
+  mode: one line per run in its condition's colour, named by its seed at its end, and
+  every run of the set that has logged a training step is drawn, up to the last step it
+  logged. The file is `quicklook_<date>[_<set>]_per-seed.png`. The default figure is
+  unchanged (the mean over the finished seeds of a condition with a band from the
+  lowest to the highest seed; only finished runs). For the set `q05b-h100` the per-seed
+  figure is the one that is kept for 2026-12-21. In `plotting.py` the labels at line
+  ends are now spaced apart only among lines that end at the same step.
+- **Why:** the stop rule (D-076) ended `q05b__c3__s0` at step 142 and `q05b__c3__s1` at
+  step 275 of 300 (O-072, O-073). The default figure draws finished runs only, so for
+  this set it showed C3 as one seed, the one that reached step 300, and left out the
+  two collapses, which the user's rule keeps as results ("Collapse is a result, not a
+  bug, so keep the data"). A mean over all three would end at step 142 and would hide
+  that the seeds fell at different steps.
+- **Alternatives considered:** drawing stopped runs into the mean (it ends at the
+  shortest run); keeping the default figure with a note that two runs are missing (the
+  figure would still show one seed as the condition); padding a stopped run with zeros
+  to its last planned step (made-up data).
+- **Revisit if:** the figures of the paper are designed (this is the quicklook, not the
+  analysis); a set has so many runs that one line each cannot be read.
+
 ## Open questions
 
 - **Q1 (2026-11-25, P0) — Where is the git remote?** This directory is not a git
@@ -4122,3 +4259,6 @@ revisit it, phase ID (P0-P11).
   launch at its worst case until it is settled ($57.86 for a C1 run at `--max-hours 6`),
   so runs in flight need room above their expected bill. Not blocking for P6; blocking
   for the first launch of the grid. Q43 and Q44 are still open.
+- **Q51, answered (2026-12-21):** the user: "Price the 1.5B runs at P6's measured billed
+  cost and cap each batch at its estimate plus 10%." The main line's cap is set batch by
+  batch (D-076): $391.88 for batch 7a. Q50, Q43 and Q44 are still open.

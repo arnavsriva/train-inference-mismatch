@@ -141,9 +141,18 @@ def _stop(process: subprocess.Popen) -> None:
     subprocess.run(["ray", "stop", "--force"], capture_output=True, timeout=120, check=False)
 
 
+def gpu_request(gpu: str, n_gpus: int) -> str:
+    """The GPU string Modal is asked for. An H100 is asked for as "H100!": a plain "H100"
+    may be given an H200 ("automatic upgrade", modal.com/docs/guide/gpu), on which
+    launch.py refuses a run that names the H100 (allow_gpu), so the container starts,
+    fails and is billed for nothing done (OBSERVATIONS.md O-071, DECISIONS.md D-077)."""
+    kind = "H100!" if gpu == "H100" else gpu
+    return kind if n_gpus == 1 else f"{kind}:{n_gpus}"
+
+
 @app.function(
     image=image,
-    gpu=approval["gpu"] if approval["n_gpus"] == 1 else f"{approval['gpu']}:{approval['n_gpus']}",
+    gpu=gpu_request(approval["gpu"], approval["n_gpus"]),
     cpu=approval["cpu_cores"],
     memory=int(approval["memory_gib"] * 1024),
     timeout=TIMEOUT,

@@ -1,0 +1,12 @@
+# 1.5B grid run (P7): 400 steps of C2 (vLLM fp16, trainer fp16) on MATH,
+# seed 1. On Modal, two H100s.
+# Batch 7a, number 8 of 17 in the launch order (D-076). Written by
+# scripts/make_grid.py --grid p7; change the runs there, not here.
+run_id: q15b__c2__s1
+phase: P7
+purpose: grid
+condition: c2
+model: qwen15b_math
+seed: 1
+total_steps: 400
+allow_gpu: H100

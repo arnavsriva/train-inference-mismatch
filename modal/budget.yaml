@@ -12,7 +12,16 @@
 # $30 until 2026-12-19 (D-017); raised by the user to $130 for the 0.5B work on the H100:
 # two smoke tests, C3 x 3 and C1-H100 x 3 reserved at 3 hours each, one rerun (D-061). The
 # caps for the 1.5B grid and the 7B runs are set when their smoke tests give a speed.
-total_cap_usd: 130.0
+# From 2026-12-21 the cap is set batch by batch (the user, D-076: "cap each batch at its
+# estimate plus 10%"): what the line had committed when the batch was priced, plus the
+# batch's cap, plus the worst case of the smoke test the batch needs first.
+#   committed before batch 7a (P1 check, P5, P6)                              $52.09
+#   batch 7a: 0.5B C3 x 3, 0.5B C1-H100 x 3, 1.5B C2 x 3, 1.5B C1 s1, s2
+#             estimate $304.35 (3 x $11.49 + 3 x $20.48 + 5 x $41.69), +10%  $334.78
+#   smoke test of 1.5B C2, 0.5 h on H100:2 (from the smoke allowance)          $5.01
+# Each launch also carries its own --max-usd. The $130 above was for the 0.5B work on the
+# H100, which is now in batch 7a. Set again from the ledger before batch 7b.
+total_cap_usd: 391.88
 
 # The project's Modal credit, as the user gave it, and the playbook's rule: "stop and ask
 # me if cumulative spend passes 85% of remaining credit" (D-060, D-061). The $1,900 is the
@@ -120,10 +129,11 @@ plan:
     n_gpus: 4
     launches: 2
     gpu_hours_each: 60
-  # A guess (D-060: about $70 for every smoke test), less the $4.45 the C3 smoke test took
-  # and the $3.24 the 1.5B smoke test took (O-070).
+  # A guess (D-060: about $70 for every smoke test), less the $4.45 the C3 smoke test took,
+  # the $3.24 the 1.5B smoke test took (O-070) and the $3.80 the 1.5B C2 smoke test took
+  # (O-074).
   - name: smoke tests still to run
-    allowance_usd: 61.76
+    allowance_usd: 57.96
 
 # What a container asks for besides its GPUs, per GPU: a run on H100:2 gets 8 cores and
 # 80 GiB, on H100:4 16 cores and 160 GiB (D-059). The P1 smoke run used 26 GB of RAM on

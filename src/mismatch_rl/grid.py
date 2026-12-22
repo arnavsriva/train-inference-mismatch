@@ -3,6 +3,7 @@
     4 conditions (C0, C1, C2, C4) x 3 seeds x 300 steps = 12 runs, ids q05b__<condition>__s<seed>
 
 C3 and its matched C1 baseline on an H100 are not part of this grid (CLAUDE.md, D-019).
+They and the 1.5B grid are the runs of P7, all on Modal's H100s: see `p7_runs` below.
 Used by scripts/make_grid.py (writes the run files) and scripts/status.py (the table).
 
 Standard library only, so the status table works on any machine that holds the raw logs.
@@ -30,6 +31,7 @@ DESCRIPTIONS = {
     "c1": "C1 (vLLM bf16, trainer bf16: the default)",
     "c2": "C2 (vLLM fp16, trainer fp16)",
     "c4": "C4 (C1 plus truncated importance sampling, per token, cap 2)",
+    "c3": "C3 (vLLM FP8 rollouts, trainer bf16)",  # P7 only: not in the 0.5B grid above
 }
 
 NOT_STARTED, PARTIAL, DONE = "not started", "partial", "done"
@@ -59,6 +61,68 @@ def run_file_text(condition: str, seed: int) -> str:
         f"model: {MODEL}\n"
         f"seed: {seed}\n"
         f"total_steps: {TOTAL_STEPS}\n"
+    )
+
+
+# ---- P7: the runs on Modal's H100s (DECISIONS.md D-076) ---------------------------------
+# 0.5B on one H100, 300 steps as the grid above: C3, and C3's matched baseline, which is
+# C1's configuration on C3's hardware and is compared only with C3 (D-019). 1.5B on two
+# H100s, 400 steps: C1, C2, C4 and C3 x 3 seeds. They are launched in two batches, 7a and
+# 7b, in the order below (the user's, 2026-12-21). q15b__c1__s0 is seed 0 of 1.5B C1; it
+# was written by hand for P6 and has run, so it is not one of these.
+P7_PHASE = "P7"
+P7_GPU = "H100"
+P7_MODEL_15B = "qwen15b_math"
+P7_STEPS_15B = 400
+P6_RUN = "q15b__c1__s0"
+P7_SETS: tuple[tuple[str, str, str, str, tuple[int, ...]], ...] = (
+    # batch, model tag, run-id name, condition file, seeds
+    ("7a", "q05b", "c3", "c3", SEEDS),
+    ("7a", "q05b", "c1h100", "c1", SEEDS),
+    ("7a", "q15b", "c2", "c2", SEEDS),
+    ("7a", "q15b", "c1", "c1", (1, 2)),
+    ("7b", "q15b", "c4", "c4", SEEDS),
+    ("7b", "q15b", "c3", "c3", SEEDS),
+)
+
+
+def p7_runs(batch: str | None = None) -> list[dict]:
+    """The runs of P7 in launch order, or those of one batch ("7a", "7b")."""
+    runs = []
+    for in_batch, tag, name, condition, seeds in P7_SETS:
+        small = tag == MODEL_TAG
+        for seed in seeds:
+            runs.append({
+                "run_id": f"{tag}__{name}__s{seed}", "batch": in_batch, "condition": condition, "seed": seed,
+                "model": MODEL if small else P7_MODEL_15B, "total_steps": TOTAL_STEPS if small else P7_STEPS_15B,
+                "n_gpus": 1 if small else 2, "baseline_of_c3": name == "c1h100",
+            })  # fmt: skip
+    for position, run in enumerate(runs, 1):
+        run["position"] = position
+    return [r for r in runs if batch is None or r["batch"] == batch]
+
+
+def p7_run_file_text(run: dict) -> str:
+    """The run YAML for one P7 run. Deterministic: writing it twice gives the same file."""
+    what = f"{run['total_steps']} steps of {DESCRIPTIONS[run['condition']]}"
+    if run["model"] == MODEL:
+        first = f"# 0.5B run on one H100 (P7): {what},\n# seed {run['seed']}."
+        if run["baseline_of_c3"]:
+            first += " C3's matched baseline: C1's configuration on C3's hardware, compared only\n# with C3 (D-019)."
+    else:
+        first = f"# 1.5B grid run (P7): {what} on MATH,\n# seed {run['seed']}. On Modal, two H100s."
+    return (
+        f"{first}\n"
+        f"# Batch {run['batch']}, number {run['position']} of {len(p7_runs())} in the launch order (D-076). Written by\n"
+        "# scripts/make_grid.py --grid p7; change the runs there, not here.\n"
+        f"run_id: {run['run_id']}\n"
+        f"phase: {P7_PHASE}\n"
+        "purpose: grid\n"
+        f"condition: {run['condition']}\n"
+        f"model: {run['model']}\n"
+        f"seed: {run['seed']}\n"
+        f"total_steps: {run['total_steps']}\n"
+        f"allow_gpu: {P7_GPU}\n"
     )
 
 

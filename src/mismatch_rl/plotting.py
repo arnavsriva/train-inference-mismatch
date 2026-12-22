@@ -23,11 +23,14 @@ SURFACE, TEXT, TEXT_SECONDARY, MUTED = "#fcfcfb", "#0b0b0b", "#52514e", "#898781
 GRID, AXIS = "#e1e0d9", "#c3c2b7"
 BLUE, ORANGE = "#2a78d6", "#eb6834"
 AQUA, YELLOW = "#00b894", "#f2a600"
-# One colour per condition, the same in every figure. In this order the four pass the
+MAGENTA = "#c2409e"
+# One colour per condition, the same in every figure. In this order the first four pass the
 # palette checks for lines on the chart surface (colour-blind separation 11.6, normal-vision
 # 23.8); aqua and yellow are below 3:1 against the surface, so a line in them is always
-# named at its end as well.
-CONDITION_COLOURS = {"C1": BLUE, "C2": ORANGE, "C0": AQUA, "C4": YELLOW}
+# named at its end as well. C3's magenta (P7) was checked against each of the four by the
+# same measures, OKLab distance x 100: 20.3 or more in normal vision, 10.2 or more under
+# simulated protanopia, deuteranopia and tritanopia; 4.5:1 against the surface.
+CONDITION_COLOURS = {"C1": BLUE, "C2": ORANGE, "C0": AQUA, "C4": YELLOW, "C3": MAGENTA}
 
 
 @dataclass
@@ -170,9 +173,11 @@ def small_multiples(
 
     # Direct labels: each series' last value (or its name), in text ink beside the line end.
     # Placed once the layout is final, and pushed apart where two ends are closer than a
-    # line of text.
+    # line of text. Only lines that end at the same x can collide, so each x is spaced on
+    # its own (a run that ended early has its label to itself).
     min_gap = 9.5  # points
-    for ax, ends in labelled:
+    same_x = [(ax, [end for end in ends if end[1] == x]) for ax, ends in labelled for x in sorted({end[1] for end in ends})]
+    for ax, ends in same_x:
         to_points = 72 / fig.dpi
         heights = [ax.transData.transform((x, value))[1] * to_points for value, x, _ in ends]
         placed = list(heights)

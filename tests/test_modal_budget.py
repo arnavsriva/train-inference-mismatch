@@ -333,7 +333,7 @@ def test_the_repo_ledger_adds_up_and_its_table_is_that_ledger():
     assert mb.REPO_LEDGER_FILE.exists() and mb.CSV_FILE.exists()
     assert modal_preflight.ledger_problems() == []
     budget = mb.load_budget(mb.BUDGET_FILE)
-    assert budget["attempt_hours"] == 8 and budget["credit"] == {"total_usd": 1900.0, "stop_fraction": 0.85} and budget["total_cap_usd"] == 130.0
+    assert budget["attempt_hours"] == 8 and budget["credit"] == {"total_usd": 1900.0, "stop_fraction": 0.85} and budget["total_cap_usd"] == 391.88  # batch 7a (D-076)
 
 
 # --- The credit stop, the estimate from a measured speed, and the ledger as a table (D-061) ---

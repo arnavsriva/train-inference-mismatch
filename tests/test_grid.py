@@ -53,6 +53,42 @@ def test_the_grid_run_files_are_in_place_and_are_grid_runs():
     assert len(hashes) == 12
 
 
+def test_the_p7_runs_are_two_batches_in_the_users_order():
+    runs = grid.p7_runs()
+    assert [r["position"] for r in runs] == list(range(1, 18)) and len({r["run_id"] for r in runs}) == 17
+    assert grid.P6_RUN not in {r["run_id"] for r in runs}  # seed 0 of 1.5B C1 ran in P6
+    assert [r["run_id"] for r in grid.p7_runs("7a")] == [
+        "q05b__c3__s0", "q05b__c3__s1", "q05b__c3__s2", "q05b__c1h100__s0", "q05b__c1h100__s1", "q05b__c1h100__s2",
+        "q15b__c2__s0", "q15b__c2__s1", "q15b__c2__s2", "q15b__c1__s1", "q15b__c1__s2",
+    ]  # fmt: skip
+    assert [r["run_id"] for r in grid.p7_runs("7b")] == [f"q15b__{c}__s{s}" for c in ("c4", "c3") for s in (0, 1, 2)]
+    # With the P6 run, the 1.5B grid is C1 to C4 x 3 seeds.
+    big = {r["run_id"] for r in runs if r["run_id"].startswith("q15b__")} | {grid.P6_RUN}
+    assert big == {f"q15b__c{c}__s{s}" for c in (1, 2, 3, 4) for s in (0, 1, 2)}
+
+
+def test_the_p7_run_files_are_in_place_and_start_only_on_an_h100():
+    """configs/runs/ holds what scripts/make_grid.py --grid p7 writes; each run is its model's configuration."""
+    for run in grid.p7_runs():
+        path = rc.CONFIG_DIR / "runs" / f"{run['run_id']}.yaml"
+        assert path.read_text() == grid.p7_run_file_text(run)
+        r = rc.resolve(path)
+        assert r["run"]["purpose"] == "grid" and r["run"]["phase"] == "P7" and not rc.is_reduced(r["run"])
+        assert (r["run"]["total_steps"], r["run"]["seed"], r["condition"]["id"]) == (run["total_steps"], run["seed"], run["condition"].upper())
+        assert rc.gpu_count(r["verl"]) == run["n_gpus"] and rc.required_gpu(r["run"]) == "H100"
+        assert rc.gpu_problem(r["run"], "NVIDIA H100 80GB HBM3", r["condition"]) is None
+        assert rc.gpu_problem(r["run"], "NVIDIA A100-SXM4-80GB", r["condition"])
+    # C3's baseline is the 0.5B grid's C1, seed for seed: the same configuration on other hardware.
+    for seed in grid.SEEDS:
+        baseline = rc.resolve(rc.CONFIG_DIR / "runs" / f"q05b__c1h100__s{seed}.yaml")
+        assert baseline["config_hash"] == rc.resolve(rc.CONFIG_DIR / "runs" / f"{grid.run_id('c1', seed)}.yaml")["config_hash"]
+    # The 1.5B C1 seeds differ from the P6 run in the seed only.
+    p6 = rc.resolve(rc.CONFIG_DIR / "runs" / f"{grid.P6_RUN}.yaml")
+    s1 = rc.resolve(rc.CONFIG_DIR / "runs" / "q15b__c1__s1.yaml")
+    assert {k for k in p6["verl"] if p6["verl"][k] != s1["verl"][k]} == set(rc.SEED_KEYS)
+    assert (p6["run"]["total_steps"], p6["task"], p6["model"]) == (s1["run"]["total_steps"], s1["task"], s1["model"])
+
+
 def test_make_grid_writes_once_and_never_overwrites(tmp_path):
     configs = tmp_path / "configs"
     shutil.copytree(rc.CONFIG_DIR, configs)
@@ -68,6 +104,11 @@ def test_make_grid_writes_once_and_never_overwrites(tmp_path):
     again = make()
     assert again.returncode == 0 and "wrote 0 file(s)" in again.stdout
     assert make("--check").returncode == 0
+    # The P7 runs are their own set: the default wrote none of the six 0.5B ones removed
+    # above (the eleven 1.5B files are still in the copy).
+    assert make("--grid", "p7", "--check").returncode == 1
+    p7 = make("--grid", "p7")
+    assert p7.returncode == 0 and "wrote 6 file(s)" in p7.stdout and make("--grid", "p7", "--check").returncode == 0
     edited = configs / "runs" / "q05b__c2__s1.yaml"
     edited.write_text(edited.read_text().replace("total_steps: 300", "total_steps: 10"))
     refused = make()
@@ -184,6 +225,39 @@ def test_quicklook_draws_only_finished_grid_runs(tmp_path):
     assert done.returncode == 0, done.stderr
     assert (tmp_path / "figures" / "quicklook_2027-01-15.png").stat().st_size > 10_000
     assert "q05b__c4__s0" not in done.stdout and "p3_smoke_c2" not in done.stdout
+
+    # The sets are never drawn together: a finished 1.5B run and the H100 runs of 0.5B are
+    # not in the default figure, and each has its own.
+    rows += summary_rows("q15b__c1__s0", "C1", 0, "grid", 20, 20, 0.70, 3e-4)
+    rows += summary_rows("q05b__c3__s0", "C3", 0, "grid", 20, 20, 0.61, 9e-4)
+    rows += summary_rows("q05b__c1h100__s0", "C1", 0, "grid", 20, 20, 0.62, 6e-4)
+    pd.DataFrame(rows).to_parquet(path, index=False)
+    done = subprocess.run([*command, "--date", "2027-01-15"], capture_output=True, text=True)
+    assert done.returncode == 0 and "q15b__c1__s0" not in done.stdout and "q05b__c3__s0" not in done.stdout and "4 finished" not in done.stdout
+    big = subprocess.run([*command, "--date", "2027-01-15", "--set", "q15b"], capture_output=True, text=True)
+    assert big.returncode == 0, big.stderr
+    assert "C1: q15b__c1__s0" in big.stdout and "q05b" not in big.stdout
+    assert (tmp_path / "figures" / "quicklook_2027-01-15_q15b.png").stat().st_size > 10_000
+    h100 = subprocess.run([*command, "--date", "2027-01-15", "--set", "q05b-h100"], capture_output=True, text=True)
+    assert h100.returncode == 0, h100.stderr
+    assert "C1: q05b__c1h100__s0" in h100.stdout and "C3: q05b__c3__s0" in h100.stdout and "q05b__c1__s0" not in h100.stdout
+    assert (tmp_path / "figures" / "quicklook_2027-01-15_q05b-h100.png").exists()
+
+    # A run that ended before its last step (stopped by the stop rule, D-076) is not in the
+    # mean-over-seeds figure, and is in the one with a line per run, up to its last step.
+    rows += summary_rows("q05b__c3__s1", "C3", 1, "grid", 12, 20, 0.10, 2e-2)
+    stopped = pd.DataFrame(rows)
+    stopped.to_parquet(path, index=False)
+    h100 = subprocess.run([*command, "--date", "2027-01-15", "--set", "q05b-h100"], capture_output=True, text=True)
+    assert h100.returncode == 0 and "q05b__c3__s1" not in h100.stdout
+    started = quicklook.started_runs(stopped, "grid", ["q05b__c3__s0", "q05b__c3__s1", "q05b__c1h100__s0"])
+    assert quicklook.last_steps(started) == {"q05b__c3__s0": (20, 20), "q05b__c3__s1": (12, 20), "q05b__c1h100__s0": (20, 20)}
+    lines = quicklook.seed_series(started, "val_acc_flex", "C3", markers=True)
+    assert [s.end_label for s in lines] == ["C3 s0", "C3 s1"] and lines[1].x == [0, 5, 10] and lines[0].lo is None
+    each = subprocess.run([*command, "--date", "2027-01-15", "--set", "q05b-h100", "--per-seed"], capture_output=True, text=True)
+    assert each.returncode == 0, each.stderr
+    assert "q05b__c3__s1 (ended at step 12 of 20)" in each.stdout and "C1: q05b__c1h100__s0\n" in each.stdout
+    assert (tmp_path / "figures" / "quicklook_2027-01-15_q05b-h100_per-seed.png").stat().st_size > 10_000
 
     summary[summary["purpose"] == "smoke"].to_parquet(path, index=False)
     none = subprocess.run(command, capture_output=True, text=True)

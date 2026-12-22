@@ -1,0 +1,12 @@
+# 0.5B run on one H100 (P7): 300 steps of C3 (vLLM FP8 rollouts, trainer bf16),
+# seed 1.
+# Batch 7a, number 2 of 17 in the launch order (D-076). Written by
+# scripts/make_grid.py --grid p7; change the runs there, not here.
+run_id: q05b__c3__s1
+phase: P7
+purpose: grid
+condition: c3
+model: qwen2.5-0.5b
+seed: 1
+total_steps: 300
+allow_gpu: H100

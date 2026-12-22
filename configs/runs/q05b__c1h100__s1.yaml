@@ -1,0 +1,13 @@
+# 0.5B run on one H100 (P7): 300 steps of C1 (vLLM bf16, trainer bf16: the default),
+# seed 1. C3's matched baseline: C1's configuration on C3's hardware, compared only
+# with C3 (D-019).
+# Batch 7a, number 5 of 17 in the launch order (D-076). Written by
+# scripts/make_grid.py --grid p7; change the runs there, not here.
+run_id: q05b__c1h100__s1
+phase: P7
+purpose: grid
+condition: c1
+model: qwen2.5-0.5b
+seed: 1
+total_steps: 300
+allow_gpu: H100

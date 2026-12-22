@@ -3275,3 +3275,362 @@ ends belong here too.
 - **Follow-up:** the cost record, the projection and the recommendation are in D-075.
   Whether the spend of the other apps counts against the $1,900 is Q50. A new fit of
   the billed-cost formula is proposed in D-075 and not applied.
+
+## O-071 — Batch 7a launched: the 1.5B C2 smoke test passed (38.7 s a median step, 11% to 15% slower than C1); Modal gave two H100 requests an H200 and both runs refused to start
+
+- **Date:** 2026-12-21
+- **Run id(s):** `p7_smoke_c2_qwen15b_math_h100x2_s0`; `q05b__c3__s{0,1,2}`,
+  `q05b__c1h100__s{0,1,2}`, `q15b__c1__s{1,2}`, `q15b__c2__s{0,1,2}` (batch 7a, D-076)
+- **What was seen:**
+  - **Launches (UTC), each through `scripts/modal_launch.py`:** the smoke test at 20:28
+    (approval `0e6a4e6c33fc`, `ap-wSTSnTnJwu0xlQkQe2oZ2H`); between 20:29 and 20:32 the
+    three 0.5B C3 runs (`f7e2b25ec298`, `b163bdfc3b10`, `dfb8e430a7f7`), the three
+    C1-H100 runs (`617dd3c0e5f5`, `bc6c5c28b44a`, `4248a1297013`) and 1.5B C1 seeds 1 and
+    2 (`1bea87196e60`, `3fb9358d99a2`); after the smoke test, at 20:56, the three 1.5B C2
+    runs (`f87a2b935748`, `bbfbef78ca6a`, `8ae766fc486c`). Limits as in D-076: 3.0 hours
+    for a 0.5B run, 5.1 for a 1.5B run. The checkout had uncommitted changes (the P7 run
+    files, D-076's code); each run records commit `7f024ed` with the list of changed
+    files, as every earlier Modal run recorded the ledger's change.
+  - **The C2 smoke test passed** (`scripts/step_check.py`, exit 0): 20 of 20 steps,
+    every required metric, both validations with 500 problems, ended `finished` with
+    exit code 0 after 0.349 hours in one container (estimated bill $3.55; no bill yet).
+    Validation strict/flex 0.652/0.654 at step 0 and 0.672/0.674 at step 20, boxed 0.960
+    and 0.958. Reward 0.405 (first 6 steps) to 0.483 (last 6); entropy 0.563 to 0.408;
+    grad norm 0.073 to 0.101; cut share 12.1% to 8.6%; trainer memory 24.8 GB a GPU, peak
+    GPU memory 51.1 and 51.0 GiB. The log's three tracebacks are the shutdown ones every
+    1.5B run has had (two Ray workers, wandb's teardown), after the last step.
+  - **Its speed:** median step 38.65 s (generation 14.27, scoring 4.57, update 16.46,
+    weight sync 1.28). C1's smoke test (O-067) had 33.72 (12.15, 4.31, 15.67, 0.71) and
+    C1's 400-step run 34.8 in its second launch (O-069): C2 is 15% and 11% above them.
+    Wall clock 43.8 s a step, with a checkpoint every 5 steps and two validations in 20
+    steps. With the ratio of C1's run between wall clock and median step (36.8 / 34.8) a
+    C2 run would be 40.9 s a step: 4.79 hours with the 0.25 hours outside the steps, an
+    estimated bill of $46.27, against a limit of 5.1 hours and a price of $41.69. The
+    three C2 runs were launched with `--sec-per-step 40.9`.
+  - **Mismatch in the smoke test, recorded and not compared further:** mean
+    |log ratio| 0.0010, k3 4.7e-06, p99 importance ratio 1.011, largest ratio 2.12 over
+    the 20 steps. C1's smoke test: 0.0096, 3.8e-04, largest ratio 37.1.
+  - **Two launches were given an H200.** `q05b__c3__s2` (`ap-PpDAy7Fc3kKXmCMtGi4wyJ`)
+    and `q05b__c1h100__s1` (`ap-vWrvQdNkQUHgQff07NmkCU`) started at 20:30:13 and
+    20:30:51, passed the container's tests (408 passed) and stopped 70 seconds after
+    their start with `ERROR: q05b__c3__s2 sets allow_gpu: H100, but this machine has
+    'NVIDIA H200'` (launch.py exit code 1, attempt ended `failed`). Nothing was trained
+    and nothing is in their run directories but the attempt record. Modal billed $0.20
+    and $0.19. The other nine launches of the evening got `NVIDIA H100 80GB HBM3` (two
+    of them for a 1.5B run), read from each run's `run_meta.json`.
+  - **Relaunched** at 21:00 and 21:01 with the H100 asked for as `H100!` (D-077):
+    `q05b__c3__s2` (`34d0606da86c`, `ap-KK4lziR5gDBiFKrHUiaYqL`) and `q05b__c1h100__s1`
+    (`08080674f852`, `ap-sB1Mc2ycA7BwEAeW4ZzDLJ`), same limits. Modal accepted both.
+  - **Ledger after the relaunches:** main line $389.74 committed of $391.88, counting
+    the eleven runs in flight at their worst case; committed to date on both lines
+    $603.46 of the $1,615 line.
+  - **At 21:01:** steps logged: `q05b__c3__s0` 56, `q05b__c3__s1` 47,
+    `q05b__c1h100__s0` 74, `q05b__c1h100__s2` 48, `q15b__c1__s1` 33, `q15b__c1__s2` 51;
+    no run met the stop rule (`scripts/stop_rule.py`).
+- **Possible explanation:** Modal's documentation says a request for `gpu="H100"` may be
+  run on an H200 at the H100's price ("automatic upgrade") and that `H100!` avoids it
+  (modal.com/docs/guide/gpu, read 2026-12-21). Every H100 launch before today got an
+  H100, so the request had never been pinned. C2's slower step is mostly the update
+  (16.5 s against 15.7 and 14.6) and generation; one smoke test on one pair of
+  machines, and C1's two launches in P6 differed by 5% between Modal regions.
+- **Follow-up:** D-077 (ask for `H100!`). The watcher applies the stop rule to the
+  eleven runs every ten minutes and reports a container that ends without finishing. A
+  C2 run that is slower than the smoke test by more than 6% reaches its 5.1 hours
+  before step 400 and is then resumed inside the batch's cap or the user is asked
+  (D-076 item 6). The bills of the smoke test and of all thirteen launches are read
+  when 7a has finished.
+
+## O-072 — q05b__c3__s0 collapsed and was stopped at step 142 by the stop rule: reward 0.50 to 0 between steps 89 and 101, with the mismatch growing from the first step; q05b__c3__s1 is on the same path
+
+- **Date:** 2026-12-21
+- **Run id(s):** `q05b__c3__s0` (stopped), `q05b__c3__s1` (running at the time of
+  writing), `q05b__c1h100__s0` (the baseline, for the same steps)
+- **What was seen:**
+  - **The stop.** At 22:02 UTC `scripts/stop_rule.py` reported for `q05b__c3__s0`:
+    "collapse: reward below 50% of its peak (0.641 at step 85) for 50 steps in a row,
+    steps 92 to 141". The app (`ap-Q40nCffXLWNR8UnTYVj4x0`) was stopped at 22:03 with
+    `scripts/modal_stop.py --app` (exit code 0). The run ends at step 142 of 300 after
+    1.565 hours in one container; Modal's bill so far $7.26 (estimate $7.72). No NaN:
+    every step has finite values and `mismatch/n_nonfinite` is 0 throughout.
+  - **What is kept:** `results/raw/q05b__c3__s0/` has the metrics of steps 1 to 142, the
+    six validations (steps 0 to 125) with their 500 problems each, the histograms, the
+    GPU record, the console log and the attempt record. The checkpoints of steps 100
+    and 125 are on the Volume (the trainer keeps the last two).
+  - **The course of `q05b__c3__s0`, means over 10 steps** (reward; response tokens;
+    entropy; grad norm; mean |log ratio|; k3; p99 and largest importance ratio):
+
+    | steps | reward | tokens | entropy | grad norm | \|log ratio\| | k3 | p99 | max |
+    |---|---|---|---|---|---|---|---|---|
+    | 1-10 | 0.055 | 326 | 0.70 | 0.38 | 0.076 | 0.014 | 1.55 | 10 |
+    | 41-50 | 0.511 | 240 | 0.27 | 1.05 | 0.077 | 0.026 | 1.67 | 85 |
+    | 61-70 | 0.497 | 228 | 0.14 | 1.80 | 0.109 | 0.058 | 1.87 | 118 |
+    | 71-80 | 0.516 | 229 | 0.12 | 2.12 | 0.123 | 0.074 | 1.93 | 212 |
+    | 81-90 | 0.497 | 227 | 0.11 | 4.16 | 0.211 | 0.221 | 2.03 | 7,519 |
+    | 91-100 | 0.112 | 438 | 0.82 | 6.64 | 0.725 | 0.588 | 3.69 | 3,153 |
+    | 101-110 | 0.0004 | 866 | 3.75 | 0.53 | 1.471 | 1.167 | 6.58 | 4,765 |
+    | 111-120 | 0 | 971 | 5.21 | 0 | 1.539 | 1.206 | 6.88 | 5,444 |
+    | 131-140 | 0 | 987 | 5.29 | 0 | 1.392 | 1.052 | 6.69 | 3,684 |
+
+    Step by step: reward 0.469 at step 89, 0.410 at 90 (k3 0.876, largest ratio 67,853,
+    grad norm 6.6), 0.244 at 92, 0.062 at 95, 0.002 at 98, 0.000 from step 101, where
+    the grad norm is also exactly 0 (every response scores 0, so no advantage differs).
+    From step 111 on 92% to 96% of responses run to the 1,024-token limit.
+  - **Validation of `q05b__c3__s0` (strict / flex):** 0.010/0.426 at step 0, 0.362/0.416
+    at 25, 0.458/0.468 at 50, 0.412/0.416 at 75, 0.002/0.012 at 100, 0.000/0.006 at 125.
+  - **The baseline over the same steps** (`q05b__c1h100__s0`, same seed, same H100
+    type): k3 0.0006 in steps 1 to 10 and 0.0006 to 0.0011 throughout, mean |log ratio|
+    0.013 falling to 0.008, grad norm 0.33 to 1.12, largest ratio never above 6 in a
+    10-step mean; reward 0.66 by steps 81 to 90 and 0.70 by step 240; validation flex
+    0.548 at step 250. So C3 starts with a k3 about 25 times the baseline's (0.014
+    against 0.0006; the P5 smoke test had 0.016, O-058) and it rises while the
+    baseline's stays flat.
+  - **`q05b__c3__s1` at step 207:** the same rise, later: k3 0.049 at steps 81 to 90,
+    0.110 at 101 to 110, 0.41 at 121 to 130; reward 0.56 at steps 91 to 100, then 0.24
+    to 0.43 between steps 111 and 200 with the grad norm at 6 to 12, a partial hold
+    that `q05b__c3__s0` did not have; from step 198 the reward falls to 0.14, 0.08,
+    0.04, 0.02, the responses grow to 600 to 850 tokens and the entropy to 1.9.
+    Validation flex 0.468 at step 100, 0.298 at 125, 0.344 at 150, 0.186 at 175, 0.030
+    at 200. It had 8 steps in a row under half its peak (0.625 at step 94) at step 205;
+    the stop rule stops it if that reaches 50.
+  - `q05b__c3__s2` had not started at 22:03 (waiting for a GPU since 21:00).
+- **Possible explanation:** recorded, not concluded (P4's rule on comparisons holds).
+  What the numbers show is a loop in one direction: the FP8 rollout policy and the BF16
+  trainer disagree from step 1; as entropy falls the disagreement per token grows; the
+  gradient norm grows with it; around k3 0.2 the largest importance ratios reach the
+  thousands and the policy leaves the region where responses end. C3 has no correction
+  (C4's truncated importance sampling is not part of it). Not ruled out: that verl's
+  FP8 path quantises the synced weights differently as they move away from the
+  initial ones (D-034 left FP8 with weight sync unverified beyond the 20 steps of P5),
+  which would make this a property of the quantiser's calibration and not of FP8
+  rollouts as such. Two seeds, one model size.
+- **Follow-up:** the watcher goes on with the other ten runs, `q05b__c3__s1` and
+  `q05b__c3__s2` under the same rule. The entry for the whole of 7a comes when its runs
+  have finished, with the bills. For the user to decide after 7a: whether 1.5B C3
+  (batch 7b, three runs at about $42 or more each) runs as planned given two collapsed
+  0.5B seeds, and whether a C3 run's FP8 weights should be checked against the
+  trainer's at a late step before 7b.
+
+## O-073 — q05b__c3__s1 collapsed too and was stopped at step 275 by the stop rule: a slow decline from step 100, a partial recovery at steps 211 to 220, then reward 0 from step 240
+
+- **Date:** 2026-12-21
+- **Run id(s):** `q05b__c3__s1` (stopped); `q05b__c1h100__s0`, `q05b__c1h100__s2`
+  (finished, the baseline for the same steps); `q05b__c3__s2` (running)
+- **What was seen:**
+  - **The stop.** At 23:07 UTC `scripts/stop_rule.py` reported for `q05b__c3__s1`:
+    "collapse: reward below 50% of its peak (0.625 at step 94) for 50 steps in a row,
+    steps 219 to 268". The app (`ap-57sTEuo8pNphaCZ7I5gaZz`) was stopped at 23:08 with
+    `scripts/modal_stop.py --app` (exit code 0). The run ends at step 275 of 300 after
+    2.642 hours in one container; Modal's bill so far $12.06 (estimate $12.89). No NaN:
+    every step has finite values and `mismatch/n_nonfinite` is 0 throughout. The check
+    runs every ten minutes, so the run went 7 steps past the 50th low step.
+  - **What is kept:** `results/raw/q05b__c3__s1/` has the metrics of steps 1 to 275, the
+    twelve validations (steps 0 to 275), the histograms, the GPU record, the console
+    log and the attempt record. The last two checkpoints (steps 250 and 275) are on the
+    Volume.
+  - **The course of `q05b__c3__s1`, means over 10 steps** (reward; response tokens;
+    share of responses at the 1,024-token limit; entropy; grad norm; mean |log ratio|;
+    k3):
+
+    | steps | reward | tokens | at limit | entropy | grad norm | \|log ratio\| | k3 |
+    |---|---|---|---|---|---|---|---|
+    | 1-10 | 0.048 | 328 | 0.011 | 0.73 | 0.36 | 0.077 | 0.014 |
+    | 41-50 | 0.473 | 261 | 0.003 | 0.31 | 0.74 | 0.066 | 0.017 |
+    | 91-100 | 0.564 | 242 | 0.003 | 0.11 | 2.02 | 0.104 | 0.061 |
+    | 141-150 | 0.314 | 239 | 0.003 | 0.19 | 7.46 | 0.471 | 0.393 |
+    | 181-190 | 0.244 | 192 | 0.003 | 0.28 | 11.96 | 0.750 | 0.657 |
+    | 191-200 | 0.221 | 311 | 0.073 | 0.49 | 6.38 | 0.515 | 0.412 |
+    | 201-210 | 0.063 | 649 | 0.376 | 1.33 | 1.34 | 0.224 | 0.086 |
+    | 211-220 | 0.339 | 261 | 0.007 | 0.19 | 9.21 | 0.472 | 0.406 |
+    | 221-230 | 0.107 | 367 | 0.042 | 0.28 | 7.63 | 0.825 | 0.733 |
+    | 251-260 | 0.000 | 997 | 0.946 | 3.47 | 0.00 | 0.441 | 0.201 |
+    | 266-275 | 0.000 | 1,000 | 0.952 | 3.20 | 0.07 | 0.552 | 0.293 |
+
+  - **Validation of `q05b__c3__s1` (flex):** 0.400 at step 25, 0.478 at 50, 0.458 at 75,
+    0.468 at 100, 0.298 at 125, 0.344 at 150, 0.186 at 175, 0.030 at 200, 0.166 at 225,
+    0.000 at 250 and at 275.
+  - **How it differs from `q05b__c3__s0` (O-072).** Seed 0 went from reward 0.50 to 0 in
+    about 12 steps (89 to 101) and never came back. Seed 1 lost reward slowly over 100
+    steps (0.56 at steps 91 to 100, 0.22 at 191 to 200) with the grad norm at 6 to 12,
+    fell to 0.06 at steps 201 to 210 with 38% of responses at the token limit, came
+    back to 0.34 at steps 211 to 220 (validation 0.166 at step 225 after 0.030 at step
+    200), and then fell to 0 for good. Both end in the same state: over 94% of
+    responses at the 1,024-token limit, every response scored 0, grad norm 0.
+  - **The baseline, both finished at step 300** (`q05b__c1h100__s0`, 1.71 hours, billed
+    $8.39; `q05b__c1h100__s2`, 2.383 hours, billed $11.60): k3 0.0005 to 0.0009 and
+    mean |log ratio| 0.013 falling to 0.007 to 0.009 throughout, grad norm 0.33 to
+    0.92, 0.2% to 0.4% of responses at the token limit; reward 0.70 at steps 291 to
+    300 in both; validation flex 0.568 and 0.564 at step 300 (highest 0.576 at step
+    275 and 0.582 at step 275). No NaN in either.
+  - **`q05b__c3__s2` at 23:07** (started about 22:05 after waiting an hour for a GPU):
+    step 118, reward 0.51, peak 0.658 at step 62, no low steps yet.
+- **Possible explanation:** recorded, not concluded (P4's rule on comparisons holds).
+  Two of two finished C3 seeds at 0.5B end in the same collapse, at different speeds,
+  while both baseline seeds on the same GPU type train normally; in both C3 runs the
+  rollout-vs-trainer gap grows from the first step and the grad norm grows with it
+  before the reward falls. The open point of O-072 stands: this entry does not
+  separate "FP8 rollouts as such" from "how verl's FP8 path quantises weights that have
+  moved away from the initial ones".
+- **Follow-up:** `q05b__c3__s2` keeps running under the same stop rule. The decision on
+  1.5B C3 (batch 7b) is the user's, after 7a (O-072's follow-up).
+- **Correction, same day:** the Volume holds four checkpoints of `q05b__c3__s1`, steps
+  100, 200, 250 and 275 (listed with `modal volume ls`), not only the last two; for
+  `q05b__c3__s0` it holds steps 100 and 125 as O-072 says. `q05b__c3__s2` got its
+  container at 22:03:55 UTC, within a minute of `q05b__c3__s0` being stopped, and
+  `q05b__c1h100__s1` at 22:14:46, when `q05b__c1h100__s0` finished: both waited for a
+  free H100, which fits a limit of ten H100s at once on the account.
+
+## O-074 — Batch 7a has ended: nine runs finished and two were stopped for collapse; Modal billed $240.70 against an estimate of $304.35; all three 0.5B C3 seeds collapsed, the 1.5B C1 and C2 runs and the H100 baseline trained normally
+
+- **Date:** 2026-12-22 (the runs ran from 2026-12-21 20:29 UTC to 2026-12-22 03:42 UTC;
+  the last bills were read at 06:47 UTC)
+- **Run id(s):** `q05b__c3__s0`, `q05b__c3__s1` (stopped by the stop rule, O-072, O-073),
+  `q05b__c3__s2`, `q05b__c1h100__s0`, `q05b__c1h100__s1`, `q05b__c1h100__s2`,
+  `q15b__c1__s1`, `q15b__c1__s2`, `q15b__c2__s0`, `q15b__c2__s1`, `q15b__c2__s2`
+  (finished); `p7_smoke_c2_qwen15b_math_h100x2_s0` (the smoke test, O-071);
+  `q15b__c1__s0` (P6, for comparison)
+- **What was seen:**
+  - **How the runs ended.** Nine of eleven ran every planned step (300 at 0.5B, 400 at
+    1.5B) and ended with exit code 0. `q05b__c3__s0` was stopped at step 142 and
+    `q05b__c3__s1` at step 275, both by the stop rule for collapse; their data and
+    checkpoints are kept and neither was resumed. Every run trained in one container on
+    `NVIDIA H100 80GB HBM3`: no restart during training. The only extra launches are
+    the two that Modal started on an H200 and that refused to run (O-071; $0.20 and
+    $0.19). `scripts/step_check.py --gpu H100` passes on all eleven (the two stopped
+    runs with `--through 142` and `--through 275`): every step has every required
+    metric and every validation saved all its problems. No NaN anywhere: reward and
+    all `mismatch/*` values are finite at every step and `mismatch/n_nonfinite` sums to
+    0 in every run. No project app is running.
+  - **Modal's bills** (`modal billing report`, read at least three hours after each run
+    ended; hours are container hours):
+
+    | run | launch | hours | billed | formula for those hours | price used for the batch (D-076) |
+    |---|---|---|---|---|---|
+    | `q05b__c3__s0` | `f7e2b25ec298` | 1.565 | $7.54 | $7.72 | $11.49 |
+    | `q05b__c3__s1` | `b163bdfc3b10` | 2.642 | $12.74 | $12.89 | $11.49 |
+    | `q05b__c3__s2` | `dfb8e430a7f7` (H200, refused) | 0.019 | $0.20 | $0.29 | |
+    | `q05b__c3__s2` | `34d0606da86c` | 2.456 | $12.00 | $12.00 | $11.49 |
+    | `q05b__c1h100__s0` | `617dd3c0e5f5` | 1.710 | $8.39 | $8.42 | $20.48 |
+    | `q05b__c1h100__s1` | `bc6c5c28b44a` (H200, refused) | 0.020 | $0.19 | $0.30 | |
+    | `q05b__c1h100__s1` | `08080674f852` | 2.252 | $11.01 | $11.02 | $20.48 |
+    | `q05b__c1h100__s2` | `4248a1297013` | 2.383 | $11.60 | $11.65 | $20.48 |
+    | `q15b__c1__s1` | `1bea87196e60` | 4.147 | $39.92 | $40.05 | $41.69 |
+    | `q15b__c1__s2` | `3fb9358d99a2` | 2.966 | $28.89 | $28.70 | $41.69 |
+    | `q15b__c2__s0` | `f87a2b935748` | 4.023 | $38.97 | $38.86 | $41.69 |
+    | `q15b__c2__s1` | `bbfbef78ca6a` | 3.001 | $29.18 | $29.04 | $41.69 |
+    | `q15b__c2__s2` | `8ae766fc486c` | 4.132 | $40.07 | $39.91 | $41.69 |
+
+    Batch 7a: **$240.70** billed, against the estimate of $304.35 (79%) and the cap of
+    $334.78. By group: 0.5B C3 $32.48 (priced $34.47), 0.5B C1-H100 $31.19 (priced
+    $61.44), 1.5B C1 seeds 1 and 2 $68.81 (priced $83.38), 1.5B C2 $108.22 (priced
+    $125.07). The C2 smoke test billed $3.80 (0.349 hours; $5.01 was reserved for it);
+    the smoke allowance in `modal/budget.yaml` goes from $61.76 to $57.96. The billed-cost
+    formula ($0.20 + 1.12 x GPU-hours x $4.29) gives $240.26 for the eleven full
+    launches that Modal billed $240.31: no launch is off by more than $0.19.
+  - **The ledger against Modal.** The main line has $296.59 committed of its $391.88
+    cap ($52.09 before the batch + $240.70 + $3.80); the fallback line $213.72 of $250;
+    the project $510.31 of the $1,615 stop line. Modal's billing report since
+    2026-11-25 has 49 apps named `mismatch-rl`, the same 49 the ledger has, and bills
+    them $510.27 in all; the ledger's $510.31 differs by rounding each launch to a
+    cent (largest difference for one app: half a cent). The account's whole bill is
+    $588.41: the other two apps are unchanged since O-070 (`homog` $75.33,
+    `vscode-gpu-jupyter` $2.81; whether they count against the $1,900 is Q50). This
+    was checked against the billing report from the CLI, not by reading the dashboard
+    page.
+  - **Health of each run** (from `results/summary.parquet`; reward is the mean score of a
+    step's rollouts; validation is the flex accuracy on 500 problems, GSM8K at 0.5B and
+    MATH-500 at 1.5B; "at limit" is the share of responses cut at the token limit):
+
+    | run | last step | reward, first 10 → last 10 steps (best 10-step mean) | validation, step 0 → last (best) | k3 KL, first 10 → last 10 (max) | mean abs log ratio | largest importance ratio | at limit, last 10 (whole run) | median step, s |
+    |---|---|---|---|---|---|---|---|---|
+    | `q05b__c3__s0` | 142 | 0.055 → 0.000 (0.518) | 0.426 → 0.000 at 125 (0.466 at 50) | 0.0142 → 1.04 (1.45) | 0.544 | 67,853 | 94.4% (27.6%) | 21.9 |
+    | `q05b__c3__s1` | 275 | 0.048 → 0.000 (0.570) | 0.428 → 0.000 at 275 (0.478 at 50) | 0.0143 → 0.29 (1.46) | 0.328 | 259,944 | 95.2% (16.1%) | 22.0 |
+    | `q05b__c3__s2` | 300 | 0.054 → 0.034 (0.651) | 0.426 → 0.180 (0.502 at 150) | 0.0144 → 1.15 (1.50) | 0.253 | 19,048 | 2.0% (1.9%) | 24.6 |
+    | `q05b__c1h100__s0` | 300 | 0.042 → 0.701 (0.746) | 0.470 → 0.568 (0.576 at 275) | 0.0006 → 0.0008 (0.0013) | 0.0099 | 22 | 0.3% (0.3%) | 18.2 |
+    | `q05b__c1h100__s1` | 300 | 0.041 → 0.705 (0.728) | 0.472 → 0.544 (0.584 at 275) | 0.0006 → 0.0010 (0.0012) | 0.0096 | 31 | 0.3% (0.3%) | 24.0 |
+    | `q05b__c1h100__s2` | 300 | 0.047 → 0.702 (0.745) | 0.462 → 0.564 (0.582 at 275) | 0.0006 → 0.0007 (0.0010) | 0.0091 | 9 | 0.3% (0.3%) | 25.5 |
+    | `q15b__c1__s0` (P6) | 400 | 0.388 → 0.661 (0.697) | 0.638 → 0.702 (0.722 at 300) | 0.0004 → 0.0002 (0.0006) | 0.0061 | 110 | 2.5% (4.3%) | 34.8 |
+    | `q15b__c1__s1` | 400 | 0.413 → 0.673 (0.689) | 0.642 → 0.718 (0.718 at 400) | 0.0004 → 0.0002 (0.0005) | 0.0061 | 12 | 2.8% (4.4%) | 32.8 |
+    | `q15b__c1__s2` | 400 | 0.391 → 0.643 (0.681) | 0.630 → 0.718 (0.722 at 275) | 0.0004 → 0.0002 (0.0004) | 0.0062 | 17 | 3.1% (4.3%) | 24.1 |
+    | `q15b__c2__s0` | 400 | 0.401 → 0.705 (0.743) | 0.654 → 0.724 (0.736 at 275) | under 0.00001 throughout | 0.0006 | 1.5 | 2.0% (3.3%) | 32.7 |
+    | `q15b__c2__s1` | 400 | 0.431 → 0.703 (0.726) | 0.652 → 0.742 (0.742 at 400) | under 0.00001 throughout | 0.0006 | 3.1 | 3.2% (3.2%) | 23.9 |
+    | `q15b__c2__s2` | 400 | 0.393 → 0.681 (0.724) | 0.654 → 0.708 (0.732 at 200) | under 0.00001 throughout | 0.0006 | 1.6 | 2.3% (3.2%) | 33.5 |
+
+    Share of tokens with |log ratio| above 0.1, mean over the run: C3 41%, 28% and 22%;
+    C1-H100 2.6% to 2.9%; 1.5B C1 1.3%; 1.5B C2 0.0%. Checkpoints on the Volume
+    (`modal volume ls`): steps 100, 200, 275 and 300 for each finished 0.5B run; 100,
+    200, 300, 375 and 400 for each finished 1.5B run; 100 and 125 for `q05b__c3__s0`;
+    100, 200, 250 and 275 for `q05b__c3__s1`.
+  - **`q05b__c3__s2`, the third FP8 seed, finished but collapsed twice.** Reward peaked
+    at 0.651 (10-step mean), was about 0 at steps 191 to 210 (validation 0.006 at step
+    200), came back to about 0.47 (validation 0.398 at step 225), and fell again from
+    step 281 to 0.034 over the last ten steps, with k3 at 1.15. Validation at step 300
+    is 0.180, against 0.426 at step 0. It never had 50 low steps in a row, so the stop
+    rule did not trip (`scripts/stop_rule.py` on the finished run exits 0). Its end
+    state is not the one of seeds 0 and 1: over its last ten steps 2% of responses are
+    at the token limit (seeds 0 and 1: 94% and 95%), the mean response is 218 tokens
+    (987 and 1,000), the entropy is 1.11 (5.29 and 3.20) and the grad norm is 8.8 (0.00
+    and 0.07).
+  - **C3's step-0 validation is lower than the baseline's.** Before any update, the three
+    C3 runs score 0.426 to 0.428 and the three C1-H100 runs 0.462 to 0.472 on the same
+    500 problems (validation is sampled by the run's own vLLM engine, FP8 under C3).
+  - **Step time depends on the host Modal gives.** Runs on hosts whose
+    `MODAL_CLOUD_PROVIDER` is AWS took longer per step than runs on hosts where it is
+    unspecified, on the same GPU model, in both generation and update:
+
+    | run | region, provider | median step, s | hours |
+    |---|---|---|---|
+    | `q05b__c3__s0` | eu-south, unspecified | 21.9 | 1.565 (142 steps) |
+    | `q05b__c3__s1` | us-east, unspecified | 22.0 | 2.642 (275 steps) |
+    | `q05b__c3__s2` | us-east, AWS | 24.6 | 2.456 |
+    | `q05b__c1h100__s0` | us-central, unspecified | 18.2 | 1.710 |
+    | `q05b__c1h100__s1` | us-east, AWS | 24.0 | 2.252 |
+    | `q05b__c1h100__s2` | us-west, AWS | 25.5 | 2.383 |
+    | `q15b__c1__s0` (P6) | uk, AWS | 34.8 | 4.303 in two launches |
+    | `q15b__c1__s1` | us-east, AWS | 32.8 | 4.147 |
+    | `q15b__c1__s2` | ca, unspecified | 24.1 | 2.966 |
+    | `q15b__c2__s0` | ap-northeast, AWS | 32.7 | 4.023 |
+    | `q15b__c2__s1` | ca, unspecified | 23.9 | 3.001 |
+    | `q15b__c2__s2` | uk, AWS | 33.5 | 4.132 |
+
+    At 1.5B a run costs about $29 on the faster hosts and $39 to $40 on the AWS ones;
+    the mean of the five 7a runs is $35.41, and $36.45 with P6's `q15b__c1__s0`
+    ($41.69). C2's median step in the batch (23.9 to 33.5 s) is no slower than C1's
+    (24.1 to 34.8 s) once the host is the same; the 38.7 s of the C2 smoke test (O-071)
+    was 20 steps on one host.
+  - **Waiting for GPUs.** Four runs waited for a free H100 because the account runs ten
+    at once (O-073): `q05b__c3__s2` 63 minutes and `q05b__c1h100__s1` 74 minutes, `q15b__c2__s1`
+    until 23:08 UTC and `q15b__c2__s2` until 23:33 UTC (both approved at 20:56). Waiting
+    is not billed.
+  - **A gap in the stop-rule checks.** The watcher that ran `scripts/stop_rule.py` every
+    ten minutes runs on the laptop, which slept from about 23:40 to 00:53 UTC. No check
+    ran in that time. The rule was run by hand on all seven runs then alive or just
+    finished (exit code 0), and on every finished run since: no run reached 50 low
+    steps in a row or a NaN during the gap, so no stop was missed.
+  - **Summary and figures.** `scripts/modal_sync.py` re-graded validation and rebuilt
+    `results/summary.parquet` with `build_summary.py` after the last run ended: 8,543
+    rows from 46 runs; `results/validation_problems.parquet` has 191,500 rows from 383
+    validations. Figures: `results/figures/quicklook_2026-12-21_q05b-h100_per-seed.png`
+    (C3 against C1 on the H100, one line a run, the two stopped runs up to their last
+    step; D-078) and `results/figures/quicklook_2026-12-21_q15b.png` (1.5B C1 and C2,
+    three seeds each).
+- **Possible explanation:** recorded, not concluded (P4's rule on comparisons holds).
+  All three 0.5B C3 seeds lose their reward while the three baseline seeds on the same
+  GPU type, launched the same evening, train to 0.70; in each C3 run the
+  rollout-vs-trainer gap is over 20 times the baseline's from the first steps (k3 0.014
+  against 0.0006) and grows to above 1. The third seed shows the loss is not always the
+  same end state (long, cut-off responses in seeds 0 and 1; short responses with a
+  large gap and a large gradient in seed 2) and that a run can come back from it once.
+  Still not separated, as in O-072: FP8 rollouts as such, or how verl's FP8 path
+  quantises synced weights that have moved from the initial ones. The lower step-0
+  validation under C3 is before any training, so it is the FP8 engine's sampling alone.
+  At 1.5B, C2's gap is about a tenth of C1's by mean |log ratio| (0.0006 against
+  0.0061); the reward and validation of the six runs are in the table and are not
+  compared here. The step-time difference follows the host's provider in all twelve
+  runs; the cause on Modal's side is not known.
+- **Follow-up:** the user commits and pushes 7a. After that: re-project the plan with
+  these bills, set the main line's cap for batch 7b from the ledger, and show 7b's
+  launch table (1.5B C4 x 3, 1.5B C3 x 3) for approval. For the user to decide with that
+  table: whether 1.5B C3 runs as planned given three collapsed 0.5B seeds (it also
+  needs its own 20-step smoke test, since C3 has no measured speed at 1.5B), and
+  whether to compare a C3 run's FP8 weights with the trainer's at a late step first.
+  The price of a 1.5B run for 7b has to allow for the slower hosts ($40), not the mean.
