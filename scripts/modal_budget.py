@@ -271,7 +271,9 @@ def projection(budget: dict, ledger: list[dict]) -> dict:
     playbook's hours; `usd_measured` the measured hours where a row has them, else the same.
     A row that names its runs (`run_ids`, one per launch) no longer counts those the ledger
     has as finished: `left`, `usd_left` and `usd_measured_left` are what remains of it. What
-    a finished run cost is in `spent_usd`, so the two never count one run twice.
+    a finished run cost is in `spent_usd`, so the two never count one run twice. The same
+    holds for the runs a row lists under `ended_run_ids`: runs that ended before their last
+    step and are not run again (stopped by the stop rule; their data is the result).
     """
     rows, done, seen = [], finished_runs(ledger), set()
     for item in budget.get("plan") or []:
@@ -283,7 +285,10 @@ def projection(budget: dict, ledger: list[dict]) -> dict:
         if run_ids and (len(run_ids) != launches or seen & set(run_ids) or len(set(run_ids)) != launches):
             raise BudgetRefused(f"plan row {item['name']!r}: run_ids must name each of its {launches} launches once, and no run of another row")
         seen |= set(run_ids)
-        left = launches - sum(run_id in done for run_id in run_ids)
+        ended = set(item.get("ended_run_ids") or [])
+        if ended - set(run_ids):
+            raise BudgetRefused(f"plan row {item['name']!r}: ended_run_ids names {sorted(ended - set(run_ids))}, not among its run_ids")
+        left = launches - sum(run_id in done or run_id in ended for run_id in run_ids)
         each = lambda gpu_hours: billed_estimate(budget, item["gpu"], n_gpus, gpu_hours / n_gpus)  # noqa: E731
         measured = item.get("measured_gpu_hours_each")
         usd_each, measured_each = each(item["gpu_hours_each"]), each(item["gpu_hours_each"] if measured is None else measured)

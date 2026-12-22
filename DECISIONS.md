@@ -3662,6 +3662,108 @@ revisit it, phase ID (P0-P11).
 - **Revisit if:** the figures of the paper are designed (this is the quicklook, not the
   analysis); a set has so many runs that one line each cannot be read.
 
+## D-079 — After 7a the plan projects to $1,485.48, 78.2% of the credit; batch 7b's prices, cap, hour limits and smoke tests, for the user to approve; runs stopped by the stop rule leave the remaining plan
+
+- **Date:** 2026-12-22
+- **Phase:** P7
+- **Decision (the user's instruction of D-076: "After I confirm the push, re-project the
+  plan with 7a's measured costs, show me 7b's launch table, and ask me before starting
+  7b"; the user confirmed the push of `bf0b272` with "Pushed, go on". The items marked
+  "Claude's" are choices made inside it and are shown to the user with the launch table.
+  Nothing of 7b is launched until the user approves it):**
+  1. **The re-projection.** The row "1.5B C1, C2, C4 x 3 seeds" of `modal/budget.yaml`
+     now has the mean of the six finished runs as its measured hours, 7.52 H100-hours a
+     run (8.61, 8.29, 5.93, 8.05, 6.00, 8.26; billed $28.89 to $41.69, mean $36.45), in
+     place of the 8.68 that came from `q15b__c1__s0` alone (D-075). The two 1.5B C3 rows
+     keep the playbook's 16 H100-hours: C3 has no measured speed at 1.5B. The 7B rows
+     and the cut marks are unchanged (the user, D-068: "Don't apply cuts or change the 7B
+     runs without asking me"). `python scripts/modal_budget.py --projection`:
+
+     | | playbook hours | measured hours |
+     |---|---|---|
+     | spend to date (the ledger, both lines) | $510.31 | $510.31 |
+     | remaining plan (8 of 20 launches, and the smoke allowance of $57.96) | $1,097.40 | $975.17 |
+     | total | $1,607.71 | $1,485.48 |
+     | share of the $1,900 | 84.6% | 78.2% |
+     | against the 85% line of $1,615 | $7.29 under | $129.52 under |
+
+     Remaining at measured hours: 1.5B C4 x 3 $108.99, 1.5B C3 x 3 $231.23, 7B C1 and C2
+     $576.98, smoke tests $57.96. If the other apps' $78.14 count against the credit
+     (Q50, open), the total is $1,563.62, $51.38 under the line. The plan is under the
+     85% line on every one of these readings, so no cut is proposed.
+  2. **Runs that ended early leave the remaining plan (Claude's).** The projection
+     counted a run as done only when the ledger has it as `finished`, so it still held
+     `q05b__c3__s0` and `q05b__c3__s1` as two runs to do ($22.98). They were stopped by
+     the stop rule, their data is the result ("Collapse is a result, not a bug, so keep
+     the data"), and they are not run again: told on 2026-12-21 that they stay stopped
+     unless the user asks, the user answered "okay makes sense". A plan row may now list
+     such runs under `ended_run_ids`; `projection` takes them out of what is left of the
+     row, as it does finished runs, and refuses an id that is not among the row's
+     `run_ids`. Their bills are in the spend to date like any other.
+  3. **7b's runs and prices.** The user's batch (D-076): `q15b__c4__s{0,1,2}` and
+     `q15b__c3__s{0,1,2}`, 400 steps each on two H100s. The user's price rule stands
+     ("Price the 1.5B runs at P6's measured billed cost"): $41.69 a run, six runs,
+     estimate $250.14. Against it, 7a's five 1.5B bills are $28.89, $29.18, $38.97,
+     $39.92 and $40.07: the price covers the slowest host seen. Neither C4 nor C3 has
+     run at 1.5B.
+  4. **Cap** (the user: "cap each batch at its estimate plus 10%"): $275.15 for 7b. The
+     main line's `total_cap_usd` goes from $391.88 to $581.76: the $296.59 the line has
+     committed (every launch so far, at Modal's bill), plus $275.15, plus $10.02 for the
+     batch's two smoke tests ($5.01 each as in D-076; the guard's worst case is $5.00).
+  5. **Hour limits (Claude's).** 4.75 hours for each of the six launches: worst case
+     $45.85 each, $275.10 together, inside the cap. 7a's 1.5B launches had 5.1 hours;
+     that room came from the C1-H100 runs, and 7b has only 1.5B runs. The slowest
+     finished 1.5B run took 4.15 hours in one container. A run that reaches its limit
+     stops with its last checkpoint on the Volume and is resumed only if the cap has the
+     room; otherwise the user is asked (as D-076, item 6).
+  6. **Smoke tests (Claude's; CLAUDE.md: "Smoke test (20 steps) before any full run").**
+     `p7_smoke_c4_qwen15b_math_h100x2_s0` and `p7_smoke_c3_qwen15b_math_h100x2_s0`: 20
+     steps of the full run's configuration on two H100s, at most 0.5 hours and $5.00
+     each, against the smoke allowance. The three runs of a condition start only after
+     its smoke test passes `scripts/step_check.py`. C3's also gives its speed at 1.5B:
+     if 400 steps at that speed do not fit in 4.75 hours, the C3 runs are not launched
+     and the user is asked.
+  7. **What a collapse would cost at 1.5B (Claude's reading of O-075).** A collapsed
+     0.5B C3 run took 66 to 74 s a step against about 20 s before, because nearly every
+     response ran to the token limit; at 1.5B the limit is 2,048 tokens against a mean
+     response of about 650. A 1.5B C3 run that collapses is ended by the stop rule
+     after 50 low steps or by its hour limit, whichever comes first, so it costs at
+     most its worst case, $45.85.
+  8. **Order and stop rule.** The user's order: C4, then C3. Both smoke tests are
+     launched together, then the C4 runs, then the C3 runs, every launch through
+     `scripts/modal_launch.py`. The account runs ten H100s at once, so five 1.5B runs
+     train together and the sixth waits. The stop rule of D-076 item 8 applies
+     unchanged, checked every ten minutes from the laptop, which is kept awake for the
+     length of the batch (a gap in the checks is logged, as in O-074).
+  9. **Local preflight.** `scripts/modal_launch.py --preflight-only` passes for all
+     eight launches on 2026-12-22 (files, ledger, config, Modal CLI, the container's
+     tests in a copy, budget); the guard's estimate of a 1.5B run at 36.8 s a step is
+     $41.90 and its worst case $45.85. Nothing was recorded or launched.
+  10. **Open for the user: whether the three 1.5B C3 runs go as planned (Q52).** All
+     three 0.5B C3 seeds lost their reward (O-072 to O-075), and it is not known
+     whether that is FP8 rollouts as such or how verl's FP8 path quantises synced
+     weights. Claude's recommendation is to launch the C4 half now and to check the FP8
+     path on a 0.5B checkpoint before the C3 half; the cap above is for the whole batch
+     and is lowered to what the user approves.
+- **Why:** the user's instructions, quoted above. The mean of six runs on four kinds of
+  host is a better guess of the next run's bill than one run; the batch is still priced
+  at the user's $41.69, which is at the top of what 7a billed, so the cap holds on a
+  slow host. Runs that will not be run again are not future spend, and a projection
+  that counts them overstates what is left.
+- **Alternatives considered:** pricing 7b at 7a's mean of $36.45 (estimate $218.70, cap
+  $240.57: a run on a slow host at $40 would then take its whole share of the cap, and
+  the limit of each launch would be 4.15 hours, no more than the slowest run took);
+  projecting the remaining 1.5B runs at $41.69 as well (total $1,501.56, still $113.44
+  under the line); giving C3 the room and C4 less (5.0 and 4.5 hours: C4 has no measured
+  speed at 1.5B either, and at 0.5B its median step was 22 to 25 s against C1's 19 to
+  23 s); measured hours for 1.5B C3 from C1 (a guess; the smoke test gives a number);
+  marking the two stopped runs as finished in the ledger (the ledger records what
+  happened: they were interrupted).
+- **Revisit if:** a smoke test fails or gives a speed that does not fit the hour limit;
+  the user wants the stopped 0.5B C3 runs resumed or repeated (take them out of
+  `ended_run_ids`); the user decides the other apps' spend counts (Q50); a 7b bill is
+  more than 10% above $41.69; Modal's price or the formula changes.
+
 ## Open questions
 
 - **Q1 (2026-11-25, P0) — Where is the git remote?** This directory is not a git
@@ -4262,3 +4364,16 @@ revisit it, phase ID (P0-P11).
 - **Q51, answered (2026-12-21):** the user: "Price the 1.5B runs at P6's measured billed
   cost and cap each batch at its estimate plus 10%." The main line's cap is set batch by
   batch (D-076): $391.88 for batch 7a. Q50, Q43 and Q44 are still open.
+- **Q52 (2026-12-22, P7) — Do the three 1.5B C3 runs of batch 7b go as planned?** All
+  three 0.5B C3 seeds lost their reward (O-072, O-073, O-074), with the rollout-vs-trainer
+  gap growing from k3 0.014 at step 1 to 0.07 to 0.9 by step 90 to 100 (O-075). It is not
+  known whether this is FP8 rollouts as such, or how verl's FP8 path quantises weights
+  synced during training (D-034 verified the path for 20 steps only). Three 1.5B C3 runs
+  are priced at $125.07. Options: (a) run them as planned, after their smoke test; (b)
+  launch the three C4 runs now and, before any 1.5B C3 run, quantise a saved 0.5B C3
+  checkpoint afresh (as vLLM does at step 0) and compare its gap to the trainer with the
+  gap the run logged at that step: about the same means the gap is FP8's own, much
+  smaller means the weight sync is at fault and C3 would be measuring a defect (one H100
+  for well under an hour; needs a script and a decision entry); (c) run two seeds, the
+  playbook's first cut. Claude's recommendation: (b). Blocking for the C3 launches, not
+  for C4. Q50, Q43 and Q44 are still open.

@@ -3634,3 +3634,42 @@ ends belong here too.
   needs its own 20-step smoke test, since C3 has no measured speed at 1.5B), and
   whether to compare a C3 run's FP8 weights with the trainer's at a late step first.
   The price of a 1.5B run for 7b has to allow for the slower hosts ($40), not the mean.
+
+## O-075 — In the 0.5B C3 runs the gap to the trainer grows while the reward is still rising, and a collapsed run takes three times as long a step
+
+- **Date:** 2026-12-22
+- **Run id(s):** `q05b__c3__s0`, `q05b__c3__s1`, `q05b__c3__s2`, `q05b__c1h100__s0`; for the
+  step times also the 0.5B grid's `q05b__c1__s{0,1,2}`, `q05b__c4__s{0,1,2}` and the six
+  finished 1.5B runs
+- **What was seen** (from `results/summary.parquet`, read while pricing batch 7b, D-079):
+  - **k3 KL at single steps:**
+
+    | run | step 1 | step 50 | step 80 | step 90 | step 100 |
+    |---|---|---|---|---|---|
+    | `q05b__c3__s0` | 0.0138 | 0.0299 | 0.0845 | 0.8758 | 0.7729 |
+    | `q05b__c3__s1` | 0.0137 | 0.0186 | 0.0431 | 0.0549 | 0.0672 |
+    | `q05b__c3__s2` | 0.0147 | 0.0230 | 0.0895 | 0.2077 | 0.2713 |
+    | `q05b__c1h100__s0` | 0.0005 | 0.0007 | 0.0007 | 0.0009 | 0.0009 |
+
+    Under C3 the gap is flat for about 40 steps (0.014 to 0.023) and then grows in all
+    three seeds between steps 50 and 90, while the mean reward of those steps is at its
+    highest (0.50 to 0.54 over steps 51 to 90) and the grad norm goes from about 0.6 to
+    1.4 to 2.4. The baseline's gap does not move.
+  - **Step time in a collapse.** `q05b__c3__s0`: median step 21.6 s over steps 1 to 50,
+    18.2 s over steps 51 to 90, 65.8 s over steps 101 to 142 (mean response 955 tokens,
+    reward 0). `q05b__c3__s1`: 20 to 25 s up to step 200, 74.2 s over steps 240 to 275
+    (mean response 979 tokens). `q05b__c3__s2`, whose responses stayed short, took 20
+    to 29 s throughout. The token limit is 1,024 at 0.5B; in the 1.5B runs the longest
+    response is 2,048 tokens and the mean about 650.
+  - **C4's step time at 0.5B**, for 7b's C4 runs (A100-80GB, the fallback grid): median
+    step 25.3, 25.1 and 22.1 s for `q05b__c4__s{0,1,2}` against 19.2, 22.6 and 22.3 s
+    for `q05b__c1__s{0,1,2}`. The hosts differ, so this is not a measurement of what
+    the correction costs.
+- **Possible explanation:** recorded, not concluded. A collapsed run is slow because
+  its responses run to the token limit, so generation and the update both handle about
+  four times the tokens (955 and 979 against 229 and 218 a response). The gap growing while the reward rises fits either reading
+  left open in O-072: the quantisation error mattering more as the policy sharpens, or
+  the FP8 engine's weights drifting from the trainer's with every sync.
+- **Follow-up:** D-079 sets 7b's hour limit knowing that a collapsing 1.5B C3 run would
+  slow down in the same way. Q52 asks the user whether to check the FP8 path on a saved
+  0.5B checkpoint before the 1.5B C3 runs.

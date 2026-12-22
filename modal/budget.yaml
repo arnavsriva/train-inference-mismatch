@@ -21,7 +21,14 @@
 #   smoke test of 1.5B C2, 0.5 h on H100:2 (from the smoke allowance)          $5.01
 # Each launch also carries its own --max-usd. The $130 above was for the 0.5B work on the
 # H100, which is now in batch 7a. Set again from the ledger before batch 7b.
-total_cap_usd: 391.88
+# Batch 7a billed $240.70 and its smoke test $3.80 (O-074). For batch 7b (D-079):
+#   committed before batch 7b (every main-line launch so far, at Modal's bill) $296.59
+#   batch 7b: 1.5B C4 x 3, 1.5B C3 x 3
+#             estimate $250.14 (6 x $41.69), +10%                             $275.15
+#   smoke tests of 1.5B C4 and 1.5B C3, 0.5 h on H100:2 each (smoke allowance) $10.02
+# The figure is for the whole of 7b; nothing of it is launched before the user approves
+# the batch's launch table.
+total_cap_usd: 581.76
 
 # The project's Modal credit, as the user gave it, and the playbook's rule: "stop and ask
 # me if cumulative spend passes 85% of remaining credit" (D-060, D-061). The $1,900 is the
@@ -93,6 +100,9 @@ plan:
     # 300 steps x 25.2 s (p5_smoke_c3_qwen05b_gsm8k_s0, O-058) + 0.25 h outside the steps
     measured_gpu_hours_each: 2.35
     run_ids: [q05b__c3__s0, q05b__c3__s1, q05b__c3__s2]
+    # Stopped by the stop rule for collapse at steps 142 and 275 (O-072, O-073). The data
+    # is the result and the runs are not run again, so they are not in the remaining plan.
+    ended_run_ids: [q05b__c3__s0, q05b__c3__s1]
   - name: 0.5B C1-H100 x 3 seeds
     gpu: H100
     launches: 3
@@ -103,14 +113,18 @@ plan:
     n_gpus: 2
     launches: 9
     gpu_hours_each: 16
-    # 2 GPUs x (400 steps x 36.8 s + 0.25 h outside the steps): q15b__c1__s0, C1 only
-    # (O-069, D-075). The run itself used 8.61 H100-hours over its two launches. C2 and C4
-    # have not run at 1.5B; at 0.5B the three took about the same time a step.
-    measured_gpu_hours_each: 8.68
+    # The mean of the six finished runs, three of C1 and three of C2 (O-074, D-079): 8.61,
+    # 8.29, 5.93, 8.05, 6.00 and 8.26 H100-hours, billed $28.89 to $41.69, mean $36.45. The
+    # spread is the host Modal gives: about 6 H100-hours on some, over 8 on others. Until
+    # 2026-12-22 this was 8.68, from q15b__c1__s0's 36.8 s a step alone (O-069, D-075). C4
+    # has not run at 1.5B; at 0.5B it took about the same time a step as C1.
+    measured_gpu_hours_each: 7.52
     run_ids: [q15b__c1__s0, q15b__c1__s1, q15b__c1__s2, q15b__c2__s0, q15b__c2__s1, q15b__c2__s2,
               q15b__c4__s0, q15b__c4__s1, q15b__c4__s2]
-  # No measured hours for C3 at 1.5B: FP8 rollouts have not run on two H100s. At C1's
-  # 8.68 H100-hours a run these two rows would be $125.72 and not $231.23 (D-075).
+  # No measured hours for C3 at 1.5B: FP8 rollouts have not run on two H100s. At the 7.52
+  # H100-hours of a C1 or C2 run these two rows would be $109.00 and not $231.23. A C3 run
+  # that collapses takes about three times as long a step until the stop rule ends it
+  # (O-074, D-079), so the playbook's hours stay until its smoke test gives a speed.
   - name: 1.5B C3, seeds 0 and 1
     gpu: H100
     n_gpus: 2

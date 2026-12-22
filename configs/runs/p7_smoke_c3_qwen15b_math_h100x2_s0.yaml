@@ -1,0 +1,14 @@
+# Smoke test (P7): 20 steps of q15b__c3__s0's configuration on Modal, two H100s, before
+# the three 400-step C3 runs (CLAUDE.md: a 20-step smoke test before any full run). C3
+# (vLLM FP8 rollouts, trainer bf16) has not run at 1.5B or on two GPUs. Same batch and
+# GPUs as the full run.
+run_id: p7_smoke_c3_qwen15b_math_h100x2_s0
+phase: P7
+purpose: smoke
+condition: c3
+model: qwen15b_math
+seed: 0
+total_steps: 20
+hist_freq: 10
+save_freq: 5
+allow_gpu: H100

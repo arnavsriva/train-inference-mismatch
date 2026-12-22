@@ -333,7 +333,7 @@ def test_the_repo_ledger_adds_up_and_its_table_is_that_ledger():
     assert mb.REPO_LEDGER_FILE.exists() and mb.CSV_FILE.exists()
     assert modal_preflight.ledger_problems() == []
     budget = mb.load_budget(mb.BUDGET_FILE)
-    assert budget["attempt_hours"] == 8 and budget["credit"] == {"total_usd": 1900.0, "stop_fraction": 0.85} and budget["total_cap_usd"] == 391.88  # batch 7a (D-076)
+    assert budget["attempt_hours"] == 8 and budget["credit"] == {"total_usd": 1900.0, "stop_fraction": 0.85} and budget["total_cap_usd"] == 581.76  # batch 7b (D-079)
 
 
 # --- The credit stop, the estimate from a measured speed, and the ledger as a table (D-061) ---
@@ -557,6 +557,23 @@ def test_spend_to_date_is_every_row_of_the_ledger_and_all_of_it_counts_against_t
     assert (p["spent_usd"], p["stop_usd"], p["credit_usd"]) == (125.0, 850.0, 1000.0)
     # The guard counts the same $125: a launch on the main line starts from it.
     assert mb.evaluate(CHECK, "A100-40GB", 1.0, budget=budget, ledger=ledger)["credit_spent_before_usd"] == 125.0
+
+
+def test_a_run_that_ended_early_and_is_not_run_again_leaves_the_remaining_plan():
+    row = {"name": "a", "gpu": "H100", "launches": 3, "gpu_hours_each": 4.0, "run_ids": ["x__s0", "x__s1", "x__s2"]}
+    budget = lambda ended: {**FITTED, "credit": CREDIT, "plan": [{**row, "ended_run_ids": ended}]}  # noqa: E731
+    each = 0.20 + 1.30 * 4.0 * H100_HOUR
+    approved = lambda i, run: {"event": "approved", "approval_id": i, "run_id": run, "time_utc": "2026-12-19T09:00:00+00:00", "worst_case_usd": 30.0}  # noqa: E731
+    settled = lambda i, ended: {"event": "settled", "approval_id": i, "actual_hours": 4.0, "actual_usd": 20.0, "ended": ended}  # noqa: E731
+    ledger = [approved("1", "x__s0"), settled("1", "finished"), approved("2", "x__s1"), settled("2", "interrupted")]
+    # x__s1 was cut off: without the row saying so it is still to run.
+    assert mb.projection(budget([]), ledger)["rows"][0]["left"] == 2
+    (a,) = mb.projection(budget(["x__s1"]), ledger)["rows"]
+    assert (a["left"], a["usd_left"], a["usd"]) == (1, pytest.approx(each), pytest.approx(3 * each))
+    # A run named both finished and ended is counted once.
+    assert mb.projection(budget(["x__s0", "x__s1"]), ledger)["rows"][0]["left"] == 1
+    with pytest.raises(mb.BudgetRefused, match="ended_run_ids names"):
+        mb.projection(budget(["y__s0"]), ledger)
 
 
 @pytest.mark.parametrize("run_ids", [["x__s0"], ["x__s0", "x__s0"], ["x__s0", "y__s0"]])
