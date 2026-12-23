@@ -3764,6 +3764,85 @@ revisit it, phase ID (P0-P11).
   `ended_run_ids`); the user decides the other apps' spend counts (Q50); a 7b bill is
   more than 10% above $41.69; Modal's price or the formula changes.
 
+## D-080 — Batch 7b is approved: the three 1.5B C4 runs now; `q15b__c3__s0` alone is the FP8 check in place of a smoke test, with pass marks at step 25 that decide whether seeds 1 and 2 follow
+
+- **Date:** 2026-12-22
+- **Phase:** P7
+- **Decision (the user's, on 7b's launch table of D-079: "C4 now: launch the three 1.5B
+  C4 runs under the 7b cap. For FP8, don't run a separate smoke test. Launch C3 seed 0
+  alone as the check. At step 25, confirm that FP8 rollouts are active in vLLM, the
+  mismatch metrics are logged and higher than C1 at 1.5B, there are no NaNs, and seconds
+  per step and the projected cost are in line with the estimate. If all of that passes,
+  launch C3 seeds 1–2 without asking me. If anything fails, stop seed 0 and report." The
+  items marked "Claude's" are how the instruction is carried out):**
+  1. **C4.** `p7_smoke_c4_qwen15b_math_h100x2_s0` first (20 steps, at most 0.5 hours and
+     $5.00, D-079 item 6): the user dropped the smoke test for FP8 only, and CLAUDE.md
+     asks for one before any full run. After it passes `step_check.py`,
+     `q15b__c4__s0`, `s1`, `s2` are launched as in D-079: `--gpu H100 --max-hours 4.75
+     --max-usd 45.85`.
+  2. **C3: no smoke test; seed 0 is the check.** `q15b__c3__s0` is launched at once, with
+     the same limits. This sets aside, for C3 at 1.5B and by the user's instruction,
+     CLAUDE.md's "Smoke test (20 steps) before any full run": the first 25 steps of the
+     full run do the smoke test's job, and their data is kept as the start of seed 0.
+     `p7_smoke_c3_qwen15b_math_h100x2_s0` is not run; its file stays.
+  3. **The pass marks at step 25 (Claude's wording of the user's four checks, fixed here
+     before the run has logged a step).** Read after `modal_fetch.py q15b__c3__s0`, once
+     step 25 and its validation are on the Volume:
+     - **FP8 is active in vLLM:** `run_meta.json` has
+       `actor_rollout_ref.rollout.quantization: fp8`, and `train.log` shows the vLLM
+       server's arguments with `--quantization fp8` and the quantisation config
+       (`"quant_method": "fp8"`, `"fmt": "e4m3"`), as the 0.5B C3 runs do.
+     - **The mismatch metrics are logged:** `step_check.py q15b__c3__s0 --through 25
+       --gpu H100` exits 0 (every required metric at each of the 25 steps, the
+       validations of steps 0 and 25 saved in full).
+     - **They are higher than C1 at 1.5B:** the mean over steps 1 to 25 of each of
+       `mismatch/abs_log_ratio_mean`, `mismatch/k3_kl` and
+       `mismatch/frac_abs_log_ratio_gt_0p1` is above the largest value any of
+       `q15b__c1__s0`, `s1`, `s2` logged at any of its steps 1 to 25: 0.01032, 0.00046 and
+       0.02094 (their means over those steps: 0.0095 to 0.0096, 0.00038 to 0.00039,
+       0.0187 to 0.0189). For scale, the 0.5B C3 runs had 0.082 to 0.083, 0.016 and 0.23
+       against the 0.5B H100 baseline's 0.015, 0.0006 and 0.037.
+     - **No NaNs:** `stop_rule.py q15b__c3__s0` exits 0 (reward and the five mismatch
+       metrics finite at every step, and no collapse), and `mismatch/n_nonfinite` is 0 at
+       every step.
+     - **Speed and cost in line with the estimate:** `step_check.py`'s bill for a whole
+       run of 400 steps at the measured seconds per step is at most $45.85, the run's
+       price of $41.69 plus 10%, which is also what the hour limit of 4.75 hours allows.
+     All five pass: `q15b__c3__s1` and `s2` are launched without asking, with the measured
+     seconds per step as `--sec-per-step`. Any one fails: `modal_stop.py --app` on seed
+     0, its data is fetched and kept, and the user gets the report. Nothing else is
+     tried.
+  4. **Q52 is answered** by this instruction: neither (a), (b) nor (c) as written. The
+     check of the FP8 path on a saved 0.5B checkpoint (option b) is not run. The step-25
+     check shows that FP8 is on and what the gap is at the start of training; it does
+     not say whether a later growth of the gap, if there is one, is FP8's own or the
+     weight sync's (O-075). That question stays open.
+  5. **The main line's cap goes from $581.76 to $576.75 (Claude's).** D-079 reserved
+     $10.02 for two smoke tests; one is not run. $296.59 committed + $275.15 for the six
+     runs + $5.01 for C4's smoke test. The six worst cases and the smoke test's add to
+     $280.10, under the $280.16 left.
+  6. **Order and the ten H100s.** C4's smoke test and `q15b__c3__s0` start together (4
+     H100s), the three C4 runs after the smoke test (6 more, the smoke test's 2 free by
+     then), C3 seeds 1 and 2 after the step-25 check: 12 H100s asked for against the
+     account's ten, so the last one waits for a GPU, unbilled (O-074).
+  7. **The stop rule is unchanged** (D-076 item 6): every ten minutes from the laptop,
+     which is kept awake for the session; after any gap it is re-run by hand and the gap
+     logged.
+- **Why:** the user's decision. A run that is its own check costs nothing extra if it
+  passes and at most 25 steps if it fails, where a smoke test costs about $4 and 20
+  minutes either way. Fixing the pass marks before the first step keeps the check from
+  being fitted to what the run shows.
+- **Alternatives considered:** the separate C3 smoke test of D-079 (dropped by the
+  user); checking the FP8 path on a 0.5B checkpoint before any 1.5B C3 run (Q52 option
+  b, Claude's recommendation, not taken); skipping C4's smoke test as well (the user
+  dropped FP8's only); "higher than C1" read as any amount above C1's mean (a run
+  between C1's mean and its largest step would pass on noise; the 0.5B gap was more
+  than five times the baseline's, so the stricter mark costs nothing if FP8 is on).
+- **What would make us revisit it:** a pass mark that fails by a hair for a reason that
+  is not the run's (a slow host, say): the user decides, the run is stopped first as
+  instructed. The gap growing during the run as at 0.5B: then the 0.5B checkpoint check
+  is the way to tell the two explanations apart.
+
 ## Open questions
 
 - **Q1 (2026-11-25, P0) — Where is the git remote?** This directory is not a git
@@ -4377,3 +4456,8 @@ revisit it, phase ID (P0-P11).
   for well under an hour; needs a script and a decision entry); (c) run two seeds, the
   playbook's first cut. Claude's recommendation: (b). Blocking for the C3 launches, not
   for C4. Q50, Q43 and Q44 are still open.
+- **Q52, answered (2026-12-22):** the user: "C4 now: launch the three 1.5B C4 runs under
+  the 7b cap. For FP8, don't run a separate smoke test. Launch C3 seed 0 alone as the
+  check. […] If all of that passes, launch C3 seeds 1–2 without asking me. If anything
+  fails, stop seed 0 and report." Recorded as D-080; the 0.5B checkpoint check of option
+  (b) is not run. Q50, Q43 and Q44 are still open.

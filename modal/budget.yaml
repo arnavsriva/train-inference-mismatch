@@ -28,7 +28,9 @@
 #   smoke tests of 1.5B C4 and 1.5B C3, 0.5 h on H100:2 each (smoke allowance) $10.02
 # The figure is for the whole of 7b; nothing of it is launched before the user approves
 # the batch's launch table.
-total_cap_usd: 581.76
+# D-080: the user dropped C3's smoke test (q15b__c3__s0 is its own check at step 25), so
+# one smoke test of $5.01 and not two: $296.59 + $275.15 + $5.01.
+total_cap_usd: 576.75
 
 # The project's Modal credit, as the user gave it, and the playbook's rule: "stop and ask
 # me if cumulative spend passes 85% of remaining credit" (D-060, D-061). The $1,900 is the
@@ -118,6 +120,8 @@ plan:
     # spread is the host Modal gives: about 6 H100-hours on some, over 8 on others. Until
     # 2026-12-22 this was 8.68, from q15b__c1__s0's 36.8 s a step alone (O-069, D-075). C4
     # has not run at 1.5B; at 0.5B it took about the same time a step as C1.
+    # The three C4 runs of 2026-12-22 (O-077), all on the slower hosts: 8.91, 8.51 and
+    # 8.74 H100-hours, billed $43.24, $41.23 and $42.35.
     measured_gpu_hours_each: 7.52
     run_ids: [q15b__c1__s0, q15b__c1__s1, q15b__c1__s2, q15b__c2__s0, q15b__c2__s1, q15b__c2__s2,
               q15b__c4__s0, q15b__c4__s1, q15b__c4__s2]
@@ -125,6 +129,8 @@ plan:
   # H100-hours of a C1 or C2 run these two rows would be $109.00 and not $231.23. A C3 run
   # that collapses takes about three times as long a step until the stop rule ends it
   # (O-074, D-079), so the playbook's hours stay until its smoke test gives a speed.
+  # Ran on 2026-12-22 (O-077): all three finished 400 steps without a collapse in 8.83,
+  # 8.68 and 8.69 H100-hours, billed $42.78, $41.84 and $42.14.
   - name: 1.5B C3, seeds 0 and 1
     gpu: H100
     n_gpus: 2
@@ -145,9 +151,10 @@ plan:
     gpu_hours_each: 60
   # A guess (D-060: about $70 for every smoke test), less the $4.45 the C3 smoke test took,
   # the $3.24 the 1.5B smoke test took (O-070) and the $3.80 the 1.5B C2 smoke test took
-  # (O-074).
+  # (O-074) and the $3.84 the 1.5B C4 smoke test took (O-077). 1.5B C3 had no smoke test:
+  # q15b__c3__s0 was its own check at step 25 (D-080).
   - name: smoke tests still to run
-    allowance_usd: 57.96
+    allowance_usd: 54.12
 
 # What a container asks for besides its GPUs, per GPU: a run on H100:2 gets 8 cores and
 # 80 GiB, on H100:4 16 cores and 160 GiB (D-059). The P1 smoke run used 26 GB of RAM on
