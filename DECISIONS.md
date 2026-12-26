@@ -5175,3 +5175,31 @@ revisit it, phase ID (P0-P11).
   a second seed of each condition later to see whether C2's faster start is the seed.
   Claude's recommendation: (a). Blocking for C2 only; C1 goes on. Q56, Q55 (c) and (d),
   Q54, Q50, Q43, Q44, Q34 and Q23 to Q25 are still open.
+- **Q57, answered in part (2026-12-26):** the user: "Don't resume C2 yet. Two checks, no
+  GPU: (1) The ratio of median gradient norm between 1.5B C2 and 1.5B C1 over the same
+  steps (1–31), across all 3 seeds, next to 7B's 0.70. (2) Underflow signs for 7B C2's
+  first 31 steps: the loss scale over time and any skipped steps, the fraction of
+  gradient elements that are exactly zero compared with 7B C1, whether gradients are
+  reduced and clipped in FP32, and the share of tokens clipped by the PPO ratio compared
+  with C1. Report, then recommend resume or not." C2 was not resumed. The checks are
+  O-085: the 1.5B ratio is 0.955 to 0.971 against 7B's 0.585 over steps 1 to 31; no
+  skipped step and a scale of 65,536 throughout; 59 exactly-zero elements in C2's
+  6.5 billion transformer-layer elements against 0 in C1, and fewer zeros than C1 inside
+  the embedding rows in use; reduce, clip and update in FP32; no token clipped by the PPO
+  ratio in either run; and the 7B norm is mostly the gradient of the `<|im_start|>`
+  embedding row. **Claude's recommendation: resume C2 from its step-25 checkpoint**, as
+  option (a) of Q57: 375 steps, about $99 plus about $2 for the restart, inside the
+  $109.51 left of its $120.24 cap and the $118.13 left on the main line. Why: nothing
+  readable without a GPU shows an FP16 fault, the failed mark compared a quantity that
+  is not the same thing at 7B as at 1.5B, and P10 needs both runs complete. Proposed
+  marks for the rest of the run, in place of item 6 (i) of D-089: stop C2 on a
+  non-finite loss, gradient norm or log-prob, or on a skipped step (the optimizer's step
+  counter in each checkpoint equal to the step); the standing stop rule unchanged. A
+  step above the 1.0 clip is not a mark: C1 has three in its first 112 steps. Reported
+  and not a mark: at step 200, C2's norm against C1's at like reward and entropy, with
+  the `<|im_start|>` row taken out of both. Optional and not needed for the resume: one
+  batch's gradient from a 7B checkpoint in FP32, BF16 and FP16 on one H100 (a few
+  dollars; new code; its own approval), the only direct test of the backward pass.
+  Still the user's call; blocking for C2 only. Q56 stands: the scale is still derived,
+  now with the optimizer's step counter as a second ground. Q55 (c) and (d), Q54, Q50,
+  Q43, Q44, Q34 and Q23 to Q25 are still open.

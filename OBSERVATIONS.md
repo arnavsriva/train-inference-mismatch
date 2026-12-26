@@ -4290,3 +4290,177 @@ ends belong here too.
   condition or of the seed is not something one run of each can say.
 - **Follow-up:** whether C2 resumes from its step-25 checkpoint is the user's call
   (Q57). C1 goes on; it is re-projected at step 200.
+
+
+## O-085 — 7B C2's low gradient norm, checked without a GPU: no sign of FP16 underflow in the logs or in the saved optimizer state; the 1.5B ratio over the same steps is 0.96 to 0.97; and at 7B the logged norm is mostly the gradient of one embedding row (`<|im_start|>`), which it is not at 1.5B
+
+- **Date:** 2026-12-26 (04:50 to 05:50 UTC)
+- **Run id(s):** `q7b__c2__s0` (stopped at step 31; its checkpoint of step 25),
+  `q7b__c1__s0` (running; its checkpoints of steps 75, 100 and 125, read before they
+  were pruned), `p10_smoke_c1_qwen7b_math_h100x4_s0` (checkpoint of step 5),
+  `q15b__c1__s{0,1,2}` and `q15b__c2__s{0,1,2}` (logs; seed 0's checkpoints of step 400).
+- **What was asked.** The user: "Don't resume C2 yet. Two checks, no GPU: (1) The ratio
+  of median gradient norm between 1.5B C2 and 1.5B C1 over the same steps (1–31), across
+  all 3 seeds, next to 7B's 0.70. (2) Underflow signs for 7B C2's first 31 steps: the
+  loss scale over time and any skipped steps, the fraction of gradient elements that are
+  exactly zero compared with 7B C1, whether gradients are reduced and clipped in FP32,
+  and the share of tokens clipped by the PPO ratio compared with C1. Report, then
+  recommend resume or not."
+- **What was seen** (`results/raw/<run_id>/metrics.jsonl` and `hydra/.hydra/config.yaml`;
+  the optimizer shards `checkpoints/global_step_N/actor/optim_world_size_W_rank_R.pt` on
+  the Volume, streamed and counted by two scratch scripts, `opt_stream.py` and
+  `opt_rows.py`, in `/private/tmp/claude-501/s/283051238753/scratchpad/p10/`, with their
+  JSON outputs `s_*.json` and `r_*.json` beside them; verl 0.9.1 and torch 2.11.0 source):
+  - **(1) The 1.5B ratio, steps 1 to 31, median gradient norm, C2 over C1.** Seed 0:
+    0.0857 / 0.0882 = 0.971. Seed 1: 0.0830 / 0.0856 = 0.970. Seed 2: 0.0834 / 0.0873 =
+    0.955. Seeds pooled: 0.0838 / 0.0868 = 0.966; all nine pairs of a C2 seed with a C1
+    seed: 0.942 to 1.001. **7B over the same steps: 0.1878 / 0.3208 = 0.585.** The 0.70
+    of O-084 was steps 1 to 25 (0.698); the six steps after it were lower still. By
+    window, 1.5B seeds 0, 1, 2 and then 7B: steps 1 to 10: 1.006, 0.953, 0.934 and 0.930;
+    steps 11 to 20: 0.974, 1.067, 0.954 and 0.702; steps 21 to 31: 0.921, 0.938, 0.946
+    and 0.573. So 7B starts where 1.5B is and leaves after step 10. At 1.5B C2 is also
+    ahead of C1 at steps 21 to 31 in all three seeds (entropy 0.25 to 0.27 against 0.48
+    to 0.49, reward 0.55 to 0.58 against 0.44 to 0.46) and the norm ratio still stays at
+    0.92 to 0.95.
+  - **(2a) Loss scale and skipped steps.** No skipped step in steps 1 to 31, on two
+    grounds. The saved optimizer state of step 25 carries AdamW's own step counter, 25
+    in each of the 29 parameter groups' states on all four ranks: 25 updates applied in
+    25 steps (a step the scaler skips does not call the optimizer). And the logged
+    gradient norm is finite at each of the 31 steps (a skip needs a non-finite
+    gradient), with no "not finite" line in `train.log`. The scale itself is still not
+    read (Q56): torch changes it only in `update()`, halving it after a skipped step and
+    doubling it after 400 unskipped steps in a row (verl builds
+    `ShardedGradScaler(growth_interval=400)`, initial scale 65,536), so with no skip it
+    was 65,536 at every one of the 31 steps. The reader is checked against the log: the
+    four shards' second moments add up to a norm of 0.3187, and the root mean square of
+    the 25 logged, clipped norms is 0.3187.
+  - **(2b) Gradient elements exactly zero.** Measured as elements whose AdamW second
+    moment is exactly 0, which means a gradient of exactly 0 at every step so far; all
+    four ranks, 7,615,616,512 elements. **The 28 transformer layers
+    (6,525,618,176 elements): 7B C2 after 25 steps: 59. 7B C1 after 75 to 100 steps: 0.
+    The C1 smoke run after 5 steps (ranks 0 and 3 only): 0.** The rest is one block, the
+    embedding table, the final norm weight and the output layer (1,089,998,336
+    elements): C2 420,207,421, C1 389,172,916. Those are embedding rows of tokens that
+    never occurred in a prompt or response: 117,245 whole rows in C2 after 25 steps,
+    108,023 in C1 after 125. Inside rows that did get a gradient, C2 has 4,925 zero
+    elements (in 1,238 rows) and C1 after 125 steps 11,309 (in 7,553 rows); the BF16
+    smoke run has 1,844 in the upper half of the table after 5 steps where C2 has 393
+    after 25. The output layer has no zero element in any run, the rows of rare tokens
+    included. The small end of the distribution is the same in both: 0.0004% of
+    elements have a nonzero root-mean-square gradient below 1e-12 in C2 and 0.0004% in
+    C1, 0.29% and 0.32% below 1e-10, and elements below 1e-9 hold 5.6e-10 of the squared
+    norm in C2 and 4.6e-10 in C1. No non-finite value in either state. So FP16 does not
+    zero more elements than BF16, and the elements small enough to be at risk carry
+    nothing of the norm.
+  - **(2c) Where gradients are reduced and clipped.** FP32, by the code and the composed
+    config. Each GPU computes the backward pass of each micro-batch (at most 4,096
+    tokens; about 28 a GPU a step) in FP16 on the loss times 65,536. torch then casts
+    that gradient to `reduce_dtype` (`fp32` in the composed config) before the
+    reduce-scatter across the four GPUs, casts the shard to the parameter's FP32, and
+    adds it to the shard kept from earlier micro-batches in FP32
+    (`use_no_sync_for_gradient_accumulation: false`, so no micro-batch is summed in FP16
+    first). The unscaling, the non-finite check, the norm, the clip at 1.0 and AdamW all
+    work on those FP32 shards and FP32 master weights; the saved moments are float32.
+    The only FP16 arithmetic is the forward and backward pass. A typical gradient
+    element is 2.1e-6 in both 7B C2 and 1.5B C2 (norm over the square root of the
+    parameter count), 0.14 after scaling, against FP16's smallest normal number 6.1e-5:
+    the same headroom at 7B as at 1.5B, with half as many micro-batches a GPU.
+  - **(2d) Tokens clipped by the PPO ratio.** 0 in C2 and 0 in C1, at every step:
+    `actor/pg_clipfrac`, `actor/pg_clipfrac_lower` and `actor/ppo_kl` are exactly 0.0 in
+    all 31 steps of C2, all steps of C1 so far, and all 400 steps of each of the six
+    1.5B runs. With one update a step (64 prompts in one mini-batch, one epoch) the old
+    log-prob is the trainer's own, computed with the weights the update starts from, so
+    the ratio is 1 and the clip never acts. It cannot be why C2's norm is lower.
+  - **What the 7B norm is made of.** Summed by token row, the embedding row of
+    `<|im_start|>` (id 151644) alone holds 68% of the squared norm in C2 over steps 1 to
+    25 (norm 0.263 of 0.319), 81% in C1 over steps 1 to 125 (0.323 of 0.359) and 63% in
+    the smoke run over steps 1 to 5 (0.324 of 0.407); `<|im_end|>` holds another 9%, 5%
+    and 18%. At 1.5B (seed 0, step 400) the same row holds 1% (norm 0.006 in C2, 0.007
+    in C1, of 0.067 and 0.072), and the largest single row is `the` at 0.9%. So the 1.5B
+    norm is spread over the model and steady from step to step, and the 7B norm is
+    mostly the gradient reaching one token's embedding and jumps from step to step (C2
+    0.126 to 0.664 in 31 steps; C1 above the 1.0 clip at steps 46, 57 and 67 with 1.44,
+    1.14 and 4.41). In the other 25 of 28 layers of the shards read at unlike steps (C2
+    1 to 25, C1 1 to 75), the two runs' sizes agree within 3%.
+  - **Like state, not like step.** C1 reaches C2's state of steps 21 to 31 (reward
+    0.749, entropy 0.156) at steps 71 to 112 (reward 0.753, entropy 0.155). There C1's
+    median norm is 0.205 (quartiles 0.169 and 0.282, range 0.099 to 0.574, 42 steps)
+    against C2's 0.156 (range 0.126 to 0.186, 11 steps): 0.76, with C2 inside C1's range
+    but in its lower part (14% of C1's steps are at or below C2's median). Entropy alone
+    does not line them up: C1's steps 31 to 70 have C2's entropy (0.17 to 0.18) but a
+    lower reward and block medians of 0.27 to 0.37. Two BF16 runs with the same seed and
+    config already differ by this much: the smoke run's steps 1 to 5 have a median of
+    0.368 and C1's 0.474 (0.78); C2's is 0.400.
+  - **A failure on the way: the first scan filled the laptop's disk.** It held one 15 GB
+    shard in memory. The Mac had 8.3 GiB of disk free and about 46 GB already in swap,
+    so the scan pushed it 8.6 GB further into swap (swap files 43 to 52, 04:56 to 04:58
+    UTC) and the disk went to 143 MiB free; shell commands failed for about two minutes
+    and the scan died with them. Nothing in the repo or in `results/raw/` was lost, the
+    Modal run was not touched, and free space was back to 4 GiB within two minutes and
+    11 GiB by 05:48. The scan was rewritten to stream each shard 16 MB at a time (about
+    0.3 GB of memory) and checked on a small file against torch before it was used.
+- **Possible explanation.** Not underflow, as far as anything readable without a GPU can
+  show: no skipped step, no excess of exact zeros, the same small end of the
+  distribution, FP32 from the reduce on, and the same headroom as 1.5B. Claude's reading:
+  the mark of D-089 item 6 (i) took the 1.5B norm as the model for the 7B norm, and they
+  are different quantities: at 7B the norm is mostly one embedding row's gradient, which
+  moves with what the policy does and with the batch. About half of the gap at like
+  steps goes away at like reward and entropy (0.585 becomes 0.76); the rest is within
+  what two BF16 runs of the same seed differ by, on one run of each condition. The
+  reading of O-084, that the norm tracks the entropy, does not hold as written: entropy
+  alone does not line the runs up, and at 1.5B a larger entropy gap moved the ratio by 5
+  to 8%. What these checks cannot rule out is a difference between the FP16 and the BF16
+  backward pass that leaves no zeros and no skipped step; only the gradient of one batch
+  computed in FP32, BF16 and FP16 from the same checkpoint would show that, and that
+  needs a GPU. Recorded, not concluded: C2 is ahead of C1 over the first 31 steps at both
+  sizes.
+- **Follow-up:** the recommendation is under Q57 in DECISIONS.md; the user decides. C2
+  stays stopped. C1 goes on; its step-200 re-projection is still to come.
+
+## O-086 — 7B C1 at step 200: every check passes, 40.5 s a step, and the whole run projects to about $93 against its $120.24 cap; C2 has no step 200 because it is still stopped at step 31
+
+- **Date:** 2026-12-26 (06:15 UTC)
+- **Run id(s):** `q7b__c1__s0` (running, approval `4fe7cd6b2c79`, app
+  `ap-zpAPqYOHmzpVfiXlHrN1YK`); `q7b__c2__s0` (stopped at step 31, not resumed)
+- **Why now:** the user's instruction of the launch: "Re-project both runs at step 200 as
+  well."
+- **What was seen** (`scripts/step_check.py q7b__c1__s0 --through 200 --gpu H100
+  --cap-left 74.00`, exit code 0; files in `results/raw/q7b__c1__s0/`):
+  - **Logging:** 200 of 200 steps with every required metric; nine validations (steps 0
+    to 200, every 25) with all 500 problems each.
+  - **Finite values:** no non-finite value in any logged field of steps 1 to 200;
+    `mismatch/n_nonfinite` sums to 0.
+  - **Speed:** 40.5 s a step wall clock with validation and checkpoints (199 intervals);
+    medians: generation 16.2 s, old log-probs 4.4 s, update 14.4 s, step 37.0 s,
+    checkpoint 59.1 s, validation 17.6 s. The step median went from 40.0 s (steps 1 to
+    25) to 36.0 s (steps 151 to 200) as responses got shorter (791 to 637 tokens mean).
+  - **GPUs:** median utilisation 96 to 99% on all four, peak memory 69.2 to 70.5 GiB;
+    trainer peak 57.3 GB allocated per GPU.
+  - **Cost:** step 200 was logged at 06:12:58 UTC, 2.351 h after the start (03:51:54
+    UTC), which is $45.39 by the billed-cost formula. The script estimates 2.50 h and
+    $48.29 for the remaining 200 steps. Whole run: about 4.85 h and $93.44, finishing
+    near 08:42 UTC; at the plain 40.5 s a step it is 4.60 h and $88.67, near 08:28 UTC.
+    The step-25 projection was 5.02 h and $96.76 (O-084). The cap is $120.24 and the
+    guard's approved worst case is 6.22 h.
+  - **Validation accuracy (strict):** 0.676 (step 0), 0.734 (25), 0.742 (50), 0.740 (75),
+    0.744 (100), 0.746 (125), 0.760 (150), 0.754 (175), 0.746 (200).
+  - **Training, by window (means unless said):**
+
+    | steps | reward | entropy | grad norm, median (max) | response length | k3 KL | frac abs log ratio > 0.1 | max importance ratio |
+    |---|---|---|---|---|---|---|---|
+    | 1 to 25 | 0.527 | 0.406 | 0.321 (0.71) | 791 | 4.8e-4 | 2.7% | 5.17 |
+    | 26 to 100 | 0.733 | 0.172 | 0.266 (4.41) | 684 | 3.6e-4 | 2.1% | 9.30 |
+    | 101 to 200 | 0.773 | 0.137 | 0.148 (0.52) | 643 | 3.2e-4 | 1.9% | 6.15 |
+
+  - **Gradient norm:** above the 1.0 clip at three steps only (46: 1.44, 57: 1.14, 67:
+    4.41), none since step 67. PPO clip share 0 at every step.
+  - **C2:** no step 200 to re-project. Its last settled numbers are those of O-084 (0.548
+    h, estimated $10.73, $109.51 left of its cap). A resume from step 25 would cost about
+    $99 plus about $2 for the restart at C2's measured speed (Q57).
+- **Possible explanation.** The run is cheaper than projected at step 25 because the
+  responses got shorter as the reward rose, which shortens generation and the update.
+  Validation accuracy has been flat between 0.74 and 0.76 since step 25 while the
+  training reward still rises slowly (0.733 to 0.773); recorded, not concluded.
+- **Follow-up:** C1 runs to step 400 (the in-container stop rule of D-084 is on); then
+  `modal_sync.py q7b__c1__s0`, the health check and the ledger. C2 waits for the user's
+  answer to Q57.
