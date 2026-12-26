@@ -59,6 +59,8 @@ b977df4704c5,p8_eval_smoke,fallback,A100-80GB,1,2026-12-25T06:09:41+00:00,0.75,3
 0462faa5fdb3,p8_eval_pilot,fallback,A100-80GB,1,2026-12-25T06:38:55+00:00,1.25,3.1989,4.2,4.5,,ap-wMdFuKMSJTDCWhbrfDQzc4,1,finished,0.449,1.44,1.64,1.5,1.5,billed
 bd6bace3b67e,p8_eval_q15b,fallback,A100-80GB,1,2026-12-25T16:53:37+00:00,3.9,3.1989,12.68,12.8,,ap-lUNcLeTvkLFc78wAqZKIfl,1,finished,3.163,10.12,10.32,10.2,10.2,billed
 2906e61342b4,p8_eval_q05b,fallback,A100-80GB,1,2026-12-25T17:22:43+00:00,2.9,3.1989,9.48,9.6,,ap-zsbbCPUWKLQxwj8ZWp1b8n,1,finished,2.27,7.26,7.46,7.35,7.35,billed
+fa85b9a6aa92,p10_smoke_c1_qwen7b_math_h100x4_s0,main,H100,4,2026-12-26T02:59:27+00:00,1.1,19.1956,21.34,21.5,,ap-7RfqMW1FU6gHuppJKm1Fkm,1,failed,0.029,0.56,0.76,0.14,0.14,billed
+d83ee3ccfd61,p10_smoke_c1_qwen7b_math_h100x4_s0,main,H100,4,2026-12-26T03:03:53+00:00,1.1,19.1956,21.34,21.5,,ap-g5BW0AcP9xr02jaLH3M5VL,1,finished,0.254,4.88,5.08,,5.08,estimated
 ,"(Modal's bill for 1 launches without an app id, through 2026-12-18)",main,,,2026-12-19T07:52:11+00:00,,,,,,,,,,2.35,,2.39,0.04,reconciled
 ,"(Modal's bill for 26 launches without an app id, through 2026-12-18)",fallback,,,2026-12-19T07:52:11+00:00,,,,,,,,,,200.77,,213.69,12.92,reconciled
 ,(reconciliation through 2026-12-18 withdrawn: each launch has its own bill),main,,,2026-12-21T03:58:21+00:00,,,,,,,,,,0.04,,0.0,-0.04,reconciled

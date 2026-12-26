@@ -96,7 +96,7 @@ ATTEMPT_HOURS = 8.0  # one container runs for at most this long (budget.yaml can
 MAX_ATTEMPTS = 10  # a launch whose hours need more containers than this is refused
 ATTEMPT_MARGIN_SECONDS = 300  # a run is stopped this long before its container's timeout
 # How an attempt ended (modal/app.py). After the first group nothing more will run.
-ATTEMPT_FINAL = ("finished", "failed", "tests_failed", "approval_hours_used", "no_hours_left")
+ATTEMPT_FINAL = ("finished", "failed", "tests_failed", "approval_hours_used", "no_hours_left", "stop_rule")
 ATTEMPT_RESUMES = ("attempt_limit", "interrupted")
 
 

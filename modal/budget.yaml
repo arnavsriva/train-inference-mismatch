@@ -151,6 +151,13 @@ plan:
     n_gpus: 4
     launches: 2
     gpu_hours_each: 60
+    # From the smoke test p10_smoke_c1_qwen7b_math_h100x4_s0 (O-082, D-087): a step took
+    # 40.1 s (median of five), a checkpoint 44.6 s and a validation 21.3 s, each of those
+    # once in 25 steps: 42.7 s a step all in. 4 GPUs x (400 steps x 42.7 s + 0.25 h outside
+    # the steps). One host, five steps, C1 only. The 400 steps are the 1.5B runs' count;
+    # the 7B launch table, steps included, waits for the user's approval (D-088), and this
+    # line changes nothing about the runs.
+    measured_gpu_hours_each: 19.98
   # The P8 evaluations on the fallback line (D-082, D-083): the 94 checkpoints the pilot job
   # left, in two jobs on one A100-80GB each. Priced from the pilot (O-080): 156 s a 0.5B
   # checkpoint and 250 s a 1.5B one, start to start, so 2.25 h for the 50 at 0.5B and 3.1 h
@@ -162,12 +169,24 @@ plan:
     gpu_hours_each: 3.4
     measured_gpu_hours_each: 2.68
     run_ids: [p8_eval_q05b, p8_eval_q15b]
+  # A reserve, not a plan to run them (the user, 2026-12-25, D-086): $40 held back for
+  # running again the two 0.5B C3 runs the stop rule ended (q05b__c3__s0 and q05b__c3__s1,
+  # `ended_run_ids` above; a finished 0.5B C3 run was billed about $11.50, a collapsing one
+  # takes about three times as long a step). Whether they are run again is the user's to
+  # decide; until then the money counts in the remaining plan, so that the 7B launch is
+  # sized with it. This row approves nothing and raises no cap.
+  - name: reserve, 0.5B C3 s0 and s1 again
+    allowance_usd: 40.0
   # A guess (D-060: about $70 for every smoke test), less the $4.45 the C3 smoke test took,
   # the $3.24 the 1.5B smoke test took (O-070) and the $3.80 the 1.5B C2 smoke test took
   # (O-074) and the $3.84 the 1.5B C4 smoke test took (O-077). 1.5B C3 had no smoke test:
   # q15b__c3__s0 was its own check at step 25 (D-080).
+  # Less the two launches of the 7B smoke test (O-082): $0.76 for the one that failed in
+  # the model download and $5.08 for the one that passed, both the formula's estimates
+  # for the hours they ran; Modal's bills for them were not complete when this was written
+  # ($54.12 - $5.84). To be set from the bills once they are.
   - name: smoke tests still to run
-    allowance_usd: 54.12
+    allowance_usd: 48.28
 
 # What a container asks for besides its GPUs, per GPU: a run on H100:2 gets 8 cores and
 # 80 GiB, on H100:4 16 cores and 160 GiB (D-059). The P1 smoke run used 26 GB of RAM on

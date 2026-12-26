@@ -649,3 +649,35 @@ def test_a_run_stops_itself_only_in_a_smoke_test_and_only_at_a_checkpoint(tmp_pa
         rc.resolve(run_file(purpose="smoke", stop_after_step=2))  # checkpoints every 25 steps
     with pytest.raises(rc.ConfigError, match="must be a step that is checkpointed"):
         rc.resolve(run_file(purpose="smoke", save_freq=2, stop_after_step=1))
+
+
+# --- The third model: Qwen2.5-Math-7B on MATH, four H100s (D-087) ---
+
+M7 = "qwen7b_math"
+
+
+def test_the_7b_run_differs_from_a_15b_run_only_in_its_model_and_its_gpus():
+    big = rc.resolve(rc.CONFIG_DIR / "runs" / "q15b__c1__s0.yaml")
+    for name in ("c1", "c2"):  # the two conditions of the 7B confirmation
+        mid = rc.resolve_run({"run_id": "x", "phase": "P7", "purpose": "grid", "condition": name, "model": M15, "seed": 0, "total_steps": 400, "allow_gpu": "H100"})
+        huge = rc.resolve_run({"run_id": "x", "phase": "P10", "purpose": "grid", "condition": name, "model": M7, "seed": 0, "total_steps": 400, "allow_gpu": "H100"})
+        assert set(mid["verl"]) == set(huge["verl"])
+        assert {k: (mid["verl"][k], huge["verl"][k]) for k in huge["verl"] if mid["verl"][k] != huge["verl"][k]} == {N_GPUS: (2, 4)}
+        assert huge["task"] == mid["task"] == big["task"]  # same data, value for value
+        assert rc.gpu_count(huge["verl"]) == 4 and huge["wandb"]["tags"] == ["7b", name.upper(), "seed0"]
+        assert huge["config_hash"] != mid["config_hash"]
+    assert huge["model"]["hf_repo"] == "Qwen/Qwen2.5-Math-7B" and len(huge["model"]["hf_revision"]) == 40
+    v = huge["verl"]
+    assert (v["actor_rollout_ref.rollout.n"], v["data.train_batch_size"], v[RESPONSE], v[PROMPT], v["trainer.test_freq"], v["trainer.save_freq"]) == (8, 64, 2048, 1024, 25, 25)
+    assert (v[rc.UPDATE_TOKENS], v[rc.SCORING_TOKENS]) == (big["verl"][rc.UPDATE_TOKENS], big["verl"][rc.SCORING_TOKENS])
+
+
+def test_the_7b_smoke_test_is_the_full_configuration_but_for_its_checkpoints_and_validations():
+    smoke = rc.resolve(rc.CONFIG_DIR / "runs" / "p10_smoke_c1_qwen7b_math_h100x4_s0.yaml")
+    full = rc.resolve_run({"run_id": "x", "phase": "P10", "purpose": "grid", "condition": "c1", "model": M7, "seed": 0, "total_steps": 400, "allow_gpu": "H100"})
+    assert {k for k in full["verl"] if full["verl"][k] != smoke["verl"][k]} == {"trainer.save_freq", "trainer.test_freq"}
+    run = smoke["run"]
+    assert (run["total_steps"], run["save_freq"], run["stop_after_step"], run["smoke_overrides"]) == (5, 3, 3, {"trainer.test_freq": 3})
+    assert rc.gpu_count(smoke["verl"]) == 4 and rc.required_gpu(run) == "H100" and run["purpose"] == "smoke"
+    # Its wall clock is not a run's (two checkpoints and four validations in five steps): no projection from it.
+    assert rc.is_reduced(run)

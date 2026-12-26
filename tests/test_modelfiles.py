@@ -113,3 +113,32 @@ def test_an_unusable_cache_is_reported_and_a_plain_copy_is_downloaded_once(tmp_p
     with pytest.raises(modelfiles.ModelFilesError, match="cannot be used after two downloads: no weights file"):
         modelfiles.fetch(REPO, REVISION, tmp_path / "models2", download=download, out=said.append)
     assert len(calls) == 2
+
+
+# --- A download that fails for a moment is tried again (D-087, O-082) ---
+
+
+def test_a_download_that_fails_for_a_moment_is_tried_again_and_one_that_keeps_failing_stops_the_launch():
+    import pytest
+
+    from mismatch_rl import modelfiles
+
+    calls, lines, waits = [], [], []
+
+    def flaky(repo, revision=None):
+        calls.append(repo)
+        if len(calls) < 3:
+            raise ConnectionError("Server disconnected without sending a response.")
+        return f"/cache/{repo}/{revision}"
+
+    download = modelfiles.patient(flaky, out=lines.append, tries=5, wait=7, sleep=waits.append)
+    assert download("Qwen/x", revision="abc") == "/cache/Qwen/x/abc"
+    assert len(calls) == 3 and waits == [7, 7] and len(lines) == 2 and "try 2 of 5" in lines[1] and "ConnectionError" in lines[0]
+
+    def dead(repo, revision=None):
+        raise TimeoutError("no answer")
+
+    waits.clear()
+    with pytest.raises(modelfiles.ModelFilesError, match="could not be downloaded in 3 tries.*TimeoutError: no answer"):
+        modelfiles.patient(dead, out=lines.append, tries=3, wait=1, sleep=waits.append)("Qwen/x", revision="abc")
+    assert waits == [1, 1]  # no wait after the last try

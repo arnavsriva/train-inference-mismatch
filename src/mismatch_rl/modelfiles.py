@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import struct
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -108,12 +109,38 @@ def problems(path: str | os.PathLike) -> list[str]:
     return found
 
 
+DOWNLOAD_TRIES = 5
+DOWNLOAD_WAIT_SECONDS = 20.0
+
+
+def patient(download: Callable, out: Callable = print, tries: int = DOWNLOAD_TRIES, wait: float = DOWNLOAD_WAIT_SECONDS, sleep: Callable = time.sleep) -> Callable:
+    """`download`, tried again when it fails. A download can fail for a moment's reason (the
+    server dropped a connection: OBSERVATIONS.md O-082, where that ended a launch on four
+    H100s before it had loaded anything). The files already fetched are kept by the hub
+    client, so a new try carries on from them. After `tries` failures the last error is
+    raised as a ModelFilesError, which the launcher reports and stops on."""
+
+    def tried(*args, **kwargs):
+        for attempt in range(1, tries + 1):
+            try:
+                return download(*args, **kwargs)
+            except Exception as error:  # noqa: BLE001  network errors come in many types
+                out(f"model      download failed (try {attempt} of {tries}): {type(error).__name__}: {error}")
+                if attempt == tries:
+                    raise ModelFilesError(f"the model could not be downloaded in {tries} tries; the last error: {type(error).__name__}: {error}") from error
+                sleep(wait)
+
+    return tried
+
+
 def fetch(repo: str, revision: str, fallback_dir: str | os.PathLike, download: Callable | None = None, out: Callable = print) -> str:
     """The path of a complete copy of `repo` at `revision`: the Hugging Face cache's if it
     is usable, otherwise a plain copy downloaded under `fallback_dir`. Raises ModelFilesError
-    if that copy is not usable either."""
+    if that copy is not usable either, or if the download keeps failing."""
     if download is None:
-        from huggingface_hub import snapshot_download as download
+        from huggingface_hub import snapshot_download
+
+        download = patient(snapshot_download, out)
     path = Path(download(repo, revision=revision))
     found = problems(path)
     if not found:

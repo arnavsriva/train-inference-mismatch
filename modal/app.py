@@ -27,6 +27,11 @@ hours count on the wall clock from the first container's start, and no container
 past them. A run that fails by itself is not retried. Launching the same config again
 by hand also resumes from the latest checkpoint.
 
+The stop rule (DECISIONS.md D-076: a NaN, or reward under half its peak for 50 steps in a
+row) is applied inside the container, once a minute, to the run's own metrics.jsonl
+(D-084). A run that meets it is stopped there and then, keeps everything it has written,
+ends with the reason `stop_rule` in modal_attempts.jsonl and is not retried.
+
 The container image is the pinned stack (requirements.txt + requirements.lock) on NVIDIA's
 CUDA 13.0 development image: the same Ubuntu 24.04, gcc 13.3 and CUDA 13.0 compiler as the
 Colab runtime, which vLLM needs to build its sampling kernels at engine start.
@@ -117,6 +122,9 @@ if LOCAL:
     RETRIES = modal_budget.attempts_needed(MAX_HOURS, ATTEMPT_HOURS)
 else:
     TIMEOUT, RETRIES = 3600, 1
+
+
+STOP_RULE_SECONDS = 60.0  # how often a run's container applies the stop rule to its own log
 
 
 class AttemptLimit(RuntimeError):
@@ -223,20 +231,52 @@ def train(config: str, git_info: dict, approval_id: str, hours: dict) -> int:
     # another and skips those already done, so a new container carries on where the last stopped.
     command = hours.get("command") or ["scripts/launch.py", "--config", config]
     process = subprocess.Popen([sys.executable, *command], cwd="/repo", env=env, start_new_session=True)
+    # The stop rule (a NaN, or reward under half its peak for 50 steps; D-076) is applied
+    # here, in the run's own container, once a minute, so that it does not depend on the
+    # launching machine being awake (D-084). An evaluation job logs no training steps and
+    # has no rule.
+    sys.path.insert(0, "/repo/src")
+    from mismatch_rl import stoprule
+
+    shown = {"mark": None}
+
+    def show(result: dict) -> None:
+        # One line every 25 steps, and whenever the rule is met.
+        mark = None if result["last_step"] is None else result["last_step"] // 25
+        if result["stop"] or mark != shown["mark"]:
+            shown["mark"] = mark
+            print(f"[modal] stop rule: step {result['last_step']}, reward {result['reward']}, peak {result['peak']} (step {result['peak_step']}), "
+                  f"steps in a row under half the peak {result['low_run']}" + "".join(f"; STOP {r}" for r in result["stop"]), flush=True)  # fmt: skip
+
+    watched = {"checks": 0, "reasons": []}
     try:
-        code = process.wait(timeout=max(1.0, plan["run_seconds"] - (_utcnow() - started).total_seconds()))
-        reason = "finished" if code == 0 else "failed"
-    except subprocess.TimeoutExpired:
-        _stop(process)
-        code = 4
-        reason = "approval_hours_used" if plan["ends_the_approval"] else "attempt_limit"
+        watched = stoprule.wait(
+            process,
+            None if hours.get("command") else run_dir / "metrics.jsonl",
+            max(1.0, plan["run_seconds"] - (_utcnow() - started).total_seconds()),
+            interval=STOP_RULE_SECONDS,
+            on_check=show,
+        )
+        if watched["outcome"] == "exited":
+            code = watched["code"]
+            reason = "finished" if code == 0 else "failed"
+        elif watched["outcome"] == "stop":
+            # The run ends here with everything it has written kept. Returning, not raising:
+            # Modal does not run the call again.
+            _stop(process)
+            code = 5
+            reason = "stop_rule"
+        else:
+            _stop(process)
+            code = 4
+            reason = "approval_hours_used" if plan["ends_the_approval"] else "attempt_limit"
     except BaseException:
         # The container is being stopped or preempted: Modal cancels the call here and
         # runs it again in another container.
         _stop(process)
-        record("end", reason="interrupted", exit_code=None)
+        record("end", reason="interrupted", exit_code=None, stop_rule_checks=watched["checks"])
         raise
-    record("end", reason=reason, exit_code=code)
+    record("end", reason=reason, exit_code=code, stop_rule_checks=watched["checks"], **({"stop_reasons": watched["reasons"]} if watched["reasons"] else {}))
     print(f"[modal] attempt {attempt} ended: {reason}; {command[0]} exited with code {code}", flush=True)
     if reason == "attempt_limit":
         raise AttemptLimit(f"container time limit reached on attempt {attempt}; the run resumes in a new container")

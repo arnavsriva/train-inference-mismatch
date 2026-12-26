@@ -4025,3 +4025,144 @@ ends belong here too.
   run-to-run spread directly (not asked for; about $0.15 a checkpoint at 0.5B and
   $0.23 at 1.5B). The records carry a dirty tree at `dc82ac1`; the code that made them
   is the code of the P8 commit.
+
+## O-081 — The six 1.5B C1 and C2 runs: none is flagged unsaturated by the pre-registered fit, and none was still rising over its last 50 steps beyond what two validations differ by
+
+- **Date:** 2026-12-25
+- **Run id(s):** `q15b__c1__s0`, `q15b__c1__s1`, `q15b__c1__s2`, `q15b__c2__s0`,
+  `q15b__c2__s1`, `q15b__c2__s2` (Qwen2.5-Math-1.5B on MATH, 400 steps, two H100s;
+  validation on MATH-500, greedy, every 25 steps: 17 validations a run)
+- **What was seen** (`results/tables/fit_q15b_c1_c2.md`, written by
+  `scripts/fit_runs.py` on these six runs, D-085; `acc_flex`, the primary metric; read
+  from `results/validation_problems.parquet`, all validation text original):
+  - **The fit, R(t) = A - (A - R0) exp(-t / tau), one per run:**
+
+    | run | R0 | highest (step) | at step 400 | A | tau | t90 | A - highest | unsaturated |
+    |---|---|---|---|---|---|---|---|---|
+    | q15b__c1__s0 | 0.638 | 0.722 (300) | 0.702 | 0.708 | 79.9 | 184 | -0.014 | no |
+    | q15b__c1__s1 | 0.642 | 0.718 (400) | 0.718 | 0.709 | 89.7 | 206 | -0.009 | no |
+    | q15b__c1__s2 | 0.630 | 0.722 (275) | 0.718 | 0.708 | 63.7 | 147 | -0.014 | no |
+    | q15b__c2__s0 | 0.654 | 0.736 (275) | 0.724 | 0.721 | 56.3 | 130 | -0.015 | no |
+    | q15b__c2__s1 | 0.652 | 0.742 (400) | 0.742 | 0.726 | 40.7 | 94 | -0.016 | no |
+    | q15b__c2__s2 | 0.654 | 0.732 (200) | 0.708 | 0.723 | 75.3 | 173 | -0.009 | no |
+
+    No run is flagged: every fitted A is below the run's own highest accuracy, by 0.009
+    to 0.016, where the flag needs A more than 0.05 above it. t90 is 94 to 206 steps,
+    all inside the first half of a 400-step run and one of them inside its first
+    quarter. With `acc_strict` the same: no flag, A within 0.001 of the flex value, t90
+    94 to 224.
+  - **The last 50 steps** (validations at steps 350, 375 and 400):
+
+    | run | 350 | 375 | 400 | change, 350 to 400 | wrong to right | right to wrong | sign test p |
+    |---|---|---|---|---|---|---|---|
+    | q15b__c1__s0 | 0.702 | 0.702 | 0.702 | 0.000 | 99 | 99 | 1.00 |
+    | q15b__c1__s1 | 0.700 | 0.712 | 0.718 | +0.018 | 104 | 95 | 0.57 |
+    | q15b__c1__s2 | 0.694 | 0.714 | 0.718 | +0.024 | 114 | 102 | 0.45 |
+    | q15b__c2__s0 | 0.724 | 0.722 | 0.724 | 0.000 | 93 | 93 | 1.00 |
+    | q15b__c2__s1 | 0.734 | 0.730 | 0.742 | +0.008 | 96 | 92 | 0.83 |
+    | q15b__c2__s2 | 0.720 | 0.716 | 0.708 | -0.012 | 100 | 106 | 0.73 |
+
+    Three runs are up over the last 50 steps (by 0.008 to 0.024), two are level and one
+    is down. In every run about 190 to 215 of the 500 problems changed their grade
+    between the two validations, in nearly equal numbers each way; no run's split is
+    further from even than chance gives (p 0.45 or more).
+  - **Before the last 50 steps:** the mean of the three validations at steps 275 to 325
+    against the three at 350 to 400, by run: 0.709 and 0.702; 0.705 and 0.710; 0.708
+    and 0.709; 0.726 and 0.723; 0.732 and 0.735; 0.725 and 0.715. The largest move is
+    0.010, downward. Two runs have their highest accuracy at step 400
+    (`q15b__c1__s1`, `q15b__c2__s1`); the other four at step 200 to 300.
+- **Possible explanation:** recorded, not concluded. A validation of 500 problems has a
+  standard error of about 0.02, and two validations 50 steps apart disagree on about
+  200 problems, so a change of 0.02 between them is one standard error of that
+  difference: the +0.018 and +0.024 of two C1 runs are no evidence of a rise. On this
+  measure the 1.5B runs had reached their plateau by about step 200 and 400 steps were
+  enough; nothing here asks for longer runs at 1.5B. The A and t90 above are per run
+  and without intervals; C1 against C2 is not compared here.
+- **Follow-up:** the bootstrap, the intervals and the comparisons are the rest of P9,
+  not run (D-085). For 7B this gives no reason to run more than the 1.5B runs' 400
+  steps; whether fewer would do is for the launch table (D-088).
+
+## O-082 — The 7B smoke test: the first launch died in the model download before any step; the second passed (5 steps of C1 on four H100s, a checkpoint, a resume): 40.1 s a step, 69.2 GiB peak GPU memory, 91.4 GB a checkpoint, about $5.84 for both launches
+
+- **Date:** 2026-12-25 (2026-12-26 UTC)
+- **Run id(s):** `p10_smoke_c1_qwen7b_math_h100x4_s0` (Qwen2.5-Math-7B on MATH, C1,
+  seed 0, 5 steps, Modal, 4 x H100 80GB; config hash `3640242b86d1`; D-087). Two
+  launches: approval `fa85b9a6aa92` (app `ap-7RfqMW1FU6gHuppJKm1Fkm`) and approval
+  `d83ee3ccfd61` (app `ap-g5BW0AcP9xr02jaLH3M5VL`). Both from commit `f2ffce6` with
+  uncommitted changes (this session's).
+- **What was seen** (`results/raw/p10_smoke_c1_qwen7b_math_h100x4_s0/`: `metrics.jsonl`,
+  `train.log`, `gpu_usage.jsonl`, `resume_checks.jsonl`, `modal_attempts.jsonl`;
+  `results/modal_ledger.csv`):
+  - **Launch 1 failed before training.** Container from 02:59:38 to 03:01:23 UTC,
+    105 s. `scripts/launch.py` exited with code 1 in `modelfiles.fetch`: the hub
+    client's `snapshot_download`, asking for a file's metadata, got
+    `httpx.RemoteProtocolError: Server disconnected without sending a response.` No
+    model was loaded, no step ran, `stop_rule_checks` 0. The app does not start a failed
+    run again, so it ended there. 0.029 h; the formula's estimate is $0.76; Modal had
+    billed $0.14 when read (the 22 s that fall in the hour before 03:00).
+  - **Launch 2 passed.** The download now retries (D-087 item 6); this launch needed
+    none. Container from 03:03:59 to 03:19:12 UTC, 0.254 h, exit code 0: "OK: 5 steps,
+    every required metric logged at every step, 3 validations saved per problem" and
+    "OK: resume test". The formula's estimate is $5.08; Modal's bill for that hour was
+    not out when this was written. Both launches: about $5.84 of the $54.12 smoke
+    allowance.
+  - **Order of events in launch 2.** Tests in the container, `launch.py` at 03:05:09,
+    the model's 15.2 GB downloaded and loaded, validation at step 0 logged at 03:09:32
+    (4.4 minutes after the start), steps 1 to 3 by 03:12:39, the checkpoint of step 3,
+    the stop the run file asks for, a new start at 03:12:44, the resume check at
+    03:16:41, steps 4 and 5 by 03:19:07 (about 4 minutes from the new start to the first
+    step), the checkpoint of step 5.
+  - **Time per step (s):**
+
+    | step | generation | scoring | update | weight sync | checkpoint | validation | step, without its checkpoint | tokens |
+    |---|---|---|---|---|---|---|---|---|
+    | 1 | 16.2 | 8.7 | 16.0 | 0.8 | | | 43.0 | 445,538 |
+    | 2 | 16.2 | 4.5 | 15.5 | 1.2 | | | 37.6 | 454,081 |
+    | 3 | 16.2 | 4.5 | 15.6 | 1.5 | 45.8 | 22.2 | 38.1 | 462,341 |
+    | 4 | 16.2 | 7.1 | 16.0 | 1.2 | | | 41.7 | 460,591 |
+    | 5 | 16.2 | 6.0 | 16.3 | 1.4 | 43.4 | 20.3 | 40.1 | 481,506 |
+
+    Median and mean 40.1 s a step. Steps 1 and 4 are each the first after a start. With
+    a checkpoint (44.6 s) and a validation (21.3 s) once in 25 steps: 42.7 s a step all
+    in. For comparison `q15b__c1__s0`, two H100s: 34.6 s median, 34.8 s a checkpoint,
+    14.7 s a validation, 36.6 s all in.
+  - **Memory.** Trainer, per GPU: 57.2 GB allocated and 65.8 GB reserved at the peak
+    (42.7 and 51.4 at step 1). `nvidia-smi`, sampled every 15 s: 68.8, 69.0, 69.2 and
+    69.0 GiB at the peak on the four GPUs, of an H100's 79.6 GiB, during the update;
+    about 59 GiB during generation and 35 GiB during scoring at the median (few
+    samples). About 10 GiB to spare. The estimate made before the run was 64 GiB at the
+    peak: 5 GiB low. CPU memory used: 60.6 GB of the container's 160 GiB. At 1.5B the
+    trainer's reserved memory at steps 2 to 5 (27.2 to 27.7 GB) was within 0.8 GB of
+    the whole run's peak (27.98 GB).
+  - **Checkpoint.** 91.4 GB: the model in four shards of 7.62 GB (fp32) and the
+    optimizer in four of 15.23 GB. Saved in 43 to 46 s. Steps 3 and 5 are on the
+    Volume (183 GB).
+  - **Resume check.** Validation at step 3: `val_acc_flex` 0.684 in the original
+    launch, 0.686 after the resume; `val_acc_strict` 0.682 and 0.684: one problem of
+    500, not flagged. Restored from the checkpoint: model, optimizer, lr scheduler, RNG
+    and dataloader.
+  - **Stop rule in the container (D-084).** 14 checks in launch 2, about one a minute,
+    none met; the run ended by itself. Launch 1: none (it ended before the first).
+  - **Metrics, steps 1 to 5** (recorded, not compared as a result): reward 0.441,
+    0.445, 0.477, 0.451, 0.408; `val_acc_flex` 0.682, 0.684 and 0.686 at steps 0, 3 and
+    5 in `results/summary.parquet` (the run's own log has 0.688 at step 5; the summary
+    scores the saved text again); mean |log ratio| 0.0106 to 0.0110; k3 KL 0.00052 to
+    0.00055; importance ratio p99 1.114 to 1.118, max 2.35 to 5.45; fraction with
+    |log ratio| > 0.1: 2.8% to 3.0%; entropy 0.47 to 0.56; gradient norm 0.29 to 0.61;
+    response length 748 to 825 tokens, 8% to 13% at the 2,048 limit. `q15b__c1__s0` at
+    its steps 1 to 5: mean |log ratio| 0.0090 to 0.0102, k3 KL 0.00036 to 0.00041, p99
+    1.096 to 1.099, fraction 1.8% to 2.0%, reward 0.37 to 0.41, validation 0.640 at
+    step 0.
+- **Possible explanation:** the failed download was a dropped connection at Hugging
+  Face's end on the first request for a model not yet in the Volume's cache; the same
+  call worked four minutes later. The memory peak above the estimate is likely the
+  update's activations for a 4,096-token micro-batch at 7B on top of the sharded
+  weights, gradients and optimizer state: the estimate scaled the 1.5B activations by
+  too little. The mismatch metrics being somewhat higher than at 1.5B at the same steps
+  is recorded only: five steps of one seed.
+- **Follow-up:** the launch table, priced at 42.7 s a step (D-088). Modal's bills for
+  the two launches are read at the next `scripts/modal_sync.py`; the smoke allowance row
+  is then set from them. Whether the two smoke checkpoints (183 GB) are deleted is the
+  user's call (Q55). The retry of the download has not been seen to work on a real
+  failure. One host and five steps: a full run may differ in speed by more than 10%
+  (D-088 item 7).

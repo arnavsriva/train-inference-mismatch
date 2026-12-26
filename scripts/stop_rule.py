@@ -9,6 +9,11 @@ results/raw/<run_id>/metrics.jsonl; --fetch copies that file from the Modal Volu
 nothing itself: a run named here is stopped with scripts/modal_stop.py --app, and its logs
 are fetched and kept (scripts/modal_sync.py).
 
+Since D-084 a run on Modal applies the rule to itself, in its container, once a minute
+(modal/app.py), and stops itself. This script is the second look from the launching
+machine and the way to apply the rule to logs after the fact; a gap in running it no
+longer leaves a run unwatched.
+
 Exit code 0 if no run meets the rule, 1 if one does, 2 if a run's logs could not be fetched.
 """
 

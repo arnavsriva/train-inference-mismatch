@@ -1,0 +1,31 @@
+# Smoke test (P10, DECISIONS.md D-087): 5 steps of 7B C1 on Modal, four H100s, with a
+# checkpoint and a resume, before the two 400-step 7B runs. The user's P10 prompt: "Smoke
+# test 5 steps first"; before launching: "run a few steps on H100:4 with a checkpoint and
+# a resume, within the smoke allowance. Report the billed cost and seconds per step."
+#
+# The batch, the lengths, the GPUs and every condition field are the full run's
+# (configs/models/qwen7b_math.yaml), so the time of a step, a validation and a checkpoint
+# are the full run's. What this file changes, so that five steps hold a checkpoint and a
+# resume: a checkpoint every 3 steps (every 25), and a validation every 3 steps (every
+# 25), because the resume check compares the validation of the step it resumes from
+# (D-052). Because of that second change the launcher calls the run "reduced" (D-072) and
+# scripts/step_check.py projects nothing from its wall clock, rightly: five steps with two
+# checkpoints and four validations are not a run's mix. The speed of a full run is put
+# together from this run's per-step timings and the time of one validation and one
+# checkpoint (D-087).
+#
+# Resume test: the first launch stops itself once step 3 is checkpointed and the launcher
+# starts the run again; the second launch resumes from step 3 and runs steps 4 and 5.
+run_id: p10_smoke_c1_qwen7b_math_h100x4_s0
+phase: P10
+purpose: smoke
+condition: c1
+model: qwen7b_math
+seed: 0
+total_steps: 5
+hist_freq: 5
+save_freq: 3
+stop_after_step: 3
+allow_gpu: H100
+smoke_overrides:
+  trainer.test_freq: 3

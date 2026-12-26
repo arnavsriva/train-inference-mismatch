@@ -1,0 +1,45 @@
+# Qwen2.5-Math-7B on MATH (P10, DECISIONS.md D-087): the third model of the study, for the
+# 7B confirmation of the 1.5B result, C1 against C2, one seed.
+#
+# The base model, not the -Instruct one, with the same tokenizer and chat template as
+# Qwen2.5-Math-1.5B (the system line "Please reason step by step, and put your final answer
+# within \boxed{}."), the same eos token and the same 4,096-token context.
+#
+# The user's P10 prompt: "same data, rollouts and response length as 1.5B; adjust batch
+# size and FSDP sharding to fit H100:4". What differs from a 1.5B run, all of it (D-087):
+#   model       Qwen/Qwen2.5-Math-7B (7.62 billion parameters, 15.2 GB in bf16)
+#   GPUs        4 (2): Modal H100:4. The trainer's weights, gradients and optimizer state
+#               are sharded over the four (FSDP), a quarter on each, and vLLM runs one
+#               engine per GPU.
+# Unchanged from 1.5B: the task (MATH train levels 3 to 5, MATH-500 validation), 64 prompts
+# a step, 8 rollouts per prompt, 2,048 response tokens, 1,024 prompt tokens, one update per
+# rollout batch, lr 1e-6, validation and checkpoints every 25 steps, vLLM's share of each
+# GPU, and every condition field, the micro-batch sizes among them (4,096 tokens in the
+# update, 8,192 in scoring: a condition's fields, D-041, D-074). The batch size is not
+# changed: the smoke test of D-087 is what shows whether these sizes fit an H100 at 7B.
+id: qwen2.5-math-7b
+scale: "7b"
+hf_repo: Qwen/Qwen2.5-Math-7B
+hf_revision: b101308fe89651ea5ce025f25317fea6fc07e96e
+
+# The task of the 1.5B model, value for value (configs/models/qwen15b_math.yaml).
+task:
+  name: math
+  dataset: DigitalLearningGmbH/MATH-lighteval
+  dataset_revision: 0530c78699ea5e8eb5530600900e1f328b48acad
+  train_levels: [3, 4, 5]
+  val_dataset: HuggingFaceH4/MATH-500
+  val_dataset_revision: 6e4ed1a2a79af7d8630a6b768ec859cb5af4d3be
+
+# base.yaml values this model replaces. Every key here must be one base.yaml sets.
+replaces_base:
+  data.max_response_length: 2048
+  data.max_prompt_length: 1024
+  trainer.n_gpus_per_node: 4
+
+verl:
+  actor_rollout_ref.model.enable_gradient_checkpointing: false
+  # vLLM and the trainer share each GPU, as at 0.5B and 1.5B. vLLM sleeps during the
+  # scoring pass and the update (verl frees its engine's memory), so the two do not hold
+  # their peaks at the same time (O-082).
+  actor_rollout_ref.rollout.gpu_memory_utilization: 0.4

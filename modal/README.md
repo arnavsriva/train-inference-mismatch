@@ -99,6 +99,13 @@ hf/, data/                model and dataset caches
 
 Checkpoints stay on the Volume: the last two and every 100th step (D-024).
 
+**The stop rule (D-076, D-084).** A run stops itself: its container applies the rule (a
+NaN in the reward or a mismatch metric, or reward under half its peak for 50 steps in a
+row) to the run's own `metrics.jsonl` once a minute. A run that meets it is stopped in the
+container, keeps everything it wrote, ends with the reason `stop_rule` in
+`modal_attempts.jsonl` and is not started again. `python scripts/stop_rule.py <run_id>
+--fetch` applies the same rule from this machine: a second look, not the guard.
+
 **Stopping (D-062).** Use the scripts: they pass `--yes`, check that what they stopped is
 gone, and exit non-zero with the reason otherwise.
 

@@ -4085,6 +4085,340 @@ revisit it, phase ID (P0-P11).
   leaving the estimate by more than a tenth; the user wanting every checkpoint of a
   model size on one card, which Modal does not let a launch choose.
 
+## D-084 — The stop rule runs inside each run's Modal container, once a minute; the laptop's watcher is no longer the guard
+
+- **Date:** 2026-12-25
+- **Phase:** P10 (before the 7B launch; closes the watcher gaps of P7)
+- **Decision (Claude's, on the user's "Watcher: confirm the fix for the 42-minute watcher
+  gap is in place and tested"):**
+  1. **What was in place: no fix.** The stop rule of D-076 (a NaN in the reward or a
+     mismatch metric, or reward under half its peak for 50 steps in a row) was applied
+     only by a loop on the launching laptop that ran `scripts/stop_rule.py --fetch` every
+     ten minutes. It stopped twice: for about 73 minutes in batch 7a (O-074) and for 42
+     minutes in batch 7b, 18:14 to 18:56 UTC on 2026-12-22, during which
+     `q15b__c3__s2` ended (O-077). Both times the rule was run again by hand on the full
+     logs and nothing had been missed. What followed was a note to do exactly that after
+     any gap, and to ask for the laptop to be kept awake; no code changed. That is a
+     procedure, not a fix, and it could not be confirmed as one.
+  2. **The fix.** `modal/app.py` no longer waits for the run with a plain wait. It calls
+     `stoprule.wait` (`src/mismatch_rl/stoprule.py`), which applies `stoprule.check` to
+     the run's own `metrics.jsonl` every 60 seconds while the run trains. When the rule
+     is met the container stops the run and everything it started, writes the end of the
+     attempt to `modal_attempts.jsonl` with the reason `stop_rule`, the rule's own
+     sentences (`stop_reasons`) and exit code 5, commits the Volume and returns. It
+     returns and does not raise, so Modal does not start the call again. Everything the
+     run wrote is kept, as D-076 requires.
+  3. **`stop_rule` is a final ending** (`modal_budget.ATTEMPT_FINAL`): `modal_sync.py`
+     settles and bills such a launch like any ended one.
+  4. **Every attempt records how many checks it made** (`stop_rule_checks` in its end
+     record), so a run's log shows that it was watched. The container prints one line
+     of the rule's state every 25 steps and whenever the rule is met.
+  5. **An evaluation job has no rule** (it logs no training steps). A smoke test has it
+     like any run.
+  6. **`scripts/stop_rule.py` stays** as the second look from the launching machine and
+     as the way to apply the rule to fetched logs. A gap in running it no longer leaves a
+     run unwatched.
+- **Tested:** five new tests in `tests/test_stoprule.py`, four of them beside a real
+  process with a metrics file written as a run writes it: the exit code of a run that
+  ends by itself is returned; 49 low steps do not end the wait and the 50th does, within
+  a few intervals, with the process left for the caller to stop; a NaN written as null
+  ends it and names the metric; a missing file, a line still being written and "no rule"
+  never end it. The fifth reads `modal/app.py` and `modal_budget.py`: the container
+  waits with the rule on the run's own log, a stopped run ends with `stop_rule` without
+  raising, and that ending is final. The rule itself (`stoprule.check`) is unchanged and
+  keeps its six tests. In a real container: the 7B smoke test of D-087 ran with it
+  (O-082 has the number of checks). The rule being met in a real container has not been
+  seen: no run has met it since, and making one meet it would cost a run.
+- **Why:** the container is the one machine that is certainly awake while a run trains.
+  A watcher anywhere else adds a second thing that has to stay up, and the laptop has
+  now failed at that three times (O-074, O-077, O-080) with keep-awake asked for.
+- **Alternatives considered:** keeping the laptop awake (a closed lid sleeps whatever is
+  asked; it is what failed); a second Modal function on a schedule that reads the Volume
+  and stops apps (another deployed thing to pay for and to watch, and it needs the
+  right to stop apps from inside Modal); the rule inside the trainer's own process (a
+  process judging and killing itself; the container's wait is outside it and already
+  owns stopping it); the rule in `scripts/launch.py` (it would also run on Colab, where
+  nothing asked for it; the Modal wrapper is where a Modal run is stopped today).
+- **What it does not cover:** runs on Colab. A run the rule stopped stops again at once
+  if it is launched again, because its log still meets the rule: that is intended, and
+  launching it again would need the rule changed by a decision. The rule is applied up
+  to a minute after a step is logged.
+- **Revisit if:** a run is stopped by the rule in a container (check that it ended once,
+  kept its files and was settled); the rule changes; a check is seen to stop a run on a
+  half-written log.
+
+---
+
+## D-085 — The pre-registered fit is run on the six 1.5B C1 and C2 runs only, per run, with no interval and no comparison; "still rising" is the change over the last three validations with a sign test
+
+- **Date:** 2026-12-25
+- **Phase:** P9 (one part of it, run before P10 at the user's request)
+- **Decision (the user's: "1.5B saturation: for 1.5B C1 and C2, tell me whether
+  validation accuracy was still rising over the last 50 steps. Run the pre-registered
+  fit on those six runs only and report any unsaturated flags. Don't run the rest of
+  P9."; how it is carried out is Claude's):**
+  1. **`scripts/fit_runs.py <run_id> ...`** fits the runs it is given by name and no
+     others. It reads `results/validation_problems.parquet` (the per-problem grades
+     `build_summary.py` writes, so its accuracies are those of `summary.parquet`), and
+     for each run calls `fit.fit_curve` unchanged: R(t) = A - (A - R0) exp(-t / tau), R0
+     the step-0 accuracy, A in [0, 1], the "unsaturated" flag when A is more than 0.05
+     above the run's highest accuracy (D-021). Primary metric `acc_flex`, secondary
+     `acc_strict` (D-023).
+  2. **Run on:** `q15b__c1__s0`, `s1`, `s2` and `q15b__c2__s0`, `s1`, `s2`. The table is
+     `results/tables/fit_q15b_c1_c2.md`, written by the script. The numbers are in O-081.
+  3. **"Still rising over the last 50 steps"** (Claude's definition; D-021 has none): the
+     validations at steps 350, 375 and 400; the change from 350 to 400; how many of the
+     500 problems went from wrong to right and from right to wrong between those two;
+     the exact two-sided sign test on those two counts.
+  4. **Not run:** the bootstrap, any interval, any comparison between conditions, the
+     Holm correction, the power-law fit and its AIC, the fit on training reward, and any
+     run but these six. A and t90 are recorded per run and not compared (the user:
+     "Do not report reward comparisons between conditions as conclusions yet").
+- **How it stands with earlier entries:** D-021 holds the fit back "until the grid is
+  complete"; the 0.5B grid and the twelve 1.5B runs are complete. D-055 and D-056 say
+  "no fit of A or t90 yet"; the user lifts that for these six runs. None of the four
+  open details of Q13 is used by a per-run fit. The sensitivity fit D-055 owes concerns
+  0.5B runs whose validation text was re-graded from a later launch; none of these six
+  is one of them (all 17 validations of each have `text_source` original, checked in
+  `validation_problems.parquet`; 8,500 rows a run, flex version 4).
+- **Tested:** `tests/test_fit_runs.py`, three tests on made-up runs: the sign test's
+  values, the curve and the counts of changed problems, and the flag set for a run far
+  from its plateau and not for one at it.
+- **Alternatives considered:** running the whole of P9's analysis now (the user said
+  not to); a slope fitted to the last three points (three points, each with a standard
+  error near 0.02, give a slope no better than the difference of the ends); a longer
+  window (the user named 50 steps).
+- **Revisit if:** P9 defines "saturated" otherwise; the fit module changes before P9
+  (then these six are fitted again there).
+
+---
+
+## D-086 — The plan gets a $40 reserve for running the two stopped 0.5B C3 runs again; with it the projection is $1,458.20, 76.7% of the credit, $156.80 under the $1,615 line
+
+- **Date:** 2026-12-25
+- **Phase:** P10 (budget, before the 7B launch)
+- **Decision (the user's: "Budget: re-project the plan including P8's actual cost and a
+  $40 reserve for re-running the two stopped 0.5B C3 runs. Show spend to date, the
+  remaining plan, and the total against the $1,615 line."):**
+  1. **The reserve** is a row of `modal/budget.yaml` `plan`: "reserve, 0.5B C3 s0 and s1
+     again", an allowance of $40.00. It approves nothing and raises no cap. The two runs
+     (`q05b__c3__s0`, `q05b__c3__s1`) stay under `ended_run_ids`: whether they are run
+     again is the user's to decide, and no run file, cap or launch follows from this row.
+  2. **P8's actual cost** is in the ledger and so in the spend to date: $19.37 on the
+     fallback line, four evaluation jobs, each at Modal's bill (O-080). Re-read on
+     2026-12-26 UTC with `modal_sync.py`: no bill had changed.
+  3. **The projection** (`scripts/modal_budget.py --projection`, 02:57 UTC on
+     2026-12-26, before the 7B smoke test):
+
+     | | |
+     |---|---|
+     | spend to date, every row of the ledger, both lines | $787.10 |
+     | remaining plan: 7B C1 and C2 at the playbook's 60 H100-hours each | $576.98 |
+     | remaining plan: the reserve | $40.00 |
+     | remaining plan: smoke tests still to run | $54.12 |
+     | remaining plan, all | $671.10 |
+     | total | $1,458.20 |
+     | as a share of the $1,900.00 credit | 76.7% |
+     | against the 85% line of $1,615.00 | $156.80 under |
+     | against the credit | $441.80 under |
+
+     The same with the 7B smoke test billed and the 7B rows at its measured speed is in
+     D-088.
+- **Why:** the user wants the 7B launch sized knowing what is held back for C3.
+- **Alternatives considered:** taking the two runs out of `ended_run_ids` (the row
+  would then price them at their measured $11.49 each and read as a decision to run
+  them); keeping the reserve inside the smoke allowance (two different things in one
+  figure).
+- **Revisit if:** the user decides on the C3 reruns (the row becomes runs with a cap, or
+  goes); a rerun is priced above $20.
+
+## D-087 — P10: the 7B model file changes only the model and the number of GPUs; the smoke test is five steps of C1 on four H100s with a checkpoint and a resume; a model download is tried again when the connection drops
+
+- **Date:** 2026-12-25 (2026-12-26 UTC)
+- **Phase:** P10
+- **The user's instructions, as given.** The P10 prompt: "Confirm the main 1.5B finding
+  at 7B with Qwen2.5-Math-7B: C1 vs C2, seed 0. 1. configs/models/qwen7b_math.yaml: same
+  data, rollouts and response length as 1.5B; adjust batch size and FSDP sharding to fit
+  H100:4. Smoke test 5 steps first. 2. Step count from the P6 recommendation, and the
+  budget guard must approve both runs together before either starts. 3. Evaluate with P8
+  and add to the P9 figures as a separate panel. Acceptance: both runs complete; the 7B
+  result agrees or disagrees with 1.5B, and the paper text says which, either way." And
+  with it: "Before launching P10: 1. 1.5B saturation: for 1.5B C1 and C2, tell me
+  whether validation accuracy was still rising over the last 50 steps. Run the
+  pre-registered fit on those six runs only and report any unsaturated flags. Don't run
+  the rest of P9. 2. Budget: re-project the plan including P8's actual cost and a $40
+  reserve for re-running the two stopped 0.5B C3 runs. Show spend to date, the remaining
+  plan, and the total against the $1,615 line. 3. Watcher: confirm the fix for the
+  42-minute watcher gap is in place and tested. 4. 7B smoke test: run a few steps on
+  H100:4 with a checkpoint and a resume, within the smoke allowance. Report the billed
+  cost and seconds per step. 5. Launch table: show me 7B C1 and C2 with the estimated
+  cost from the smoke test's measured speed, a cap of the estimate plus 10%, and the
+  step-25 check on both runs." Items 1 to 3 are D-085, D-086 and D-084; this entry is
+  item 4's design and O-082 its result; item 5 is D-088.
+- **Decision (Claude's, within those instructions):**
+  1. **`configs/models/qwen7b_math.yaml`.** `Qwen/Qwen2.5-Math-7B` at revision
+     `b101308fe89651ea5ce025f25317fea6fc07e96e`. A 7B run differs from a 1.5B run in two
+     things only: the model, and `trainer.n_gpus_per_node` 4 in place of 2. The task
+     block is the 1.5B file's, value for value (MATH train levels 3 to 5, MATH-500
+     validation, 2,048 response tokens, 1,024 prompt tokens), as are gradient
+     checkpointing (off) and vLLM's share of each GPU (0.4).
+     `tests/test_runconfig.py` holds this for C1 and for C2.
+  2. **The batch size is not changed.** The prompt allows adjusting it "to fit H100:4";
+     it fits as it is (O-082: 69.2 GiB at the peak on an 80 GB H100), so 64 prompts a
+     step, 8 rollouts each and one update per rollout batch stay as at 1.5B, and the
+     micro-batch sizes stay the conditions' (4,096 tokens in the update, 8,192 in
+     scoring; D-041, D-074). The sharding is FSDP over the four GPUs, which follows
+     from the GPU count: no other setting.
+  3. **The smoke test** is `configs/runs/p10_smoke_c1_qwen7b_math_h100x4_s0.yaml`
+     (config hash `3640242b86d1`): C1, seed 0, 5 steps, the full batch, a checkpoint
+     every 3 steps, a stop of its own after step 3 and a resume from that checkpoint,
+     a validation every 3 steps so that the resume has one to be checked against (D-052,
+     D-072). Launched with `--gpu H100 --max-hours 1.1 --max-usd 21.5`: worst case
+     $21.34, inside the $22.74 then left on the main line and the $54.12 smoke
+     allowance. It is a reduced run (`smoke_overrides`), so nothing is projected from it
+     by `step_check.py`.
+  4. **What a full run's speed is taken from.** Five steps with two checkpoints and
+     three validations are not a run's mix. So: the median time of a step without its
+     checkpoint, plus one checkpoint and one validation per 25 steps, plus 0.25 h per
+     run outside the steps (start, model load, the last save; `q15b__c1__s0` used
+     0.23 h over its two launches).
+  5. **Only C1 is smoke-tested at 7B.** C2 changes the precision of vLLM and of the
+     trainer and nothing about size; at 1.5B it had its own smoke test (O-074) and ran
+     at C1's speed (4.02, 3.00 and 4.13 h of container time for the three C2 runs; 4.30,
+     4.15 and 2.97 h for C1). At 7B its first check is step 25 of the run itself (D-088).
+  6. **A download that fails is tried again.** The first launch of the smoke test ended
+     in the model download (O-082). `modelfiles.fetch` now wraps the hub's download in
+     `modelfiles.patient`: up to 5 tries, 20 s apart, each failure printed; after the
+     fifth the launch stops with a `ModelFilesError`. Tested in
+     `tests/test_modelfiles.py` with a download that fails twice and one that never
+     works. The second launch needed no retry, so the retry has not yet been seen to
+     save a real launch.
+  7. **The full runs' files are not written yet.** Proposed ids: `q7b__c1__s0` and
+     `q7b__c2__s0`. They are grid runs: once they exist the P8 job list must cover them
+     (`tests/test_evals.py`), and their step count is the user's to approve (D-088). They
+     are written when the launch table is approved.
+- **Why:** the prompt asks for the same task at a larger model; every setting kept is
+  one fewer difference between the 1.5B and the 7B comparison of C1 and C2.
+- **Alternatives considered:**
+  - *A smaller batch or gradient checkpointing at 7B.* Not needed: the smoke test fits
+    with about 10 GiB to spare on each GPU. Gradient checkpointing is the fallback if a
+    full run runs out of memory, and would be a difference from 1.5B to record.
+  - *A 20-step smoke test, as the rule for a full run says.* It would have cost about $3
+    more and given a steadier speed. The prompt says 5, and the step-25 check of each
+    run gives the better figure.
+  - *A smoke test of C2 as well.* About $5. Not asked for; the step-25 check covers it
+    for about $8 of a run that then goes on.
+  - *Retrying the launch by hand only.* The same dropped connection at the start of a
+    400-step run would cost a launch and a wait each time.
+- **Revisit if:** a full 7B run runs out of GPU memory (peak memory depends on the
+  longest sequences of a step, and five steps saw few); C2's step 25 differs from C1's
+  in speed or memory; the download fails five times in a row.
+
+## D-088 — After the 7B smoke test: the plan projects to $1,073.00 at measured speeds ($542.00 under the $1,615 line); the 7B launch table, for the user's approval: C1 and C2, 400 steps each, $96.19 a run, a batch cap of $211.62, a check at step 25 of both
+
+- **Date:** 2026-12-25 (2026-12-26 UTC)
+- **Phase:** P10
+- **Decision (Claude's: the record and the measured hours in `modal/budget.yaml`. The
+  launch table is a proposal: no 7B run file is written, no cap is raised and nothing is
+  launched until the user approves it; D-068 stands: no cut and no change to the 7B runs
+  without asking):**
+  1. **The projection** (`scripts/modal_budget.py --projection`, 03:24 UTC on
+     2026-12-26, after the smoke test; D-086 has the one before it):
+
+     | | at the playbook's hours for 7B | at the smoke test's speed for 7B |
+     |---|---|---|
+     | spend to date, every row of the ledger, both lines | $792.32 | $792.32 |
+     | remaining plan: 7B C1 and C2 | $576.98 | $192.40 |
+     | remaining plan: the reserve, 0.5B C3 s0 and s1 again | $40.00 | $40.00 |
+     | remaining plan: smoke tests still to run | $48.28 | $48.28 |
+     | remaining plan, all | $665.26 | $280.68 |
+     | total | $1,457.58 | $1,073.00 |
+     | as a share of the $1,900.00 credit | 76.7% | 56.5% |
+     | against the 85% line of $1,615.00 | $157.42 under | $542.00 under |
+     | against the credit | $442.42 under | $827.00 under |
+
+     Spend to date includes P8's $19.37 (O-080) and the two smoke launches at $0.14
+     (Modal's bill so far for the first) and $5.08 (the formula's estimate for the
+     second; Modal's bill for that hour was not out). The smoke allowance is $54.12 less
+     the two launches at the formula's estimate ($0.76 + $5.08). The 7B row keeps its
+     playbook figure (60 H100-hours a run) and gets `measured_gpu_hours_each: 19.98`
+     ($192.40 for the two; $192.38 in item 3, where the hours are not rounded).
+     Not in the plan: the P8 evaluation of the 7B checkpoints (eight evaluations; the
+     101 of P8 cost $19.37 in all), and Volume storage (item 8).
+  2. **The speed and the price of a run.** From O-082: 40.1 s a step (median of five),
+     44.6 s a checkpoint and 21.3 s a validation, each once in 25 steps: 42.7 s a step
+     all in. 400 steps are 4.74 h; with 0.25 h outside the steps, 4.99 h on four H100s,
+     19.98 H100-hours, $96.19 by the billed-cost formula ($0.20 + 1.12 x GPU-hours x
+     $4.29). The playbook's figure was 60 H100-hours and $288.49 a run.
+  3. **The launch table, for approval:**
+
+     | | 7B C1 | 7B C2 |
+     |---|---|---|
+     | run id (proposed) | `q7b__c1__s0` | `q7b__c2__s0` |
+     | condition | C1: vLLM BF16 + FSDP BF16 | C2: vLLM FP16 + FSDP FP16 |
+     | model, seed | Qwen2.5-Math-7B, seed 0 | Qwen2.5-Math-7B, seed 0 |
+     | GPUs | 4 x H100 (`H100!:4`) | 4 x H100 (`H100!:4`) |
+     | steps | 400 | 400 |
+     | seconds per step | 42.7 (the smoke test) | 42.7 (C1's; C2 is not measured at 7B) |
+     | hours, H100-hours | 4.99, 19.98 | 4.99, 19.98 |
+     | estimate | $96.19 | $96.19 |
+     | cap, estimate + 10% | $105.81 | $105.81 |
+     | `--max-hours` (its worst case) | 5.49 ($105.71) | 5.49 ($105.71) |
+
+     The batch: estimate $192.38, cap $211.62. The main line is at $559.23 of its
+     $576.75; for the guard to approve both runs it has to be raised to what is
+     committed at launch plus $211.62 ($770.85 as the ledger stands). That is the
+     user's to set.
+  4. **400 steps** is "the step count from the P6 recommendation": D-075 recommended
+     keeping the plan and left any shortening of the 7B runs to the 7B smoke test. The
+     smoke test gives no reason to shorten: both runs at 400 steps cost a third of the
+     plan's figure. The 1.5B runs had flattened by about step 200 (O-081), so fewer
+     steps might do (300 steps: $73.39 a run; 200: $50.60), but equal length keeps the
+     fit and the comparison with 1.5B like for like. Recommendation: 400. The user's
+     call.
+  5. **Both approved before either starts.** The guard is run on both run files without
+     recording; only if both worst cases together fit under the main line's cap and the
+     total stays under $1,615 are the two launched, one after the other. If the second
+     launch is refused or fails to start, the first is stopped
+     (`scripts/modal_stop.py --app`).
+  6. **The check at step 25, on both runs, while they run** (`scripts/modal_fetch.py`
+     then `scripts/step_check.py <run_id> --through 25 --gpu H100 --cap-left ...`, about
+     25 minutes and $8 into each run). Pass marks: (a) the precision is the condition's
+     in vLLM and in the trainer (BF16 for C1, FP16 for C2), read from the run's log;
+     (b) every required metric is logged at every step, none NaN; (c) the validations
+     at steps 0 and 25 are saved in full and the checkpoint at step 25 is complete on
+     the Volume; (d) no out-of-memory error, peak GPU memory under the H100's 79.6 GiB;
+     (e) the speed and the projected bill fit the run's cap. Proposed rule: if (a) to
+     (d) fail on a run, that run is stopped and reported, and the other goes on only if
+     its own check passes; if only (e) fails, nothing is stopped and the user is told at
+     once (item 7). The stop rule of D-084 runs in each container throughout.
+  7. **What the 10% margin does not cover.** The speed is five steps on one host. At
+     1.5B the same 400 steps took 2.97 to 4.30 h of container time (C1) and 3.00 to
+     4.13 h (C2), and `q15b__c1__s0`'s second container ran about 15% slower a step
+     than its first (30.1 s, then 34.6 s at the median; D-075). A 7B run 15% slower than
+     the smoke test (49.1 s a step) would use its 5.49 h at about step 384: it then ends
+     at its hour limit with its checkpoint of step 375 and needs a second approval of a
+     few dollars to finish. A cap of the estimate plus 25% ($120.24 a run, $240.48 the
+     batch) would cover that case. The table above is the 10% the user asked for; the
+     wider cap is offered, not applied.
+  8. **Storage.** A 7B checkpoint is 91.4 GB (O-082). A finished run keeps five
+     (steps 100, 200, 300, 375 and 400; D-024): 457 GB a run, 914 GB for the two, on top
+     of the smoke test's two (183 GB, still on the Volume). What Modal bills for Volume
+     storage beyond its free allowance is not verified (D-060 used $0.09 a GiB-month as
+     a guess). Q55.
+- **Why:** the user asked for the table before any 7B launch, priced from a measured
+  speed.
+- **Alternatives considered:** pricing the runs with a margin for a slower host inside
+  the estimate (the user asked for the smoke test's speed and a 10% cap, so the margin
+  is shown beside it instead); stopping each run at step 25 for the check and resuming
+  it (a restart of four H100s with a 91 GB checkpoint to load costs about 4 minutes,
+  and the check reads the logs just as well while the run goes on); launching C1 alone
+  first and C2 after its step 25 (safer for C2, but the prompt has both approved
+  together, and C2 would start half an hour later on another host either way).
+- **Revisit if:** step 25 of either run shows a speed more than 10% from 42.7 s; Modal's
+  bills for the smoke launches differ from the formula's estimates by more than a
+  dollar; the user changes the step count or the cap.
+
 ## Open questions
 
 - **Q1 (2026-11-25, P0) — Where is the git remote?** This directory is not a git
@@ -4723,3 +5057,19 @@ revisit it, phase ID (P0-P11).
   evaluations run on Modal and read the Volume there (D-082); no Modal token goes to
   Colab. Q54 (a step-0 row for the base models) is still open, with Q50, Q43, Q44, Q34
   and Q23 to Q25.
+- **Q55 (2026-12-25, P10) — The 7B launch table, and what to keep on the Volume.**
+  (a) D-088's launch table waits for the user's approval: `q7b__c1__s0` and
+  `q7b__c2__s0`, 400 steps each, $96.19 a run from the smoke test's 42.7 s a step, a
+  batch cap of $211.62 (estimate + 10%), which needs the main line's cap raised to what
+  is committed at launch plus $211.62 ($770.85 as the ledger stands), and the step-25
+  rule of D-088 item 6. (b) Should the cap be the 10% asked for or 25% ($240.48 the
+  batch), given that 1.5B runs differed by more than 10% in speed from one container to
+  the next (D-088 item 7)? Claude's recommendation: 25%, or 10% knowing that a slow run
+  ends near step 384 and needs a second approval. (c) The smoke test left two 7B
+  checkpoints on the Volume, 183 GB
+  (`results/raw/p10_smoke_c1_qwen7b_math_h100x4_s0/checkpoints/`); the two runs will
+  keep about 914 GB more. May the smoke test's two be deleted, and does the user know
+  what Modal bills for Volume storage? Not deleted without a yes. (d) The P8 evaluation
+  of the 7B checkpoints is not in the plan; it gets its own table before it runs.
+  Blocking for the 7B launches: (a) and (b). Q54, Q50, Q43, Q44, Q34 and Q23 to Q25 are
+  still open.
