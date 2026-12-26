@@ -4495,6 +4495,62 @@ revisit it, phase ID (P0-P11).
   a resume would reset it: verl does not checkpoint the scaler); either run projects
   above its cap at step 25 or step 200.
 
+## D-090 — 7B C2 is resumed from its step-25 checkpoint under the same cap; the gradient-norm mark of D-089 was an untested threshold and is replaced for C2 by failure checks on reward, validation and entropy; the gradient norm is still watched and is reported at step 200
+
+- **Date:** 2026-12-26
+- **Phase:** P10
+- **The user's words:** "Before resuming, compare 7B C2 with 7B C1 over steps 1–31:
+  training reward, validation at step 25, entropy, mean response length and truncation
+  rate, the share of groups with zero advantage (all 8 rewards equal), and the mismatch
+  metrics. Then: if reward, validation and entropy show no collapse, resume C2 from its
+  step-25 checkpoint under the same cap and log in DECISIONS.md that the gradient-norm
+  mark was an untested threshold, replaced for C2 by those failure checks. Keep
+  monitoring C2's gradient norm and report it at step 200. If anything does show
+  collapse, keep it stopped and report."
+- **Decision:**
+  1. **The gradient-norm mark was an untested threshold.** D-089 item 6 (i) stopped C2
+     if its median gradient norm over steps 1 to 25 was more than 25% away from C1's.
+     Claude set that number from the 1.5B runs without testing it at 7B. It did not
+     carry over: at 7B the logged norm is mostly the gradient of one embedding row
+     (O-085), and the ratio it compares moves with how far each run has got. The mark is
+     withdrawn for C2. Nothing in O-084 or O-085 is changed; the stop at step 31 stands
+     as what happened.
+  2. **What replaces it for C2:** failure checks on training reward, validation accuracy
+     and entropy, read against C1 at the same steps and against C1 at like reward. No new
+     number is set as a mark. Collapse means the reward falling, the validation accuracy
+     falling below its step-0 value, or the entropy going to zero. If any of the three
+     shows collapse, C2 is stopped and reported.
+  3. **Still in force for C2:** the in-container stop rule of D-084 (a non-finite value,
+     or reward below half its peak for 50 steps running); the cap; the other step-25
+     marks of D-089, which C2 passed.
+  4. **The comparison over steps 1 to 31 shows no collapse** (O-087): reward 0.46, 0.68,
+     0.75 by window against C1's 0.45, 0.55, 0.66; validation 0.668 to 0.740 against
+     C1's 0.676 to 0.734; entropy 0.156 over steps 21 to 31 and level there, where C1 is
+     at 0.230 and still falling. So C2 is resumed.
+  5. **The resume:** the same run file (`configs/runs/q7b__c2__s0.yaml`, not changed), so
+     the run starts again from its step-25 checkpoint and runs steps 26 to 400. `--gpu
+     H100 --max-hours 5.68 --max-usd 109.51`: the worst case, $109.37, is inside what is
+     left of C2's cap ($120.24 less the $10.73 estimated for the stopped launch =
+     $109.51). Approval `eca4b0c6c143`, app `ap-y85riDfLnrp3cKBXUS7kWO`, launched 06:43
+     UTC from commit `3f1d761` with a clean tree.
+  6. **The gradient norm:** watched through the run and reported at step 200 next to
+     C1's at the same steps and at like reward and entropy. Reported, not a mark.
+  7. **Not available:** the share of groups with zero advantage. No run of the study
+     saved its training rollouts or logged rewards by group, so it cannot be read for
+     steps 1 to 31 (O-087). Logging it would mean new code or a config field that every
+     condition would need; nothing was changed.
+- **Why:** the user's instruction. The mark compared two things that are not alike at 7B,
+  and stopping a healthy run on it would cost the 7B comparison its second arm.
+- **Alternatives considered:** keeping C2 stopped (loses C1 against C2 at 7B, which is
+  what P10 is for); a one-batch gradient test in FP32, BF16 and FP16 on a GPU first (a
+  few dollars and new code; the user chose the failure checks); adding a zero-advantage
+  log before the resume (C2's steps 26 on would then run different code from C1 and from
+  C2's first 31 steps).
+- **What would make us revisit it:** collapse in C2's reward, validation or entropy; a
+  non-finite value; C2's gradient norm at step 200 far outside C1's range at like reward
+  and entropy together with a worse outcome; a need for the zero-advantage share in the
+  paper (it would have to be logged in a new run).
+
 ## Open questions
 
 - **Q1 (2026-11-25, P0) — Where is the git remote?** This directory is not a git
@@ -5203,3 +5259,11 @@ revisit it, phase ID (P0-P11).
   Still the user's call; blocking for C2 only. Q56 stands: the scale is still derived,
   now with the optimizer's step counter as a second ground. Q55 (c) and (d), Q54, Q50,
   Q43, Q44, Q34 and Q23 to Q25 are still open.
+
+- **Q57, answered (2026-12-26):** the user: "if reward, validation and entropy show no
+  collapse, resume C2 from its step-25 checkpoint under the same cap". They show none
+  (O-087), and C2 was resumed at 06:43 UTC (D-090, approval `eca4b0c6c143`, app
+  `ap-y85riDfLnrp3cKBXUS7kWO`). The gradient-norm mark is withdrawn for C2 as an untested
+  threshold; the gradient norm is reported at step 200. The marks Claude proposed under
+  "Q57, answered in part" (a skipped step as a stop mark) were not taken up; the failure
+  checks of D-090 are what holds. Q56 (the loss scale is derived, not read) stands.

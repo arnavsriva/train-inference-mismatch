@@ -4464,3 +4464,65 @@ ends belong here too.
 - **Follow-up:** C1 runs to step 400 (the in-container stop rule of D-084 is on); then
   `modal_sync.py q7b__c1__s0`, the health check and the ledger. C2 waits for the user's
   answer to Q57.
+
+## O-087 — 7B C2 against 7B C1 over steps 1 to 31: C2 is ahead on reward, level with C1 on validation, lower on entropy without collapse, shorter and less truncated, and its mismatch is about 70 times smaller; the share of zero-advantage groups was never logged; C2 is resumed
+
+- **Date:** 2026-12-26 (06:40 to 06:50 UTC)
+- **Run id(s):** `q7b__c2__s0` (steps 1 to 31 of the stopped launch, approval
+  `49cdd13b9799`; resumed under approval `eca4b0c6c143`), `q7b__c1__s0` (running, at
+  step 241 when read); for reference `q15b__c{1,2}__s{0,1,2}`
+- **Why now:** the user's instruction before the resume (quoted in D-090).
+- **What was seen** (`results/raw/<run>/metrics.jsonl` and `validation/`; means over the
+  steps of each window, C1 then C2):
+
+  | | steps 1 to 10 | steps 11 to 20 | steps 21 to 31 | steps 1 to 31 |
+  |---|---|---|---|---|
+  | training reward | 0.452 / 0.464 | 0.545 / 0.678 | 0.656 / 0.749 | 0.555 / 0.634 |
+  | entropy | 0.528 / 0.513 | 0.359 / 0.206 | 0.230 / 0.156 | 0.368 / 0.287 |
+  | response length, tokens | 773 / 794 | 818 / 779 | 768 / 670 | 786 / 745 |
+  | truncated at 2,048 tokens | 10.5% / 11.4% | 10.3% / 7.6% | 8.5% / 3.9% | 9.7% / 7.5% |
+  | log-prob gap, mean | -5.2e-4 / -9e-6 | -4.8e-4 / -8e-6 | -3.8e-4 / -3e-6 | -4.6e-4 / -7e-6 |
+  | abs log ratio, mean | 0.0109 / 0.0014 | 0.0094 / 0.0009 | 0.0075 / 0.0008 | 0.0092 / 0.0010 |
+  | k3 KL | 5.3e-4 / 9e-6 | 4.7e-4 / 6e-6 | 3.9e-4 / 5e-6 | 4.6e-4 / 7e-6 |
+  | importance ratio, p99 | 1.116 / 1.015 | 1.113 / 1.013 | 1.108 / 1.012 | 1.112 / 1.013 |
+  | importance ratio, max (mean of steps) | 3.23 / 1.25 | 2.47 / 1.15 | 2.51 / 1.12 | 2.73 / 1.17 |
+  | frac abs log ratio > 0.1 | 2.9% / 0 | 2.7% / 0 | 2.3% / 0 | 2.6% / 0 |
+  | gradient norm, median | 0.442 / 0.412 | 0.280 / 0.197 | 0.272 / 0.156 | 0.321 / 0.188 |
+
+  - **Validation (strict, 500 problems):** step 0: C1 0.676, C2 0.668; step 25: C1
+    0.734, C2 0.740. Boxed answers at step 25: 0.960 and 0.964.
+  - **Reward:** C2 rises through all three windows; its lowest step after step 10 is
+    step 31 (0.613), where C1 also drops (0.547, from 0.699): the two runs draw the same
+    prompts at the same step. No aborted response and no non-finite log-prob in either
+    run.
+  - **Entropy:** C2 falls from 0.59 (step 6) to 0.17 by step 16 and then stays between
+    0.143 and 0.177 for steps 16 to 31. C1 reaches the same level later and goes on
+    below it without collapse: 0.155 over steps 71 to 112, 0.131 over steps 151 to 200,
+    with reward 0.78 and validation 0.746 at step 200 (O-086).
+  - **Length and truncation:** C2's responses get shorter as its reward rises (670
+    tokens and 3.9% truncated over steps 21 to 31). C1 does the same later (637 tokens
+    over steps 151 to 200, 1.8% truncated over its last 66 steps to 200).
+  - **Mismatch:** C2's is far below C1's on every measure, as at 1.5B. Over steps 1 to
+    31 at 1.5B, three seeds: k3 KL 3.8e-4 (C1) against 4.2e-6 to 4.3e-6 (C2); frac abs
+    log ratio > 0.1: 1.9% against 0; mean of the steps' max importance ratio 2.9 to 3.8
+    against 1.16 to 1.21.
+  - **Share of groups with zero advantage (all 8 rewards equal): not available.** It was
+    never logged, and no run saved its training rollouts (`trainer.rollout_data_dir` is
+    null in every composed config), so the rewards by group of steps 1 to 31 cannot be
+    recovered. The mean reward does not bound it usefully (at a reward of 0.75 the share
+    can be anything from 0 to 1). What the logs do hold is each step's largest and
+    smallest advantage, which say only which groups existed: the largest is 2.475 (a
+    group with one right answer in eight) at every step of C1 and at 28 of C2's 31; at
+    C2's steps 20, 25 and 30 it is 1.620, so no group had exactly one right answer
+    there. The smallest is -2.475 (seven right in eight) at every step of both runs.
+- **Possible explanation.** No collapse: C2's reward and validation go up and its
+  entropy settles at a level C1 passes through later with no harm. C2 looks like C1
+  some tens of steps on, which is also what its shorter responses and lower truncation
+  say. Recorded, not concluded: C2 ahead of C1 over the first 31 steps, on one seed.
+  Claude's guess for the low gradient norm, which the logs cannot test: with a higher
+  reward more groups have eight right answers and so no advantage, and their tokens
+  still count in the token mean, which lowers the gradient; the zero-advantage share
+  that would test this was not logged.
+- **Follow-up:** C2 resumed from step 25 (D-090). Its steps 26 to 31 are run again, so
+  `metrics.jsonl` will hold those steps twice, as after the earlier resumes. Gradient
+  norm, reward, validation and entropy are read against C1 at step 200.
