@@ -4166,3 +4166,44 @@ ends belong here too.
   user's call (Q55). The retry of the download has not been seen to work on a real
   failure. One host and five steps: a full run may differ in speed by more than 10%
   (D-088 item 7).
+
+## O-083 — The 7B C1 configuration, checked before the launch: it differs from `q15b__c1__s0` in the model and in the number of GPUs (2 to 4) and in nothing else; 46 of base.yaml's 49 values are carried unchanged
+
+- **Date:** 2026-12-25 (2026-12-26 UTC)
+- **Run id(s):** the proposed `q7b__c1__s0` and `q7b__c2__s0` (no run file yet; resolved
+  with `runconfig.resolve_run` from the run definition of D-088), against `q15b__c1__s0`
+  and against `p10_smoke_c1_qwen7b_math_h100x4_s0` as it ran
+- **What was seen** (asked by the user: "confirm the 7B config matches the plan ... Show
+  the diff between the 7B config and the 1.5B C1 config"):
+  - **Resolved configs, 7B C1 against `q15b__c1__s0`.** The same 67 verl keys in both.
+    One value differs: `trainer.n_gpus_per_node` 2 and 4. Outside verl: the model
+    (`Qwen/Qwen2.5-Math-1.5B` at `4a83ca6e` and `Qwen/Qwen2.5-Math-7B` at `b101308f`,
+    its id and scale), the run id, the phase, the W&B name and tags, the config hash
+    (`3f02d960b2f9` and `145ec4589b4b`). The task block is equal, value for value.
+  - **7B C1 against 7B C2:** `actor_rollout_ref.rollout.dtype` (bfloat16 and float16)
+    and the trainer's `mixed_precision.param_dtype` (bf16 and fp16): two condition
+    fields, nothing else.
+  - **Against `configs/base.yaml`** (unchanged since `f2ffce6`, as are the condition
+    files): 46 of its 49 values are carried unchanged. The three replaced, by the model
+    file's `replaces_base`: `data.max_response_length` 1024 to 2048,
+    `data.max_prompt_length` 512 to 1024 (both as at 1.5B, D-069) and
+    `trainer.n_gpus_per_node` 1 to 4. The 18 keys base.yaml does not hold: 12 condition
+    fields, 4 seeds from the launcher, and gradient checkpointing (off) and vLLM's GPU
+    share (0.4) from the model file, both as at 1.5B.
+  - **The plan's fields:** 64 prompts a step x 8 rollouts (512 responses), mini-batch 64
+    and 1 epoch (one update per rollout batch), 2,048 response tokens, 1,024 prompt
+    tokens, lr 1e-6, validation and checkpoint every 25 steps, 4 GPUs on one node.
+  - **What verl composed, defaults included** (`hydra/.hydra/config.yaml` of the 1.5B
+    run and of the 7B smoke test, 902 keys each, the same key set): the differences are
+    the model path, `trainer.n_gpus_per_node`, the run's name and folders, and the smoke
+    test's own `save_freq`, `test_freq` and step count (3, 3 and 5 against 25, 25 and
+    400). No FSDP setting differs: strategy `fsdp`, `fsdp_size` -1 (all GPUs),
+    no parameter or optimizer offload, `reshard_after_forward` true, vLLM with
+    `tensor_model_parallel_size` 1 (one engine per GPU) and `free_cache_engine` true.
+    The smoke test's checkpoint confirms the layout: `fsdp_config.json` has
+    `"FSDP_version": 1, "world_size": 4`, and the model and optimizer are four shards,
+    ranks 0 to 3.
+- **Possible explanation:** none needed; this is what D-087 set out to do and what
+  `tests/test_runconfig.py` asserts for C1 and C2.
+- **Follow-up:** the run files are written from the same definition when the launch
+  table is approved; the test then reads them from the files.
