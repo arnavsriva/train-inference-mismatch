@@ -4594,3 +4594,223 @@ ends belong here too.
   there, with its gradient norm). If the zero-advantage share is wanted for the paper,
   it has to be logged in a new run or measured from saved checkpoints on a GPU; neither
   is planned or approved.
+
+## O-089 — 7B C1 is complete: 400 of 400 steps, every metric and all 17 validations logged, no non-finite value, 4.53 h on 4 x H100, estimated bill $87.21 against a $120.24 cap
+
+- **Date:** 2026-12-26 (finished 08:23:33 UTC; synced 08:26 UTC)
+- **Run id(s):** `q7b__c1__s0` (approval `4fe7cd6b2c79`, app
+  `ap-zpAPqYOHmzpVfiXlHrN1YK`, one container, no restart)
+- **What was seen** (`scripts/modal_sync.py q7b__c1__s0 --no-summary`, then
+  `scripts/step_check.py q7b__c1__s0`, exit code 0; files in
+  `results/raw/q7b__c1__s0/`):
+  - **End:** "attempt 1 ended: finished", exit code 0; the in-container stop rule ran
+    270 checks and never fired.
+  - **Logging:** 400 of 400 steps with every required metric; 17 validations (steps 0 to
+    400, every 25) with all 500 problems each; histograms at steps 100, 200, 300 and
+    400. No non-finite value in any logged field.
+  - **Time and cost:** 4.527 h in one container, 39.8 s a step with validation and
+    checkpoints. Estimated bill $87.21 (hours x rate $86.90); Modal's report showed
+    $79.44 at sync time, which may still be incomplete. The step-200 projection was
+    about $93 (O-086); the cap is $120.24.
+  - **Validation accuracy (strict), steps 225 to 400:** 0.746, 0.766, 0.760, 0.748,
+    0.770, 0.728, 0.754, 0.760. Over the whole run it is 0.676 at step 0, 0.734 at step
+    25, and between 0.728 and 0.770 from then on; the highest is 0.770 at step 325 and
+    the largest drop between two evals is 0.042 (step 325 to 350).
+  - **Training, by window (means unless said):**
+
+    | steps | reward | entropy | grad norm, median (max) | response length | truncated | k3 KL | frac abs log ratio > 0.1 |
+    |---|---|---|---|---|---|---|---|
+    | 1 to 100 | 0.682 | 0.231 | 0.282 (4.41) | 711 | 5.4% | 3.9e-4 | 2.3% |
+    | 101 to 200 | 0.773 | 0.137 | 0.148 (0.52) | 643 | 1.9% | 3.2e-4 | 1.9% |
+    | 201 to 300 | 0.802 | 0.113 | 0.109 (0.52) | 635 | 1.8% | 3.0e-4 | 1.7% |
+    | 301 to 400 | 0.818 | 0.085 | 0.113 (0.37) | 631 | 1.7% | 3.1e-4 | 1.6% |
+
+    Highest step reward 0.920 (step 365); lowest step entropy 0.060; no step above the
+    1.0 gradient clip after step 67.
+  - **The four failure checks of D-091,** run on C1 for information only (they are
+    C2's): none would have fired.
+  - **Checkpoints kept on the Volume:** steps 100, 200, 300, 375 and 400.
+  - **Summary:** `results/summary.parquet` was not rebuilt (`--no-summary`): C2 is
+    still running and its logs are being fetched every three minutes; the summary is
+    rebuilt once, when C2 is done.
+- **Possible explanation.** A clean run. The training reward keeps rising slowly to the
+  end (0.773 to 0.818 over the last 300 steps) while validation stays flat around 0.75
+  from step 25 on, and the entropy keeps falling (0.137 to 0.085); recorded, not
+  concluded.
+- **Follow-up:** read Modal's final bill for this app at the next sync. C2's step-200
+  report next to C1's (D-091 item 8). After C2 ends: sync, rebuild the summary, then
+  the P10 evaluation and figure panel (Q55 (d): the 7B evaluation is not yet priced or
+  approved).
+
+## O-090 — 7B C2 at step 200, next to C1 at step 200: every check passes, the run projects to about $89 to $95 against its $120.24 cap, and its gradient norm is 0.56 of C1's at like steps but 0.92 of C1's at like reward and entropy
+
+- **Date:** 2026-12-26 (08:43 UTC)
+- **Run id(s):** `q7b__c2__s0` (running; steps 1 to 25 from the stopped launch
+  `49cdd13b9799`, steps 26 on from the resumed launch `eca4b0c6c143`, app
+  `ap-y85riDfLnrp3cKBXUS7kWO`); `q7b__c1__s0` (complete, O-089)
+- **Why now:** the user's instructions: "Re-project both runs at step 200 as well", "Keep
+  monitoring C2's gradient norm and report it at step 200" and "Report both runs at step
+  200." C1's own step-200 check is O-086.
+- **What was seen** (`scripts/step_check.py q7b__c2__s0 --through 200 --gpu H100
+  --cap-left 60`, exit code 0; `results/raw/q7b__c2__s0/`; a step logged twice counts
+  once, by its later row):
+  - **Logging:** 200 of 200 steps with every required metric; nine validations with all
+    500 problems each. No non-finite value in any logged field; `mismatch/n_nonfinite`
+    sums to 0.
+  - **Failure checks of D-091:** all pass through step 204. Lowest step entropy 0.071;
+    highest truncation 13.3% (step 1); largest validation drop between two evals 0.018
+    (step 125 to 150); no NaN or inf.
+  - **Speed:** 37.9 s a step over steps 26 to 200 in the resumed container, checkpoints
+    and validation included (step median 35.4 s). The stopped container ran at 47.2 s a
+    step.
+  - **Cost:** step 200 was logged at 08:40:25 UTC, 1.938 h into the resumed launch:
+    $37.44 by the billed-cost formula. The remaining 200 steps: 2.10 h and $40.42 at the
+    measured speed, or 2.42 h and $46.63 by the script's estimate. Resumed launch in
+    all: $77.86 to $84.07 against its approved worst case of $109.37. Whole run with
+    the stopped launch ($10.73 estimated): $88.59 to $94.80 against the $120.24 cap.
+    Expected end between 10:46 and 11:05 UTC.
+  - **Both runs at step 200** (means over the steps unless said; C1, C2, C2 over C1):
+
+    | | steps 1 to 25 | steps 26 to 100 | steps 101 to 200 |
+    |---|---|---|---|
+    | training reward | 0.527, 0.608, 1.15 | 0.733, 0.776, 1.06 | 0.773, 0.813, 1.05 |
+    | entropy | 0.406, 0.319, 0.78 | 0.172, 0.134, 0.78 | 0.137, 0.104, 0.76 |
+    | gradient norm, median | 0.321, 0.224, 0.70 | 0.266, 0.115, 0.43 | 0.148, 0.096, 0.65 |
+    | gradient norm, highest step | 0.71, 0.66 | 4.41, 0.18 | 0.52, 0.24 |
+    | response length, tokens | 791, 763 | 684, 637 | 643, 611 |
+    | truncated | 10.1%, 8.4% | 3.8%, 2.2% | 1.9%, 1.5% |
+    | k3 KL | 4.8e-4, 6.9e-6 | 3.6e-4, 4.8e-6 | 3.2e-4, 4.5e-6 |
+    | abs log ratio, mean | 0.0097, 0.0011 | 0.0067, 0.0007 | 0.0058, 0.0006 |
+    | importance ratio, p99 | 1.114, 1.014 | 1.104, 1.012 | 1.094, 1.011 |
+    | importance ratio, highest step max | 5.17, 1.53 | 9.30, 1.30 | 6.15, 1.77 |
+    | frac abs log ratio > 0.1 | 2.7%, 0.002% | 2.1%, 0 | 1.9%, 0.001% |
+
+    | validation, strict | 0 | 25 | 50 | 75 | 100 | 125 | 150 | 175 | 200 |
+    |---|---|---|---|---|---|---|---|---|---|
+    | C1 | 0.676 | 0.734 | 0.742 | 0.740 | 0.744 | 0.746 | 0.760 | 0.754 | 0.746 |
+    | C2 | 0.668 | 0.740 | 0.758 | 0.756 | 0.770 | 0.774 | 0.756 | 0.754 | 0.750 |
+
+  - **Gradient norm, the item the user asked to have reported:**
+    - At like steps C2's median is below C1's throughout: 0.70 of it (steps 1 to 25),
+      0.43 (26 to 100), 0.65 (101 to 200); 0.108 against 0.195 over steps 1 to 200
+      (0.56).
+    - At like reward and entropy the gap nearly closes. C2's steps 151 to 200 have
+      reward 0.819, entropy 0.098 and a median norm of 0.098. The 50-step window of C1
+      closest to that reward and entropy is steps 294 to 343 (reward 0.812, entropy
+      0.098), with a median norm of 0.106: C2 is at 0.92 of it. At step 31 the same
+      comparison gave 0.76 (O-085).
+    - C2 has no step above the 1.0 clip in its 200 steps (highest 0.66, at step 6); C1
+      had three (46, 57, 67; highest 4.41).
+    - All 200 norms are finite.
+- **Possible explanation.** The gradient norm falls as a run's reward rises and its
+  entropy falls, in both runs; C2 is further along at any given step, so at like steps
+  its norm is lower, and at like reward and entropy it is within 8% of C1's. That fits
+  the proposed explanation of O-088 (more groups with zero advantage at a higher
+  reward), which is still not measured: the share was not logged. It does not fit an
+  FP16 fault that grows with training: the gap at like state shrank from step 31 to
+  step 200. Recorded, not concluded, on one seed: C2 ahead of C1 on training reward at
+  every window through step 200 (by 0.04 over steps 101 to 200); on validation C2 is
+  ahead at steps 50 to 125 (by 0.016 to 0.028, eight to fourteen problems of 500) and
+  level with C1 at steps 150 to 200.
+- **Follow-up:** the failure-check watcher goes on to step 400. When C2 ends: sync,
+  settle the ledger, the final health check, rebuild `results/summary.parquet`, and the
+  P10 comparison at 400 steps. The 7B evaluation (Q55 (d)) is still not priced or
+  approved.
+
+## O-091 — 7B C2 is complete: 400 of 400 steps, every metric and all 17 validations logged, no failure check fired, estimated bill $87.48 against a $120.24 cap; next to C1 over 400 steps C2 has the higher training reward in every window and the same validation over the last eight evals
+
+- **Date:** 2026-12-26 (10:52 UTC)
+- **Run id(s):** `q7b__c2__s0` (complete; steps 1 to 25 from the stopped launch
+  `49cdd13b9799`, steps 26 to 400 from the resumed launch `eca4b0c6c143`, app
+  `ap-y85riDfLnrp3cKBXUS7kWO`); `q7b__c1__s0` (complete, O-089). For reference only:
+  `q15b__c1__s{0,1,2}`, `q15b__c2__s{0,1,2}`.
+- **What was seen** (`scripts/modal_sync.py q7b__c2__s0`, exit code 0;
+  `scripts/step_check.py q7b__c2__s0`, exit code 0; `results/raw/q7b__c2__s0/`; a step
+  logged twice counts once, by its later row):
+  - **End:** the resumed container ended at 10:43:09 UTC with exit code 0 and reason
+    "finished", 3.983 h after its start. The in-container stop rule (D-084) ran 237
+    checks and never fired.
+  - **Logging:** 400 of 400 steps with every required metric; 17 validations with all 500
+    problems each. No non-finite value in any logged field; `mismatch/n_nonfinite` sums
+    to 0. 37.9 s a step, checkpoints and validation included.
+  - **Resume:** `resume_checks.jsonl` has the step-25 validation at 0.740 before the stop
+    and 0.740 after the resume, not flagged; model, optimizer, learning-rate schedule,
+    random state and data loader all restored.
+  - **Failure checks of D-091:** all pass through step 400. Lowest step entropy 0.046
+    (step 344); highest truncation 13.3% (step 1); largest validation drop between two
+    evals 0.026 (0.772 at step 325 to 0.746 at step 350); no NaN or inf. On C1, for
+    information, none would have fired either (lowest entropy 0.060, largest drop 0.042).
+  - **Cost:** the resumed launch settled at 3.983 h, estimated bill $76.75 (approved worst
+    case $109.37). With the stopped launch ($10.73 estimated) the run is at $87.48
+    against its $120.24 cap; C1 is at $87.21. Modal's own bills read at 10:47 UTC are
+    $10.51 for the stopped launch (it read $2.22 right after the stop) and $62.69 for the
+    resumed one; the second was read four minutes after the end and is not final, and
+    C1's $79.44 was read two minutes after its end. `scripts/modal_budget.py --status`
+    with those early bills: $944.96 of the $1,900 credit committed (stop and ask at
+    $1,615); main line $711.87 of $799.71, $87.84 left. With the estimated bills in
+    their place the main line would be at about $733.92, $65.79 left.
+  - **Both runs over 400 steps** (means over the steps unless said; C1, C2):
+
+    | | steps 1 to 100 | 101 to 200 | 201 to 300 | 301 to 400 | 1 to 400 |
+    |---|---|---|---|---|---|
+    | training reward | 0.682, 0.734 | 0.773, 0.813 | 0.802, 0.845 | 0.818, 0.858 | 0.769, 0.813 |
+    | entropy | 0.231, 0.180 | 0.137, 0.104 | 0.113, 0.070 | 0.085, 0.057 | 0.142, 0.103 |
+    | gradient norm, median | 0.282, 0.128 | 0.148, 0.096 | 0.109, 0.106 | 0.113, 0.103 | 0.137, 0.106 |
+    | C2 median over C1 median | 0.45 | 0.65 | 0.97 | 0.91 | 0.77 |
+    | response length, tokens | 711, 668 | 643, 611 | 635, 593 | 631, 608 | 655, 620 |
+    | truncated | 5.4%, 3.8% | 1.9%, 1.5% | 1.8%, 1.3% | 1.7%, 1.0% | 2.7%, 1.9% |
+    | k3 KL | 3.9e-4, 5.4e-6 | 3.2e-4, 4.5e-6 | 3.0e-4, 4.8e-6 | 3.1e-4, 5.1e-6 | 3.3e-4, 4.9e-6 |
+    | abs log ratio, mean | 0.0075, 0.0008 | 0.0058, 0.0006 | 0.0053, 0.0005 | 0.0047, 0.0005 | 0.0058, 0.0006 |
+    | importance ratio, p99 | 1.106, 1.012 | 1.094, 1.011 | 1.087, 1.009 | 1.075, 1.008 | 1.091, 1.010 |
+    | importance ratio, highest step max | 9.30, 1.53 | 6.15, 1.77 | 5.29, 1.45 | 7.89, 1.73 | 9.30, 1.77 |
+    | frac abs log ratio > 0.1 | 2.3%, 0.001% | 1.9%, 0.001% | 1.7%, 0.002% | 1.6%, 0.003% | 1.9%, 0.001% |
+
+    | validation, strict | 225 | 250 | 275 | 300 | 325 | 350 | 375 | 400 | mean of the eight |
+    |---|---|---|---|---|---|---|---|---|---|
+    | C1 | 0.746 | 0.766 | 0.760 | 0.748 | 0.770 | 0.728 | 0.754 | 0.760 | 0.754 |
+    | C2 | 0.760 | 0.756 | 0.756 | 0.758 | 0.772 | 0.746 | 0.744 | 0.754 | 0.756 |
+
+    Steps 0 to 200 are in O-090. Best single eval: C1 0.770 (step 325), C2 0.774 (step
+    125). One eval is 500 problems, so its standard error is about 0.019. Highest step
+    reward: C1 0.920, C2 0.953, both at step 365.
+  - **Gradient norm:**
+    - At like steps C2's median is below C1's in the first half (0.45 and 0.65 of it)
+      and close to it in the second (0.97 and 0.91). Over steps 1 to 400: 0.106 against
+      0.137 (0.77).
+    - At like reward and entropy: C2's steps 151 to 200 against C1's steps 294 to 343
+      gave 0.92 (O-090). The other way round, C1's last 50 steps (reward 0.824, entropy
+      0.075, median norm 0.120) are closest to C2's steps 181 to 230 (reward 0.835,
+      entropy 0.075, median norm 0.096): 0.80. C2's last 50 steps (reward 0.863, entropy
+      0.055, median norm 0.097) have no like window in C1, which never reached that
+      reward or entropy.
+    - C2 has no step above the 1.0 clip in 400 steps (highest 0.66, at step 6); C1 had
+      three (46, 57, 67; highest 4.41). All 400 norms are finite in both runs.
+  - **The 1.5B runs, for reference** (`results/summary.parquet` as rebuilt today; seeds
+    0, 1, 2; training-time validation, not the P8 evaluation):
+
+    | | 1.5B C1 | 1.5B C2 | 7B C1 | 7B C2 |
+    |---|---|---|---|---|
+    | training reward, steps 301 to 400 | 0.664, 0.667, 0.655 | 0.699, 0.702, 0.695 | 0.818 | 0.858 |
+    | validation, mean of the last eight evals | 0.706, 0.705, 0.708 | 0.722, 0.728, 0.720 | 0.754 | 0.756 |
+    | k3 KL, steps 1 to 400 | 2.5e-4 (all three) | 2.9e-6, 3.0e-6, 2.9e-6 | 3.3e-4 | 4.9e-6 |
+
+    C2 minus C1: training reward +0.037 at 1.5B (mean of seeds) and +0.040 at 7B;
+    validation +0.017 at 1.5B and +0.002 at 7B. Recorded, not concluded: 7B is one seed
+    per condition, and the validation gap at 7B is a tenth of one eval's standard error.
+  - **Summary:** `modal_sync.py` re-graded validation and rebuilt
+    `results/summary.parquet` (11,778 rows, 170 metric columns); both 7B runs are in it
+    with 400 steps and 17 validations each. The grader printed "Timeout during
+    comparison" once during the re-grade.
+- **Possible explanation:** the mismatch metrics at 7B repeat the 1.5B pattern (C2's k3
+  about 70 times below C1's), and C2's training reward is ahead by about the same margin
+  as at 1.5B. The gradient-norm gap is largest while C2's reward is rising fastest and
+  nearly closes at like steps in the second half, which fits a norm that follows the
+  share of groups with zero advantage and does not fit an FP16 fault growing with
+  training; that share was never logged (O-088), so this stays a proposed explanation.
+  At like reward and entropy the two pairings above give 0.92 and 0.80; with one seed
+  per condition that difference cannot be told from noise.
+- **Follow-up:** P10 item 3 (the P8 evaluation of the 7B checkpoints and the 7B panel in
+  the P9 figures) is not priced or approved (Q55 (d)); nothing is launched until the
+  user approves it. Modal's bills for both 7B apps are re-read at a later sync. The loss
+  scale is still not logged (Q56). The Volume keeps each run's checkpoints at steps 100,
+  200, 300, 375 and 400.
