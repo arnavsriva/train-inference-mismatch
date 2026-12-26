@@ -587,13 +587,16 @@ def test_a_plan_row_must_name_each_of_its_launches_once(run_ids):
 
 
 @pytest.mark.repo_files
-def test_the_repo_plan_counts_the_first_15b_run_as_seed_0_of_c1_and_has_no_evaluation_row():
+def test_the_repo_plan_counts_the_first_15b_run_as_seed_0_of_c1_and_prices_the_evaluation_jobs():
     rows = mb.projection(mb.load_budget(mb.BUDGET_FILE), [])["rows"]
     holding = [r for r in rows if "q15b__c1__s0" in (r.get("run_ids") or [])]
     assert len(holding) == 1 and holding[0]["launches"] == 9 and holding[0]["n_gpus"] == 2
     assert {"q15b__c1__s1", "q15b__c1__s2"} <= set(holding[0]["run_ids"])
-    # D-065: the P8 evaluations run on Colab, so the Modal plan holds no evaluation.
-    assert not any("eval" in r["name"].lower() for r in rows)
+    # D-065 kept the P8 evaluations on Colab and out of this plan. Since D-082 they run on
+    # Modal: one row, the two full jobs on the fallback line's GPU, one GPU each (D-083).
+    evals = [r for r in rows if "eval" in r["name"].lower()]
+    assert len(evals) == 1 and evals[0]["run_ids"] == ["p8_eval_q05b", "p8_eval_q15b"]
+    assert (evals[0]["gpu"], evals[0].get("n_gpus", 1), evals[0]["launches"]) == ("A100-80GB", 1, 2)
 
 
 @pytest.mark.repo_files
@@ -607,3 +610,35 @@ def test_the_repo_formula_covers_every_bill_it_was_fitted_to():
     assert len(points) == len(fitted_to) == 3
     for p in points:
         assert fixed + multiplier * p["base_usd"] >= p["billed_usd"] - 0.005
+
+
+# ---- P8 evaluation jobs (D-082) ---------------------------------------------------------
+
+
+def eval_batch(**changes) -> dict:
+    return with_batch(runs=["p8_eval_smoke"], reason="user_waived_24h_rule", decision="D-082", **changes)
+
+
+def test_an_evaluation_job_is_a_fallback_launch_on_one_gpu(observations):
+    r = mb.evaluate(None, "A100-80GB", 0.5, budget=eval_batch(), ledger=[], max_usd=2.0, job="p8_eval_smoke")
+    assert (r["run_id"], r["kind"], r["budget_line"], r["n_gpus"], r["config"]) == ("p8_eval_smoke", "eval", "fallback", 1, "configs/eval_jobs.yaml")
+    assert "evaluation of saved checkpoints" in r["allowed_because"] and "O-900" in r["allowed_because"]
+    assert r["worst_case_usd"] == mb.evaluate(SMOKE, "A100-80GB", 0.5, budget=with_batch(), ledger=[])["worst_case_usd"]
+    # A run's record has no kind: modal/app.py starts launch.py for it.
+    assert "kind" not in mb.evaluate(SMOKE, "A100-80GB", 0.5, budget=with_batch(), ledger=[])
+
+
+def test_an_evaluation_job_needs_a_batch_the_user_approved_and_the_fallback_gpu(observations):
+    with pytest.raises(mb.BudgetRefused, match="only in a batch the user approved"):
+        mb.evaluate(None, "A100-80GB", 0.5, budget=BUDGET, ledger=[], job="p8_eval_smoke")
+    with pytest.raises(mb.BudgetRefused, match="not an evaluation job"):
+        mb.evaluate(None, "A100-80GB", 0.5, budget=eval_batch(), ledger=[], job="p8_eval_nothing")
+    with pytest.raises(mb.BudgetRefused, match="A100-80GB"):
+        mb.evaluate(None, "H100", 0.5, budget=eval_batch(), ledger=[], job="p8_eval_smoke")
+    with pytest.raises(mb.BudgetRefused, match="above --max-usd"):
+        mb.evaluate(None, "A100-80GB", 5.0, budget=eval_batch(), ledger=[], job="p8_eval_smoke", max_usd=2.0)
+    with pytest.raises(mb.BudgetRefused, match="either a run config or an evaluation job"):
+        mb.evaluate(SMOKE, "A100-80GB", 0.5, budget=eval_batch(), ledger=[], job="p8_eval_smoke")
+    with pytest.raises(mb.BudgetRefused, match="either a run config or an evaluation job"):
+        mb.evaluate(None, "A100-80GB", 0.5, budget=eval_batch(), ledger=[])
+

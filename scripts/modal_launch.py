@@ -3,6 +3,7 @@
 
     python scripts/modal_launch.py --config configs/runs/<run_id>.yaml --gpu H100 --max-hours 2.5 [--max-usd 12]
     python scripts/modal_launch.py ... --preflight-only     # the local checks alone: nothing recorded, nothing launched
+    python scripts/modal_launch.py --eval-job <job> --gpu A100-80GB --max-hours 1 --max-usd 4   # a P8 evaluation job (D-082)
 
 Steps: the local preflight (scripts/modal_preflight.py: the files the image needs, the
 ledger, the config, the Modal CLI, the container's tests in a copy of the image's files,
@@ -60,7 +61,9 @@ def modal_command() -> list[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--config", required=True, type=Path)
+    what = parser.add_mutually_exclusive_group(required=True)
+    what.add_argument("--config", type=Path, help="a run: a YAML in configs/runs/")
+    what.add_argument("--eval-job", help="a P8 evaluation job of configs/eval_jobs.yaml (D-082)")
     parser.add_argument("--gpu", required=True)
     parser.add_argument("--max-hours", required=True, type=float, help="hours the launch may use in all")
     parser.add_argument("--max-usd", type=float, help="refuse if the cost (the estimate with --sec-per-step, else the worst case) is above this many dollars")
@@ -72,7 +75,7 @@ def main() -> int:
     # Everything that can be checked on this machine is checked before anything is recorded
     # or sent to Modal (scripts/modal_preflight.py).
     passed, lines = modal_preflight.preflight(
-        args.config, args.gpu, args.max_hours, max_usd=args.max_usd, attempt_hours=args.attempt_hours, sec_per_step=args.sec_per_step
+        args.config, args.gpu, args.max_hours, max_usd=args.max_usd, attempt_hours=args.attempt_hours, sec_per_step=args.sec_per_step, job=args.eval_job
     )
     print("preflight (local; nothing recorded, nothing sent to Modal):")
     print("\n".join(lines), flush=True)
@@ -85,8 +88,9 @@ def main() -> int:
 
     try:
         record = modal_budget.approve(
-            args.config, args.gpu, args.max_hours, max_usd=args.max_usd, attempt_hours=args.attempt_hours, sec_per_step=args.sec_per_step
-        )
+            args.config, args.gpu, args.max_hours, max_usd=args.max_usd, attempt_hours=args.attempt_hours, sec_per_step=args.sec_per_step,
+            job=args.eval_job,
+        )  # fmt: skip
     except modal_budget.BudgetRefused as e:
         print(f"REFUSED: {e}")
         return 1

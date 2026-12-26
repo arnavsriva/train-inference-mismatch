@@ -1,0 +1,72 @@
+# P8: how a saved checkpoint is evaluated, independently of training (DECISIONS.md D-081).
+#
+# One engine for every checkpoint of every condition: vLLM at the pinned version
+# (requirements.txt, the version the runs trained with), BF16 weights, no quantisation,
+# one GPU. A C2 checkpoint is not evaluated in FP16, a C3 checkpoint not in FP8 and a C0
+# checkpoint not with Hugging Face sampling (the user, D-066: "Yes, all BF16"). So two
+# evaluations differ in the checkpoint and in nothing else, and a difference between
+# conditions in results/evals.parquet is a difference between the weights training left,
+# not between the engines that sampled from them. The in-training validation is the other
+# way round: each run's own rollout engine sampled it (results/summary.parquet).
+#
+# The file is hashed into every evaluation record (`spec_hash`). A checkpoint counts as
+# evaluated only under the hash of the file as it is now, so a change here makes every
+# checkpoint due again: change it only with a DECISIONS.md entry.
+spec_version: 1
+
+engine:
+  name: vllm            # the pinned vllm of requirements.txt; scripts/eval_ckpt.py refuses another
+  dtype: bfloat16
+  quantization: null
+  gpu_memory_utilization: 0.9   # the engine has the GPU to itself (a run's shares it with the trainer: 0.4)
+
+# Which checkpoints: every `every`-th step a run kept, and its last one (a finished run's
+# last step; for a run the stop rule ended, the last checkpoint before it stopped).
+checkpoints:
+  every: 100
+  final: true
+
+# Three test sets, each asked in its own prompt format, whatever the model trained on:
+# GSM8K with the "####" instruction of the 0.5B runs, MATH-500 and AIME 2024 with the
+# \boxed{} instruction of the 1.5B runs (src/mismatch_rl/data.py). The model's own chat
+# template goes around it, as in training.
+datasets:
+  math500:
+    repo: HuggingFaceH4/MATH-500
+    revision: 6e4ed1a2a79af7d8630a6b768ec859cb5af4d3be   # the 1.5B runs' validation set (D-069)
+    file: test.jsonl
+    problems: 500
+  gsm8k500:
+    repo: openai/gsm8k
+    config: main
+    revision: 740312add88f781978c0658806c59bc2815b9866   # the 0.5B runs' validation set (D-025)
+    val_ids: configs/gsm8k_val_ids.json
+    problems: 500
+  aime2024:
+    repo: HuggingFaceH4/aime_2024
+    revision: 2fe88a2f1091d5048c0f36abc874fb997b3dd99a
+    file: data/train-00000-of-00001.parquet
+    problems: 30
+
+# Two ways of decoding. `greedy`: one response at temperature 0. `sample`: four responses
+# at temperature 0.6, each its own request with its own seed; a problem's score is the
+# mean over the four ("pass@1 averaged") and the set's score the mean over problems.
+# Nothing else shapes the distribution: top_p 1, no top-k, repetition penalty 1, as in the
+# runs' rollouts (configs/base.yaml), and the model's generation_config.json is not read.
+modes:
+  greedy:
+    temperature: 0.0
+    samples: 1
+  sample:
+    temperature: 0.6
+    samples: 4
+sampling:
+  top_p: 1.0
+  top_k: -1
+  repetition_penalty: 1.0
+  # Seed of sample k of problem i (its row in the set): seed + 100000 * k + i.
+  seed: 0
+
+# The longest response is the model's own data.max_response_length (1,024 tokens for 0.5B,
+# 2,048 for 1.5B), as in its training and in-training validation. Not a field here: it is
+# read from the run's configuration.

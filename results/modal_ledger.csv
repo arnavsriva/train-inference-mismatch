@@ -55,6 +55,10 @@ bea892d6d3e9,q15b__c4__s1,main,H100,2,2026-12-22T10:11:07+00:00,4.75,9.5978,45.8
 dba8dc1a459d,q15b__c4__s2,main,H100,2,2026-12-22T10:11:28+00:00,4.75,9.5978,45.85,45.85,44.46,ap-5fTrQTK4is8eY3GGUNq0jj,1,finished,4.369,41.93,42.18,42.35,42.35,billed
 51388775ef46,q15b__c3__s1,main,H100,2,2026-12-22T10:18:19+00:00,4.75,9.5978,45.85,45.85,45.63,ap-vadKv6TKcUP7Q3kkI8aLZo,1,finished,4.34,41.65,41.91,41.84,41.84,billed
 6f729ad3fdf5,q15b__c3__s2,main,H100,2,2026-12-22T10:18:39+00:00,4.75,9.5978,45.85,45.85,45.63,ap-NrjvGG28NWH8A7bgpvNeuD,1,finished,4.347,41.72,41.97,42.14,42.14,billed
+b977df4704c5,p8_eval_smoke,fallback,A100-80GB,1,2026-12-25T06:09:41+00:00,0.75,3.1989,2.6,3.0,,ap-VtpMcc2C8lmIrnNhohgKAi,1,finished,0.087,0.28,0.48,0.32,0.32,billed
+0462faa5fdb3,p8_eval_pilot,fallback,A100-80GB,1,2026-12-25T06:38:55+00:00,1.25,3.1989,4.2,4.5,,ap-wMdFuKMSJTDCWhbrfDQzc4,1,finished,0.449,1.44,1.64,1.5,1.5,billed
+bd6bace3b67e,p8_eval_q15b,fallback,A100-80GB,1,2026-12-25T16:53:37+00:00,3.9,3.1989,12.68,12.8,,ap-lUNcLeTvkLFc78wAqZKIfl,1,finished,3.163,10.12,10.32,10.2,10.2,billed
+2906e61342b4,p8_eval_q05b,fallback,A100-80GB,1,2026-12-25T17:22:43+00:00,2.9,3.1989,9.48,9.6,,ap-zsbbCPUWKLQxwj8ZWp1b8n,1,finished,2.27,7.26,7.46,7.35,7.35,billed
 ,"(Modal's bill for 1 launches without an app id, through 2026-12-18)",main,,,2026-12-19T07:52:11+00:00,,,,,,,,,,2.35,,2.39,0.04,reconciled
 ,"(Modal's bill for 26 launches without an app id, through 2026-12-18)",fallback,,,2026-12-19T07:52:11+00:00,,,,,,,,,,200.77,,213.69,12.92,reconciled
 ,(reconciliation through 2026-12-18 withdrawn: each launch has its own bill),main,,,2026-12-21T03:58:21+00:00,,,,,,,,,,0.04,,0.0,-0.04,reconciled

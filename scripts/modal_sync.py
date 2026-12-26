@@ -2,6 +2,8 @@
 """Bring a Modal run home: logs, ledger, summary.
 
     python scripts/modal_sync.py [<run_id> ...] [--no-summary]
+    python scripts/modal_sync.py --evals [<run_id> ...]
+    python scripts/modal_sync.py --checkpoints <run_id> [--steps 100 200] --dest <folder>
 
 For each run (default: every run with a launch that is not settled yet, or whose bill may
 still be incomplete):
@@ -13,6 +15,21 @@ still be incomplete):
 Then it re-grades the validation text and rebuilds results/summary.parquet
 (scripts/regrade_validation.py, scripts/build_summary.py; DECISIONS.md D-044: the
 summary has one writer, and rebuilding it is safe to repeat).
+
+A P8 evaluation job (scripts/modal_launch.py --eval-job, D-082) is a launch like a run:
+name it here (`modal_sync.py p8_eval_pilot --no-summary`) to settle it and record its
+bill. Its results are in the evaluated runs' folders, not its own:
+
+With --evals it copies the P8 evaluation records (results/raw/<run_id>/evals/) of the
+grid runs, or of the runs named, from the Volume, and rebuilds results/evals.parquet and
+the table of final accuracy (scripts/build_evals.py, the only writer of both). It
+touches neither the ledger nor the summary.
+
+With --checkpoints it copies the model weights of a run's checkpoints from the Volume
+into <dest>/<run_id>/global_step_<N>/actor, for a check on another machine (O-078); the
+evaluation itself reads them on the Volume. Without --steps these are the checkpoints
+configs/eval.yaml asks for: every 100th step and the run's last. The optimizer state stays
+on the Volume. A 0.5B checkpoint is 2.5 GB and a 1.5B one 7.1 GB.
 
 Modal reports cost for whole hours only, so a bill read within an hour or two of a run's
 end can be short. Run this again later: a bill that has grown is recorded again and the
@@ -133,13 +150,63 @@ def settle_from_attempts(approval: dict, attempts: list[dict], force: bool = Fal
     return f"settled: {hours} h in {summary['attempts']} container(s), ended {summary['ended']}; {cost}"
 
 
+def pull_checkpoints(run_ids: list[str], steps: list[int] | None, dest: Path | None) -> int:
+    """Copy checkpoints' model weights from the Volume. Touches neither the ledger nor the summary."""
+    if not run_ids or dest is None:
+        print("--checkpoints needs at least one run id and --dest")
+        return 2
+    sys.path.insert(0, str(REPO_ROOT / "src"))
+    from mismatch_rl import evalplan
+
+    spec = evalplan.load_spec()
+    for run_id in run_ids:
+        kept, latest = modal_fetch.checkpoint_listing(run_id)
+        wanted = steps or evalplan.wanted_steps(kept, latest, spec["checkpoints"]["every"], spec["checkpoints"]["final"])
+        if absent := [s for s in wanted if s not in kept or latest is None or s > latest]:
+            print(f"{run_id}: no complete checkpoint at step(s) {absent}; the Volume has {kept}, latest complete {latest}")
+            return 1
+        for step in wanted:
+            actor = modal_fetch.fetch_checkpoint(run_id, step, dest)
+            size = sum(f.stat().st_size for f in actor.rglob("*") if f.is_file())
+            print(f"{run_id} step {step}: {size / 1e9:.2f} GB in {actor}", flush=True)
+    return 0
+
+
+def pull_evals(run_ids: list[str]) -> int:
+    """Copy evaluation records from the Volume and rebuild results/evals.parquet."""
+    sys.path.insert(0, str(REPO_ROOT / "src"))
+    from mismatch_rl import evalplan
+
+    grid = [r["run_id"] for r in evalplan.grid_runs()]
+    if unknown := sorted(set(run_ids) - set(grid)):
+        print(f"not grid runs: {unknown}")
+        return 2
+    counts = {run_id: modal_fetch.fetch_evals(run_id) for run_id in (run_ids or grid)}
+    print(f"evaluation records here: {sum(counts.values())} in {sum(1 for n in counts.values() if n)} of {len(counts)} runs")
+    if not sum(counts.values()):
+        return 1
+    print("$ python scripts/build_evals.py", flush=True)
+    return subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "build_evals.py")], cwd=REPO_ROOT).returncode
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("run_ids", nargs="*", help="default: every run with a launch that is not settled or not fully billed")
     parser.add_argument("--no-fetch", action="store_true", help="use the logs already in results/raw/")
     parser.add_argument("--no-summary", action="store_true", help="do not re-grade and rebuild results/summary.parquet")
     parser.add_argument("--settle-unfinished", action="store_true", help="settle a launch whose last container left no final record, up to the time its app stopped (refused while the app runs)")
+    parser.add_argument("--evals", action="store_true", help="only copy the P8 evaluation records of the grid runs (or the runs named) and rebuild results/evals.parquet")
+    parser.add_argument("--checkpoints", action="store_true", help="only copy the named runs' checkpoints (model weights) from the Volume")
+    parser.add_argument("--steps", nargs="+", type=int, help="with --checkpoints: these steps (default: the ones configs/eval.yaml asks for)")
+    parser.add_argument("--dest", type=Path, help="with --checkpoints: the folder the checkpoints go into")
     args = parser.parse_args()
+
+    if args.evals:
+        return pull_evals(args.run_ids)
+    if args.checkpoints:
+        return pull_checkpoints(args.run_ids, args.steps, args.dest)
+    if args.steps or args.dest:
+        parser.error("--steps and --dest go with --checkpoints")
 
     now = modal_budget.now()
     ledger = modal_budget.read_ledger()

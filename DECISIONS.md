@@ -3843,6 +3843,248 @@ revisit it, phase ID (P0-P11).
   instructed. The gap growing during the run as at 0.5B: then the 0.5B checkpoint check
   is the way to tell the two explanations apart.
 
+## D-081 — P8: how saved checkpoints are evaluated. One engine for every condition (the pinned vLLM, BF16, one GPU); which checkpoints, which test sets, how they are asked, sampled and scored; checkpoints are pulled from the Modal Volume one at a time on Colab
+
+- **Date:** 2026-12-25
+- **Phase:** P8
+- **Decision (the user's P8 instruction: "Evaluate saved checkpoints independently of
+  training, with vLLM on one GPU. 1. scripts/eval_ckpt.py: load a checkpoint, evaluate
+  MATH-500, GSM8K (500 subset) and AIME 2024 with greedy decoding and with 4 samples at
+  temperature 0.6 (pass@1 averaged). Use math-verify for grading. 2. Evaluate every 100th
+  checkpoint of every run plus the final one; skip checkpoints already in
+  results/evals.parquet. 3. Always evaluate in BF16 with the same vLLM version, so
+  evaluation itself doesn't add a condition-dependent difference. Document this choice.
+  4. Pull Modal checkpoints with modal_sync.py; run evals on Colab only." Everything
+  marked "Claude's" below is how the instruction is carried out and is the user's to
+  change):**
+  1. **The engine is the same for every checkpoint (the user's; D-066).** vLLM at the
+     runs' pinned version (0.24.0, `requirements.txt`), weights in BF16, no quantisation,
+     one GPU, on Colab. A C2 checkpoint is not evaluated in FP16, a C3 checkpoint not
+     with FP8 sampling, a C0 checkpoint not with HF sampling. So the engine, its
+     precision and its sampler are identical across conditions, and two conditions'
+     evaluation scores can differ only through their weights. What this gives up: a
+     score under each condition's own rollout engine (that is the in-training validation,
+     already in `results/summary.parquet`). `scripts/eval_ckpt.py` refuses to run with
+     any other vLLM version, on more than one GPU, off Colab or in a Modal container;
+     `mismatch_rl.evalrun.VllmEngine` refuses a spec that is not vLLM, BF16, unquantised.
+     The engine and every setting below are in `configs/eval.yaml`, whose hash
+     (`spec_hash`) is in every record and every row; a change to the file makes every
+     earlier evaluation "not done" and its rows are dropped from the table.
+  2. **From trainer files to the model vLLM loads (Claude's).** A checkpoint on the
+     Volume is the FSDP trainer's state: `actor/model_world_size_<W>_rank_<r>.pt` (fp32
+     master weights; 2.52 GB at 0.5B, 2 x 3.55 GB at 1.5B), the optimizer state, the RNG
+     state, `fsdp_config.json` and `huggingface/` (config and tokenizer, no weights).
+     The evaluation pulls the model shards, `fsdp_config.json` and `huggingface/` only
+     (`scripts/modal_sync.py --checkpoints`, which `eval_ckpt.py` calls), merges them
+     with verl 0.9.1's own merger (`python -m verl.model_merger merge --backend fsdp`),
+     which casts every tensor to BF16 and saves a Hugging Face model, and gives that
+     folder to vLLM with `dtype="bfloat16"`. The fp32 master weights are therefore
+     rounded to BF16 once, the same way for every condition, C2's and C0's included.
+     The sha256 and size of each shard are in the record. Weights are deleted after the
+     checkpoint's record is written.
+  3. **Which checkpoints (Claude's reading of "every 100th checkpoint of every run plus
+     the final one").** The runs are the 30 files in `configs/runs/` with `purpose:
+     grid`: 18 at 0.5B (`q05b__{c0,c1,c2,c4,c3,c1h100}__s{0,1,2}`) and 12 at 1.5B
+     (`q15b__{c1,c2,c4,c3}__s{0,1,2}`); smoke tests, the hyperparameter checks and the
+     reliability run are not evaluated. Of each run: every kept checkpoint whose step is
+     a multiple of 100, and the run's latest complete checkpoint (verl's
+     `latest_checkpointed_iteration.txt`). For the two 0.5B C3 runs the stop rule ended,
+     "final" is their last checkpoint: step 125 (`q05b__c3__s0`, stopped at 142) and
+     step 275 (`q05b__c3__s1`). That is 101 checkpoints (53 at 0.5B, 48 at 1.5B),
+     printed by `eval_ckpt.py --plan` from the live Volume.
+  4. **Test sets (the user's three; the sources are Claude's).** MATH-500 and the GSM8K
+     500 are the validation sets the runs used, at the same pinned revisions
+     (`HuggingFaceH4/MATH-500` at `6e4ed1a2`; `openai/gsm8k` `main` at `740312ad` with
+     the 500 ids of `configs/gsm8k_val_ids.json`); a test checks the pins equal the
+     runs'. AIME 2024 is `HuggingFaceH4/aime_2024` at revision `2fe88a2f` (30 problems,
+     answers whole numbers 0 to 999), new to the project.
+  5. **Prompts (Claude's).** Every model is asked every set, whatever it trained on.
+     Each set is asked in its own format: GSM8K with the runs' "#### " instruction,
+     MATH-500 and AIME with the runs' `\boxed{}` instruction (`mismatch_rl.data`), put
+     through the checkpoint's own chat template with the generation prompt and sent to
+     vLLM as token ids, which is how verl builds a rollout prompt. So a 0.5B model
+     (trained on GSM8K) sees MATH's format for the first time, and the 1.5B model's
+     template adds its "put your final answer within \boxed{}" system line to GSM8K
+     problems too. Response limit: the model's own `data.max_response_length` (1,024
+     tokens at 0.5B, 2,048 at 1.5B), as in training.
+  6. **Decoding (the user's modes; the details are Claude's).** `greedy`: temperature 0,
+     one response. `sample`: four responses at temperature 0.6, each its own request
+     with its own seed (`seed + 100000 * k + row`, base seed 0), top_p 1.0, top_k off,
+     repetition penalty 1.0, as the rollouts. vLLM is started with
+     `generation_config="vllm"`, so the sampling defaults in the checkpoint's
+     `generation_config.json` (Qwen's top_k 20, top_p 0.8, repetition penalty 1.1) are
+     not applied; its stop tokens still are (read in vLLM 0.24.0's source).
+  7. **Scores (Claude's).** Graded by `mismatch_rl.reward.grade`, math-verify 0.9.0, the
+     function behind the in-training validation: `acc_strict`, `acc_flex` (version 4)
+     and `acc_flex_v1`. A response that ends at the token limit is graded as truncated
+     (D-057, D-058). Per test set and mode: the mean over problems of the problem's mean
+     over its responses; for `sample` that is pass@1 averaged over the four samples.
+     The headline is `acc_flex`, the study's primary metric (D-023). Also kept: the
+     share of responses at the token limit and the mean response length.
+  8. **Records and the table (Claude's).** One checkpoint, one folder:
+     `results/raw/<run_id>/evals/step_<N>/eval.json` (settings, provenance, the six
+     results; written last, so its presence means the evaluation finished) and
+     `responses.jsonl.gz` (every response with its scores). Each record has the git
+     commit, run config hash, condition, model, seed, GPU, platform, library versions,
+     spec and spec hash. `scripts/build_evals.py` is the only writer of
+     `results/evals.parquet` (one row per run, step, test set and mode) and of
+     `results/tables/evals_final.md` (per scale and condition, mean and standard
+     deviation with n - 1 over seeds of `acc_flex` at each run's last checkpoint, with
+     the steps read). The table's groups come from the run id, so `c1h100` (C1 on
+     H100:1, C3's matched baseline) is its own line beside `c1`. A checkpoint is skipped
+     if it has a record or rows in `results/evals.parquet` under the present spec.
+     `--limit` is a smoke test: written to `step_<N>_smoke`, never counted.
+  9. **Where it runs (the user's; the notebook is Claude's).**
+     `notebooks/colab_eval.ipynb`: Drive for the records and the HF cache, the local
+     disk for weights, one GPU (A100, or L4, which CLAUDE.md allows for evaluation), the
+     pinned install, the plan, a smoke cell (one checkpoint, 8 problems a set), then
+     `eval_ckpt.py --all`, one process a checkpoint, stopping at the first failure,
+     then `build_evals.py`. Reading the Volume from Colab needs a Modal token as the
+     Colab secrets `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`, which only the user can
+     create (Q53). Nothing is launched on Modal and nothing goes through
+     `modal_budget.py`: a Volume download starts no app.
+- **Why:** items 1, 3, 4, 6 and 9 are the instruction. Item 2: the checkpoints hold no
+  Hugging Face weights, verl's merger is the tool written for exactly these files, and
+  its BF16 cast is the rounding vLLM's BF16 load would apply to an fp32 file anyway, so
+  doing it once keeps the download-and-load path identical for every condition.
+  Checkpoints go straight from the Volume to Colab because the model shards alone are
+  about 475 GB (53 x 2.52 GB + 48 x 7.1 GB): too much to route through the laptop or
+  Drive, and one at a time needs under 15 GB of disk. Item 5: asking each set in the
+  format its references are graded in avoids scoring a format mismatch as a wrong
+  answer; the cross-task numbers (0.5B on MATH and AIME, 1.5B on GSM8K) are out of
+  distribution either way and are recorded as such. Item 7: one grader for training's
+  validation and for P8 keeps the two comparable. Item 8 follows `summary.parquet`'s
+  rule of a single writer.
+- **Alternatives considered:** evaluating each condition in its own rollout precision
+  (ruled out by the user, D-066); loading the fp32 shards into a Hugging Face model
+  with our own code (a second merger to keep right); copying all checkpoints to Drive
+  first (475 GB); pulling to the laptop and uploading (the same, twice); evaluating
+  with vLLM's server as in training instead of its offline engine (more moving parts
+  for no difference in sampling); `n=4` in one request instead of four seeded requests
+  (the four samples would share one seed stream and could not be re-run one at a
+  time); asking every set in the model's training format (GSM8K references are plain
+  numbers and MATH's are LaTeX, so one format mis-grades the other); the
+  `Maxwell-Jia/AIME_2024` copy of AIME 2024 (same 30 problems; the H4 copy sits beside
+  the MATH-500 already used); a step-0 row for the two base models (not in the
+  instruction; Q54).
+- **Not verified here:** vLLM 0.24.0's offline engine was read in source but not run:
+  the laptop has no GPU. The notebook's smoke cell is its first run, and is to be read
+  before the full evaluation. How long a checkpoint takes and whether Modal bills a
+  Volume download are not measured. What was run locally is in O-078.
+- **What would make us revisit it:** the smoke cell failing or showing a dtype other
+  than BF16; verl's merger failing on Colab (it needs flash-attn importable, because
+  the checkpoints' config names `flash_attention_2`; the pinned install has it); a
+  truncation share that differs much between conditions, since the token limit would
+  then act on conditions differently; the user wanting a per-engine evaluation, a
+  step-0 row, or other test sets; any change to `configs/eval.yaml`, which restarts
+  the evaluation from nothing by design.
+
+## D-082 — The P8 evaluations run on Modal, not Colab: evaluation jobs on one A100-80GB, on the fallback line, through the budget guard; the engine and everything else of D-081 are unchanged
+
+- **Date:** 2026-12-25
+- **Phase:** P8
+- **Decision (the user's, after seeing D-081's Colab plan: "use modal directly leave
+  colab". The items marked "Claude's" are how it is carried out):**
+  1. **Where.** The evaluations run in Modal containers. Nothing of P8 runs on Colab;
+     `notebooks/colab_eval.ipynb` (written for D-081, never run, never committed) is
+     removed. This replaces item 9 of D-081, the Colab part of D-065 and D-066 ("they
+     stay on Colab") and item 4 of the P8 instruction ("run evals on Colab only"). Q53
+     (a Modal token on Colab) falls away.
+  2. **What does not change.** One engine for every checkpoint of every condition: the
+     pinned vLLM 0.24.0, BF16, no quantisation, one GPU (D-066; items 1 to 8 of D-081:
+     checkpoints, test sets, prompts, decoding, scores, records, the table). Every
+     evaluation uses the same GPU type, so hardware is not a difference between
+     conditions either; `scripts/build_evals.py` warns if the rows show more than one
+     GPU type or vLLM version.
+  3. **Which rule lets it onto Modal (Claude's).** An evaluation is single-GPU work,
+     which CLAUDE.md sends to Colab, with one fallback: Modal's A100-80GB, in a batch
+     the user approves, on the fallback line's $250 cap, logged with its reason in
+     OBSERVATIONS.md. The user's instruction is that approval, with the 24-hour
+     condition waived as for batches F1 to F6. So the evaluations are fallback batch F7
+     (`modal/budget.yaml`), reason `user_waived_24h_rule`, observation O-079, GPU
+     A100-80GB. No rule of CLAUDE.md changes. The cap is not raised by this decision: a
+     job starts only if its worst case fits in what is left of it ($36.28 on
+     2026-12-25), and the credit's 85% line applies as to any launch.
+  4. **An evaluation job (Claude's).** `configs/eval_jobs.yaml` names the jobs and the
+     grid runs each covers: `p8_eval_smoke` (the last checkpoint of `q05b__c1__s0` and
+     `q15b__c1__s0` on 8 problems a set; not a result), `p8_eval_pilot` (the seven
+     checkpoints of those two runs in full; results, and the timing that prices the
+     rest), `p8_eval_q05b` and `p8_eval_q15b` (every run of each size). One job is one
+     launch: `scripts/modal_launch.py --eval-job <job> --gpu A100-80GB --max-hours H
+     --max-usd D`, through the same preflight, approval, ledger, container hours and
+     stop scripts as a run (`modal_budget.evaluate(job=...)`; the approval record has
+     `kind: eval`; `modal/app.py` then runs `scripts/eval_ckpt.py --job <job>` where it
+     runs `launch.py` for a run). `eval_ckpt.py` refuses to evaluate anywhere but in a
+     Modal container started that way.
+  5. **Checkpoints are read on the Volume (Claude's).** The container has the Volume
+     mounted, so a checkpoint is merged from where the run wrote it; nothing is
+     downloaded and `eval_ckpt.py` never writes or deletes under `checkpoints/`. The
+     merged BF16 model is on the container's own disk and deleted after its record is
+     written. Records go to `results/raw/<run_id>/evals/step_<N>/` on the Volume;
+     `scripts/modal_sync.py --evals` copies them home and runs `build_evals.py`. A job
+     skips what is done, so a job that was stopped or ran out of hours is launched
+     again. `modal_sync.py --checkpoints` (D-081) stays as a tool for a local check.
+  6. **Order (Claude's).** Smoke job first (CLAUDE.md: a smoke test before any full
+     run), then the pilot, then the two full jobs priced from the pilot's timing. If
+     their worst case does not fit in what is left of the fallback cap, Claude stops
+     and asks; the plan in `modal/budget.yaml` gets an evaluation row once it is priced.
+- **Why:** the user's instruction. On Modal the checkpoints are next to the GPU: no
+  475 GB of downloads, no token on a second service, and the launch, cost and stop
+  rules already built for runs apply unchanged. The fallback line is the rule the
+  project already has for single-GPU work that leaves Colab, so using it changes no
+  rule and keeps the evaluation's spend under a cap the user set.
+- **Alternatives considered:** Colab as in D-081 (the user dropped it); a new budget
+  line or a main-line exception for evaluations (a new rule, where an existing one
+  fits); an L4, which CLAUDE.md allows for evaluation and costs $0.74 an hour against
+  $2.69 (the fallback line names the A100-80GB, and an L4 would be several times
+  slower; the user may prefer it if the cap is short); an H100 (the fallback line
+  forbids it); one container per checkpoint in parallel (101 container starts and test
+  runs for the same GPU-hours); a separate Modal app file for evaluations (a second
+  copy of the approval and container-hours logic).
+- **What would make us revisit it:** the smoke job failing; the full jobs not fitting
+  the fallback cap (the user decides: raise the cap, an L4, or fewer checkpoints);
+  Modal giving two jobs different GPU types under the name A100-80GB; the user moving
+  evaluation back to Colab.
+
+## D-083 — The two full evaluation jobs are priced from the pilot and launched: 94 checkpoints, estimate $17.52, worst case $22.16 against $34.68 left on the fallback line; the plan gets an evaluation row
+
+- **Date:** 2026-12-25
+- **Phase:** P8
+- **Decision (Claude's, carrying out D-082 item 6 under the user's "use modal directly
+  leave colab"; the cap and every rule are as they were):**
+  1. **Price.** The pilot (`p8_eval_pilot`, O-080) took 156 s from one 0.5B checkpoint
+     to the next and 250 s for a 1.5B one, on one A100-80GB. The 50 checkpoints left at
+     0.5B are then 2.25 h with the container's start and the 44 at 1.5B 3.1 h: by the
+     billed-cost formula ($0.20 + 1.189 x hours x $2.69) $7.40 and $10.12, $17.52.
+  2. **Limits.** `p8_eval_q05b`: `--gpu A100-80GB --max-hours 2.9 --max-usd 9.6`
+     (worst case $9.48). `p8_eval_q15b`: `--max-hours 3.9 --max-usd 12.8` (worst case
+     $12.68). About a quarter above the estimate in hours; a job that ran out of hours
+     would be launched again and skip what is done.
+  3. **They fit, so they are launched without asking.** The fallback line had $34.68
+     left after the smoke and pilot jobs; the two worst cases are $22.16. The credit
+     stands at $769.33 committed against the $1,615 line. D-082 item 6 said Claude
+     stops and asks only if the worst case does not fit the cap.
+  4. **The plan has an evaluation row** (`modal/budget.yaml`): two launches on
+     A100-80GB, `run_ids: [p8_eval_q05b, p8_eval_q15b]`, 3.4 GPU-hours each approved
+     and 2.68 measured. With it the projection was $1,417.97 (74.6% of the credit)
+     before the launches. `tests/test_modal_budget.py` now expects the row where it
+     expected none (D-065).
+  5. **GPU naming.** Modal gives an A100-80GB as one of two cards, "A100-SXM4-80GB" or
+     "A100 80GB PCIe" (O-080). `scripts/build_evals.py` prints the GPU models of the
+     rows and warns only if a row is not on an A100 80GB.
+- **Why:** the user asked for the evaluations on Modal; the jobs are inside the cap the
+  user set and far inside the credit line, and the earlier fallback batches were
+  launched the same way once the user had said "on Modal" (D-047, D-050).
+- **Alternatives considered:** stopping to show the price first (the P7 protocol, which
+  the user set for P7's batches; here the cost is under $25 and inside an existing
+  cap); one job for all 94 checkpoints (5.4 hours in a row where two jobs take 3.2);
+  asking the user to commit first so that the records carry a clean commit (the
+  records carry commit `dc82ac1`, the dirty flag and the diff's hash, as the P7 runs
+  did; a clean re-run costs about $18 if the user wants one).
+- **What would make us revisit it:** a job failing or running out of hours; the bills
+  leaving the estimate by more than a tenth; the user wanting every checkpoint of a
+  model size on one card, which Modal does not let a launch choose.
+
 ## Open questions
 
 - **Q1 (2026-11-25, P0) — Where is the git remote?** This directory is not a git
@@ -4461,3 +4703,23 @@ revisit it, phase ID (P0-P11).
   check. […] If all of that passes, launch C3 seeds 1–2 without asking me. If anything
   fails, stop seed 0 and report." Recorded as D-080; the 0.5B checkpoint check of option
   (b) is not run. Q50, Q43 and Q44 are still open.
+- **Q53 (2026-12-25, P8) — A Modal token on Colab, for reading checkpoints.** The P8
+  notebook (`notebooks/colab_eval.ipynb`, D-081) pulls each checkpoint from the Modal
+  Volume just before evaluating it, so Colab needs `MODAL_TOKEN_ID` and
+  `MODAL_TOKEN_SECRET` as Colab secrets. Only the user can create the token (modal.com,
+  Settings, API Tokens) and set the secrets; Claude neither creates nor reads them. The
+  token can start apps as well as read the Volume; the notebook runs only `modal volume
+  ls` and `modal volume get`. Whether Modal bills a Volume download is not verified;
+  the first runs will show it in the billing report. If the user would rather not put a
+  token on Colab, the alternative is to copy the model shards to Drive first (about
+  475 GB), which needs a decision. Blocking for the evaluations, not for the commit.
+- **Q54 (2026-12-25, P8) — A step-0 row for the two base models?** The instruction asks
+  for every 100th checkpoint and the final one, so the evaluation starts at step 100.
+  Evaluating `Qwen/Qwen2.5-0.5B-Instruct` and `Qwen/Qwen2.5-Math-1.5B` once each under
+  the same `configs/eval.yaml` would give every curve its starting point (two more
+  evaluations, no checkpoint to pull). Not done; the user's call. Not blocking. Q50,
+  Q43, Q44, Q34 and Q23 to Q25 are still open.
+- **Q53, answered (2026-12-25):** the user: "use modal directly leave colab". The
+  evaluations run on Modal and read the Volume there (D-082); no Modal token goes to
+  Colab. Q54 (a step-0 row for the base models) is still open, with Q50, Q43, Q44, Q34
+  and Q23 to Q25.

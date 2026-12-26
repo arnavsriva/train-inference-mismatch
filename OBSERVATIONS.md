@@ -3854,3 +3854,174 @@ ends belong here too.
   conditions as a result, the P8 evaluations (Colab, D-066), and the 7B runs, which are
   a separate decision of the user's. Open: Q50, Q43, Q44, and what explains the 0.5B
   C3 collapse.
+
+## O-078 — P8's path checked on one real checkpoint without a GPU: pulled from the Volume, merged to BF16, its GSM8K prompts equal training's on all 500 problems, and 9 of 10 greedy answers grade as in training's validation; the plan is 101 checkpoints in 30 runs
+
+- **Date:** 2026-12-25
+- **Run id(s):** `q05b__c1__s0` (checkpoint of step 300); the plan covers the 30 grid runs
+- **What was seen:** (laptop, no GPU; scratch files outside the repo, nothing written to
+  `results/`)
+  - **Pull.** `scripts/modal_sync.py --checkpoints q05b__c1__s0 --steps 300 --dest
+    <scratch>` copied `model_world_size_1_rank_0.pt` (2,520,808,859 bytes),
+    `fsdp_config.json` (`world_size: 1`) and the five `huggingface/` files: 2.53 GB in
+    58 s. The optimizer state (3.95 GB) stayed on the Volume.
+  - **Merge.** `python -m verl.model_merger merge --backend fsdp` (verl 0.9.1, torch
+    2.11.0, transformers 5.9.0) first failed on the laptop: the checkpoint's
+    `huggingface/config.json` names `attn_implementation: flash_attention_2` and the
+    laptop has no flash-attn. On a copy of the config without that line it took 8 s and
+    wrote `model.safetensors` of 988,097,824 bytes: 494,032,768 parameters, loaded back
+    as `torch.bfloat16`. (The tied output embedding is stored once, hence 2 bytes a
+    parameter.)
+  - **Prompts.** The 500 GSM8K prompts `mismatch_rl.evalsets` and `evalrun.chat_encoder`
+    build with the merged checkpoint's tokenizer, decoded, equal the `input` field of
+    the run's own validation records at step 300
+    (`results/raw/q05b__c1__s0/validation/300.jsonl`) on 500 of 500 problems, and the
+    references agree on 500 of 500. MATH-500 loaded 500 problems and AIME 2024 30 (ids
+    60 to 89), each ending in the `\boxed{}` instruction.
+  - **Generation and grading (transformers on CPU in BF16, greedy, cut at 400 new
+    tokens; not vLLM).** Ten GSM8K problems: 4 responses identical in text to
+    training's greedy validation at step 300, and the flex score equal on 9 of 10 (4
+    correct here, 5 in training); the tenth is a response cut at 400 tokens here that
+    finished and was correct within training's 1,024. The 3 MATH-500 and 2 AIME
+    responses all ran into the 400-token cut and were graded 0 as truncated, so they
+    show the path runs, not how those sets grade. 15 responses in 79 s.
+  - **The plan.** `scripts/eval_ckpt.py --plan`, from the live Volume in 66 s: 101
+    checkpoints in 30 runs, none done. 0.5B: steps 100, 200, 300 for 16 runs; 100, 125
+    for `q05b__c3__s0`; 100, 200, 275 for `q05b__c3__s1`. 1.5B: steps 100, 200, 300,
+    400 for all 12.
+  - **Tests.** Full suite 396 passed, 34 skipped (20 new in `tests/test_evals.py`);
+    ruff clean on the changed files.
+- **Possible explanation:** the six differing GSM8K texts are what a different engine
+  on different hardware gives under greedy decoding (CPU BF16 arithmetic here, vLLM on
+  a GPU in training): the first differing token changes the rest. That the scores
+  still agree on every problem not cut short says the weights, the prompt and the
+  grader are the run's. The merge failure is the laptop's missing package, not the
+  checkpoint; the Colab install has flash-attn (`requirements.txt`).
+- **Follow-up:** not run anywhere yet: vLLM's offline engine (the notebook's smoke cell
+  is the first run, D-081), a 1.5B checkpoint's two-shard merge, and the timing on
+  Colab. The evaluations themselves are the user's to run on Colab after Q53. The
+  scratch copy of the checkpoint and the merged model are deleted.
+
+## O-079 — The P8 evaluations go to Modal as fallback batch F7, by the user's decision; the fallback line has $36.28 left
+
+- **Date:** 2026-12-25
+- **Run id(s):** evaluation jobs `p8_eval_smoke`, `p8_eval_pilot`, `p8_eval_q05b`,
+  `p8_eval_q15b` (fallback batch F7; they evaluate the checkpoints of the 30 grid runs)
+- **What was seen:** nothing new on Colab; no runtime was requested for the evaluations.
+  The Colab path of D-081 was written and handed over (a notebook that pulls each
+  checkpoint from the Modal Volume with a Modal token as Colab secrets) but never run.
+  `scripts/modal_budget.py --status` on 2026-12-25: fallback line $213.72 committed of
+  $250.00, $36.28 left; main line $554.01 of $576.75; credit $767.73 committed of
+  $1,900, stop line $1,615. No project app is running on Modal.
+- **What was decided:** shown the Colab plan and asked whether to add a Modal token to
+  Colab secrets, the user answered "use modal directly leave colab". Condition (a) of
+  D-020 (24 hours without a Colab A100, or the quota exhausted) was not met; the user
+  waived it for this batch (D-082). Reason recorded for each job:
+  `user_waived_24h_rule`. The answer names no new cap, so the cap is unchanged: a job
+  starts only if its worst case fits in the $36.28. GPU: A100-80GB, the fallback
+  line's.
+- **Possible explanation:** not applicable (a decision, recorded here because every
+  fallback batch and its reason is logged before its first launch, D-020).
+- **Follow-up:** the smoke job, then the pilot job, whose timing prices
+  `p8_eval_q05b` and `p8_eval_q15b`. If those do not fit the cap, Claude stops and
+  asks.
+
+## O-080 — P8 ran on Modal: smoke, pilot and two full jobs evaluated all 101 checkpoints of the 30 grid runs for $19.37; results/evals.parquet and the table of final accuracy are built; scores recorded, not concluded
+
+- **Date:** 2026-12-25 (the jobs; settled and fetched 2026-12-26 UTC)
+- **Run id(s):** evaluation jobs `p8_eval_smoke` (approval `b977df4704c5`, app
+  `ap-VtpMcc2C8lmIrnNhohgKAi`), `p8_eval_pilot` (`0462faa5fdb3`,
+  `ap-wMdFuKMSJTDCWhbrfDQzc4`), `p8_eval_q15b` (`bd6bace3b67e`,
+  `ap-lUNcLeTvkLFc78wAqZKIfl`), `p8_eval_q05b` (`2906e61342b4`,
+  `ap-zsbbCPUWKLQxwj8ZWp1b8n`); the checkpoints of all 30 grid runs
+- **What was seen:**
+  - **Smoke job** (the last checkpoint of `q05b__c1__s0` and `q15b__c1__s0`, 8 problems
+    a set): exit code 0 in 0.087 h. vLLM 0.24.0's log: `dtype=torch.bfloat16`,
+    `quantization=None`; "Model loading took 0.93 GiB" for the 0.5B checkpoint
+    (494 M parameters) and 2.97 GiB for the 1.5B one, the size of BF16 weights. The
+    two-shard 1.5B checkpoint merged in 14 s. Six result lines for each. First engine
+    start 122 s (cold compile cache), second 45 s. Records in `step_<N>_smoke`, not
+    counted.
+  - **Pilot job** (the seven checkpoints of the same two runs, in full): 06:39:01 to
+    07:05:59 UTC, 0.449 h, exit code 0. Per checkpoint, in seconds: 0.5B read 3, merge
+    11, engine start 45 to 47 (128 for the first), generation 77 to 83, grading 6;
+    1.5B read 9, merge 13 to 15, engine start 46 to 48, generation 161 to 168, grading
+    4 to 6. From one checkpoint's start to the next: 156 s at 0.5B, 250 s at 1.5B.
+  - **The pilot's greedy scores against the same run's in-training validation** (same
+    500 problems, same grader, `acc_flex`; training's from `results/summary.parquet`):
+    `q05b__c1__s0` GSM8K at steps 100, 200, 300: 0.506, 0.546, 0.568 here; 0.518,
+    0.522, 0.578 in training. `q15b__c1__s0` MATH-500 at steps 100 to 400: 0.688,
+    0.710, 0.718, 0.712 here; 0.686, 0.716, 0.722, 0.702 in training. The largest
+    difference is 0.024.
+  - **Full jobs.** `p8_eval_q15b`: 16:53:56 to 20:03:41 UTC, 3.163 h, 44 checkpoints
+    (259 s each), exit code 0, one container. `p8_eval_q05b`: 17:22:50 to 19:39:03
+    UTC, 2.27 h, 50 checkpoints (163 s each), exit code 0, one container.
+  - **Cost** (Modal's billing report, read more than six hours after the last job
+    ended): smoke $0.32, pilot $1.50, 1.5B job $10.20, 0.5B job $7.35; $19.37 in all.
+    The formula's estimates for the hours used were $0.48, $1.64, $10.32 and $7.46;
+    D-083 had estimated the two full jobs at $10.12 and $7.40. Fallback line $233.09
+    committed of $250, $16.91 left; credit $787.10 committed; the projection is
+    $1,418.20, 74.6% of the credit, $196.80 under the 85% line.
+  - **Coverage.** `scripts/modal_sync.py --evals` found 103 records (101 and the two
+    smoke records) in 30 of 30 runs; `results/evals.parquet` has 606 rows: 101
+    checkpoints x 3 test sets x 2 modes. Every row: spec hash `5cbd6d6b8bc8`, vLLM
+    0.24.0, BF16, torch 2.11.0, transformers 5.9.0, flex version 4, platform modal,
+    commit `dc82ac1` with a dirty tree (the P8 code was not committed yet; each record
+    has the hash of the diff of tracked files and the list of changed and new files). Response limit 1,024 tokens at 0.5B (318 rows), 2,048 at
+    1.5B (288 rows).
+  - **GPU.** Modal's A100-80GB was two cards: "NVIDIA A100 80GB PCIe" for the pilot and
+    the whole 0.5B job (all 53 checkpoints at 0.5B, and the 4 of `q15b__c1__s0`), and
+    "NVIDIA A100-SXM4-80GB" for the smoke job and the 1.5B job (the other 44
+    checkpoints at 1.5B). So at 0.5B every condition is on one card; at 1.5B seed 0 of
+    C1 is on the other card from the rest.
+  - **The same checkpoint evaluated twice does not give the same text.** The smoke and
+    the pilot answered the same first 8 problems of each set from the same checkpoints
+    with the same seeds, on different cards and in batches of 120 and 5,150 requests.
+    Greedy responses identical in text: 7 of 24 (0.5B) and 7 of 24 (1.5B); the flex
+    score the same on 22 of 24 and 24 of 24. Sampled: 34 of 96 and 41 of 96 identical;
+    score the same on 90 and 89 of 96.
+  - **Final accuracy** (`results/tables/evals_final.md`; `acc_flex`, mean ± standard
+    deviation over three seeds at each run's last checkpoint; recorded, not concluded):
+
+    | scale | condition | last checkpoint | MATH-500 greedy | MATH-500 sample | GSM8K greedy | GSM8K sample | AIME greedy | AIME sample |
+    |---|---|---|---|---|---|---|---|---|
+    | 0.5B | C0 | 300 | 0.342 ± 0.014 | 0.325 ± 0.016 | 0.563 ± 0.017 | 0.544 ± 0.012 | 0.000 ± 0.000 | 0.003 ± 0.005 |
+    | 0.5B | C1 | 300 | 0.339 ± 0.022 | 0.324 ± 0.005 | 0.571 ± 0.008 | 0.565 ± 0.004 | 0.000 ± 0.000 | 0.011 ± 0.019 |
+    | 0.5B | C1 on H100 | 300 | 0.324 ± 0.026 | 0.321 ± 0.011 | 0.564 ± 0.000 | 0.562 ± 0.009 | 0.000 ± 0.000 | 0.003 ± 0.005 |
+    | 0.5B | C2 | 300 | 0.325 ± 0.002 | 0.324 ± 0.006 | 0.554 ± 0.014 | 0.543 ± 0.004 | 0.000 ± 0.000 | 0.000 ± 0.000 |
+    | 0.5B | C3 | 125, 275, 300 | 0.071 ± 0.079 | 0.061 ± 0.065 | 0.004 ± 0.007 | 0.007 ± 0.012 | 0.000 ± 0.000 | 0.000 ± 0.000 |
+    | 0.5B | C4 | 300 | 0.323 ± 0.006 | 0.333 ± 0.013 | 0.556 ± 0.010 | 0.562 ± 0.005 | 0.000 ± 0.000 | 0.006 ± 0.005 |
+    | 1.5B | C1 | 400 | 0.712 ± 0.006 | 0.697 ± 0.007 | 0.834 ± 0.009 | 0.808 ± 0.004 | 0.111 ± 0.019 | 0.153 ± 0.013 |
+    | 1.5B | C2 | 400 | 0.698 ± 0.006 | 0.682 ± 0.002 | 0.793 ± 0.005 | 0.778 ± 0.005 | 0.111 ± 0.051 | 0.131 ± 0.013 |
+    | 1.5B | C3 | 400 | 0.726 ± 0.007 | 0.703 ± 0.003 | 0.829 ± 0.007 | 0.821 ± 0.003 | 0.111 ± 0.038 | 0.158 ± 0.030 |
+    | 1.5B | C4 | 400 | 0.709 ± 0.003 | 0.698 ± 0.003 | 0.826 ± 0.010 | 0.811 ± 0.005 | 0.122 ± 0.038 | 0.158 ± 0.017 |
+
+  - **Other things in the rows.** The 0.5B C3 runs, which collapsed in training (O-072
+    to O-074), are near zero on GSM8K at their last checkpoints (greedy 0.000, 0.000
+    and 0.012 by seed order of steps 125, 275, 300) and had 0.269 at step 100 (mean of
+    three seeds). The 1.5B model scores at most 0.001 strict on GSM8K at any checkpoint
+    and 0.718 to 0.840 flex: its template asks for `\boxed{}` and it boxes the answer, which
+    the strict GSM8K rule (the line after "####") does not accept and flex does (D-081
+    item 5). Share of responses at the token limit at the last checkpoints, over all
+    sets and modes: 0.14 to 0.16 for the 0.5B conditions other than C3 (0.53 for C3),
+    0.064 to 0.076 at 1.5B. AIME 2024 is 30 problems: one problem is 0.033.
+  - **The laptop.** It was on battery and slept between tool calls through the day
+    (`pmset -g log`: maintenance sleep), although keep-awake was held. Nothing on Modal
+    was affected, but every local step stretched: the pilot's local preflight took 20
+    minutes, the 1.5B job was launched at 16:53 UTC and the 0.5B job at 17:22, hours
+    after the pilot ended at 07:06, and the records were fetched at 02:25 UTC the next
+    day.
+- **Possible explanation:** recorded, not concluded. That an evaluation's text is not
+  reproducible response by response is expected of batched BF16 inference: the batch a
+  request lands in changes its arithmetic in the last bits, and one changed token
+  changes the rest. The two A100 cards are the same GPU in two form factors; the
+  comparison above cannot separate the card from the batch. Its size, 0 to 2 of 24
+  scores changed, is the noise floor to hold any difference between conditions
+  against, together with the spread over seeds in the table.
+- **Follow-up:** P8's acceptance is met: `evals.parquet` covers all runs, and the table
+  of final accuracy per condition and scale with mean and standard deviation over
+  seeds exists. Not done: any comparison between conditions as a result; a step-0 row
+  for the base models (Q54); a second evaluation of some checkpoints to measure the
+  run-to-run spread directly (not asked for; about $0.15 a checkpoint at 0.5B and
+  $0.23 at 1.5B). The records carry a dirty tree at `dc82ac1`; the code that made them
+  is the code of the P8 commit.

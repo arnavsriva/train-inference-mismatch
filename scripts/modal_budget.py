@@ -420,8 +420,31 @@ def belongs_on_modal(resolved: dict, budget: dict, gpu: str) -> tuple[str, str]:
     )
 
 
+def eval_job(job: str, gpu: str, budget: dict) -> dict:
+    """What the guard needs to know of a P8 evaluation job (configs/eval_jobs.yaml, D-082).
+
+    A job evaluates saved checkpoints on one GPU. It is single-GPU work, which CLAUDE.md
+    sends to Colab, so it may go to Modal only on the fallback line: in a batch the user
+    approved, on the fallback line's GPU.
+    """
+    from mismatch_rl import evalplan
+
+    if job not in evalplan.load_jobs():
+        raise BudgetRefused(f"{job!r} is not an evaluation job of configs/eval_jobs.yaml")
+    reason = fallback_reason(job, gpu, budget)
+    if reason is None:
+        raise BudgetRefused(
+            f"evaluation job {job} is single-GPU work: it may go to Modal only in a batch the user approved, "
+            "listed under `fallback.batches` in modal/budget.yaml (D-020, D-082)"
+        )
+    return {
+        "run_id": job, "config": str(evalplan.JOBS_FILE.relative_to(REPO_ROOT)), "config_hash": evalplan.spec_hash(evalplan.load_spec()),
+        "reason": f"evaluation of saved checkpoints (D-082); {reason}", "line": FALLBACK, "n_gpus": 1, "steps": None, "kind": "eval",
+    }  # fmt: skip
+
+
 def evaluate(
-    run_path: Path,
+    run_path: Path | None,
     gpu: str,
     max_hours: float,
     budget: dict | None = None,
@@ -429,11 +452,19 @@ def evaluate(
     max_usd: float | None = None,
     attempt_hours: float | None = None,
     sec_per_step: float | None = None,
+    job: str | None = None,
 ) -> dict:
-    """The approval record for this launch. Raises BudgetRefused with the reason if it is refused."""
+    """The approval record for this launch. Raises BudgetRefused with the reason if it is refused.
+
+    A launch is a run (`run_path`, a YAML in configs/runs/) or, with `job`, a P8 evaluation job.
+    """
     budget = load_budget() if budget is None else budget
     ledger = read_ledger() if ledger is None else ledger
-    resolved = runconfig.resolve(run_path)
+    if (run_path is None) == (job is None):
+        raise BudgetRefused("a launch is either a run config or an evaluation job")
+    if job is not None and sec_per_step is not None:
+        raise BudgetRefused("--sec-per-step is for training runs; an evaluation job is approved at its --max-hours")
+    resolved = None if job is not None else runconfig.resolve(run_path)
     if not 0 < max_hours <= 24:
         raise BudgetRefused(f"--max-hours must be between 0 and 24, got {max_hours}")
     longest = float(budget.get("attempt_hours", ATTEMPT_HOURS))
@@ -445,8 +476,16 @@ def evaluate(
             f"{max_hours} h in containers of {attempt_hours:g} h is {attempts_needed(max_hours, attempt_hours)} "
             f"containers; the limit is {MAX_ATTEMPTS}"
         )
-    reason, line = belongs_on_modal(resolved, budget, gpu)
-    n_gpus = int(resolved["verl"].get("trainer.n_gpus_per_node", 1)) * int(resolved["verl"].get("trainer.nnodes", 1))
+    if job is not None:
+        what = eval_job(job, gpu, budget)
+    else:
+        reason, line = belongs_on_modal(resolved, budget, gpu)
+        what = {
+            "run_id": resolved["run"]["run_id"], "config": str(Path(run_path).resolve().relative_to(REPO_ROOT)),
+            "config_hash": resolved["config_hash"], "reason": reason, "line": line, "steps": int(resolved["run"]["total_steps"]),
+            "n_gpus": int(resolved["verl"].get("trainer.n_gpus_per_node", 1)) * int(resolved["verl"].get("trainer.nnodes", 1)),
+        }  # fmt: skip
+    reason, line, n_gpus = what["reason"], what["line"], what["n_gpus"]
     rate = hourly_rate(budget, gpu, n_gpus)
     cpu_cores, memory_gib = container_size(budget, n_gpus)
     # Every dollar figure below is an estimate of Modal's bill (D-062).
@@ -460,7 +499,7 @@ def evaluate(
         # From a measured speed: the run's steps, plus what a run spends outside them.
         if sec_per_step <= 0:
             raise BudgetRefused(f"--sec-per-step must be positive, got {sec_per_step}")
-        steps = int(resolved["run"]["total_steps"])
+        steps = what["steps"]
         estimate_hours = steps * sec_per_step / 3600 + float(budget.get("overhead_hours", 0.0))
         estimate = billed_estimate(budget, gpu, n_gpus, estimate_hours)
         if estimate_hours > max_hours + 1e-9:
@@ -497,9 +536,11 @@ def evaluate(
         "event": "approved",
         "approval_id": uuid.uuid4().hex[:12],
         "time_utc": now().isoformat(timespec="seconds"),
-        "run_id": resolved["run"]["run_id"],
-        "config": str(Path(run_path).resolve().relative_to(REPO_ROOT)),
-        "config_hash": resolved["config_hash"],
+        "run_id": what["run_id"],
+        "config": what["config"],
+        "config_hash": what["config_hash"],
+        # "eval": a P8 evaluation job; its container runs scripts/eval_ckpt.py --job <run_id>.
+        **({"kind": what["kind"]} if "kind" in what else {}),
         "allowed_because": reason,
         "budget_line": line,
         "gpu": gpu,
@@ -527,15 +568,16 @@ def evaluate(
 
 
 def approve(
-    run_path: Path,
+    run_path: Path | None,
     gpu: str,
     max_hours: float,
     max_usd: float | None = None,
     attempt_hours: float | None = None,
     sec_per_step: float | None = None,
+    job: str | None = None,
 ) -> dict:
     """Evaluate and, if approved, record it in the ledger."""
-    record = evaluate(run_path, gpu, max_hours, max_usd=max_usd, attempt_hours=attempt_hours, sec_per_step=sec_per_step)
+    record = evaluate(run_path, gpu, max_hours, max_usd=max_usd, attempt_hours=attempt_hours, sec_per_step=sec_per_step, job=job)
     append_ledger(record)
     return record
 
@@ -792,6 +834,7 @@ def estimate_settled(budget: dict | None = None) -> list[dict]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--config", type=Path, help="a YAML in configs/runs/")
+    parser.add_argument("--eval-job", help="instead of --config: a P8 evaluation job of configs/eval_jobs.yaml")
     parser.add_argument("--gpu", help="Modal GPU type, e.g. L4, A100-40GB, H100")
     parser.add_argument("--max-hours", type=float, help="hours the launch may use in all; the worst case counts against the cap")
     parser.add_argument("--max-usd", type=float, help="refuse the launch if its cost (the estimate with --sec-per-step, else the worst case) is above this many dollars")
@@ -936,12 +979,13 @@ def main() -> int:
             record = settle(args.settle, args.actual_hours)
             print(f"settled {record['approval_id']}: {record['actual_hours']} h, ${record['actual_usd']:.2f}")
             return 0
-        if not (args.config and args.gpu and args.max_hours):
-            parser.error("--config, --gpu and --max-hours are required")
+        if not ((args.config or args.eval_job) and args.gpu and args.max_hours):
+            parser.error("--config (or --eval-job), --gpu and --max-hours are required")
         check = approve if args.record else evaluate
         record = check(
-            args.config, args.gpu, args.max_hours, max_usd=args.max_usd, attempt_hours=args.attempt_hours, sec_per_step=args.sec_per_step
-        )
+            args.config, args.gpu, args.max_hours, max_usd=args.max_usd, attempt_hours=args.attempt_hours, sec_per_step=args.sec_per_step,
+            job=args.eval_job,
+        )  # fmt: skip
     except BudgetRefused as e:
         print(f"REFUSED: {e}")
         return 1

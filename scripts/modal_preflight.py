@@ -185,8 +185,27 @@ def image_test_problems(root: Path | None = None) -> tuple[list[str], dict[str, 
     return [f"the image's tests fail in a copy of the image's files (exit code {out.returncode}):", *lines[:20]], left_out
 
 
-def preflight(run_path: Path, gpu: str, max_hours: float, **budget_options) -> tuple[bool, list[str]]:
-    """Run every check in order. Returns (passed, the lines to print). Records nothing."""
+def eval_job_problems(job: str) -> tuple[list[str], str]:
+    """Problems with a P8 evaluation job (configs/eval_jobs.yaml), and its one-line description."""
+    from mismatch_rl import evalplan
+
+    try:
+        spec, jobs = evalplan.load_spec(), evalplan.load_jobs()
+        if job not in jobs:
+            return [f"{job!r} is not an evaluation job of configs/eval_jobs.yaml"], ""
+        runs = evalplan.job_runs(jobs[job], [r["run_id"] for r in evalplan.grid_runs()])
+    except Exception as e:  # a missing or malformed file, a pattern that matches no run
+        return [f"evaluation job {job}: {type(e).__name__}: {e}"], ""
+    limit = f", the first {jobs[job]['limit']} problems of each set (a smoke test)" if jobs[job].get("limit") else ""
+    which = "the last checkpoint" if jobs[job].get("final_only") else "the checkpoints"
+    return [], f"evaluation job {job}: {which} of {len(runs)} grid run(s){limit}, configs/eval.yaml hash {evalplan.spec_hash(spec)[:12]}"
+
+
+def preflight(run_path: Path | None, gpu: str, max_hours: float, **budget_options) -> tuple[bool, list[str]]:
+    """Run every check in order. Returns (passed, the lines to print). Records nothing.
+
+    The launch is a run (`run_path`) or, with the option `job`, a P8 evaluation job.
+    """
     lines, passed = [], True
 
     def report(name: str, problems: list[str], ok: str) -> bool:
@@ -197,8 +216,11 @@ def preflight(run_path: Path, gpu: str, max_hours: float, **budget_options) -> t
 
     files_ok = report("files", file_problems(), "everything modal/app.py sends to the image, and the launcher's own files")
     ledger_ok = report("ledger", ledger_problems(), "well formed, inside both caps, and results/modal_ledger.csv matches it")
-    problems, resolved = config_problems(run_path)
-    described = "" if resolved is None else f"{resolved['run']['run_id']}, {resolved['run']['total_steps']} steps, config hash {resolved['config_hash'][:12]}"
+    if budget_options.get("job"):
+        problems, described = eval_job_problems(budget_options["job"])
+    else:
+        problems, resolved = config_problems(run_path)
+        described = "" if resolved is None else f"{resolved['run']['run_id']}, {resolved['run']['total_steps']} steps, config hash {resolved['config_hash'][:12]}"
     config_ok = report("config", problems, described)
     report("modal", modal_problems(), "the pinned Modal CLI is available")
     if files_ok:
@@ -223,14 +245,18 @@ def preflight(run_path: Path, gpu: str, max_hours: float, **budget_options) -> t
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--config", required=True, type=Path)
+    what = parser.add_mutually_exclusive_group(required=True)
+    what.add_argument("--config", type=Path)
+    what.add_argument("--eval-job", help="a P8 evaluation job of configs/eval_jobs.yaml")
     parser.add_argument("--gpu", required=True)
     parser.add_argument("--max-hours", required=True, type=float)
     parser.add_argument("--max-usd", type=float)
     parser.add_argument("--sec-per-step", type=float)
     parser.add_argument("--attempt-hours", type=float)
     args = parser.parse_args()
-    passed, lines = preflight(args.config, args.gpu, args.max_hours, max_usd=args.max_usd, attempt_hours=args.attempt_hours, sec_per_step=args.sec_per_step)
+    passed, lines = preflight(
+        args.config, args.gpu, args.max_hours, max_usd=args.max_usd, attempt_hours=args.attempt_hours, sec_per_step=args.sec_per_step, job=args.eval_job
+    )
     print("preflight (local; nothing recorded, nothing sent to Modal):")
     print("\n".join(lines))
     print("PREFLIGHT PASSED" if passed else "PREFLIGHT FAILED: nothing would be launched")

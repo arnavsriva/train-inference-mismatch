@@ -1,0 +1,29 @@
+# P8 evaluation jobs on Modal (DECISIONS.md D-082). One job is one launch: one container
+# on one A100-80GB that evaluates its checkpoints one after another with
+# scripts/eval_ckpt.py --job <id>, skipping those already evaluated, so a job that is
+# stopped or runs out of hours is simply launched again.
+#
+# A job goes through scripts/modal_launch.py --eval-job <id> and the budget guard like any
+# launch. It is single-GPU work, so it is on the fallback line: its id must be listed in a
+# batch the user approved under `fallback.batches` in modal/budget.yaml.
+#
+# This file says which checkpoints a job covers and nothing about how one is evaluated:
+# that is configs/eval.yaml alone, and this file is not part of its hash.
+#   runs        run ids or patterns (fnmatch) among the grid runs
+#   final_only  only each run's last checkpoint
+#   limit       the first problems of each test set only: a smoke test, never a result
+jobs:
+  # Both model sizes end to end on 8 problems a set: the one-shard and the two-shard merge,
+  # vLLM's offline engine, grading, the record. Not a result.
+  p8_eval_smoke:
+    runs: [q05b__c1__s0, q15b__c1__s0]
+    final_only: true
+    limit: 8
+  # The seven checkpoints of one run of each size, in full. They count as results, and
+  # their timing prices the two jobs below.
+  p8_eval_pilot:
+    runs: [q05b__c1__s0, q15b__c1__s0]
+  p8_eval_q05b:
+    runs: ["q05b__*"]
+  p8_eval_q15b:
+    runs: ["q15b__*"]

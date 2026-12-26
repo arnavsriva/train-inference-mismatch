@@ -94,6 +94,8 @@ billed_cost:
 # nine, whenever it is launched (D-065). The 7B run ids are not fixed yet; name them here
 # when they are. There is no row for evaluation: the P8 evaluations are single-GPU jobs and
 # run on Colab (CLAUDE.md, D-065), so they cost no Modal credit.
+# From 2026-12-25 the evaluations run on Modal, on the fallback line (batch F7, D-082).
+# Their row, priced from the pilot job, is the last but one below (D-083).
 plan:
   - name: 0.5B C3 x 3 seeds
     gpu: H100
@@ -149,6 +151,17 @@ plan:
     n_gpus: 4
     launches: 2
     gpu_hours_each: 60
+  # The P8 evaluations on the fallback line (D-082, D-083): the 94 checkpoints the pilot job
+  # left, in two jobs on one A100-80GB each. Priced from the pilot (O-080): 156 s a 0.5B
+  # checkpoint and 250 s a 1.5B one, start to start, so 2.25 h for the 50 at 0.5B and 3.1 h
+  # for the 44 at 1.5B. `gpu_hours_each` is the mean of the hours they are approved for
+  # (2.9 and 3.9); the smoke and pilot jobs are in the spend to date.
+  - name: P8 evaluation, 0.5B and 1.5B checkpoints
+    gpu: A100-80GB
+    launches: 2
+    gpu_hours_each: 3.4
+    measured_gpu_hours_each: 2.68
+    run_ids: [p8_eval_q05b, p8_eval_q15b]
   # A guess (D-060: about $70 for every smoke test), less the $4.45 the C3 smoke test took,
   # the $3.24 the 1.5B smoke test took (O-070) and the $3.80 the 1.5B C2 smoke test took
   # (O-074) and the $3.84 the 1.5B C4 smoke test took (O-077). 1.5B C3 had no smoke test:
@@ -248,6 +261,17 @@ fallback:
       decision: D-050
       observation: O-045
       runs: [q05b__c0__s0, q05b__c0__s1, q05b__c0__s2]
+    # The P8 evaluation jobs (configs/eval_jobs.yaml): saved checkpoints evaluated on one
+    # GPU. Not runs, but single-GPU work that CLAUDE.md sends to Colab. Shown the Colab
+    # plan, the user answered "use modal directly leave colab" and so waived the 24-hour
+    # condition for this batch. The cap is unchanged: a job starts only if its worst case
+    # fits in what is left of it (D-082).
+    - id: F7
+      approved_on: "2026-12-25"
+      reason: user_waived_24h_rule
+      decision: D-082
+      observation: O-079
+      runs: [p8_eval_smoke, p8_eval_pilot, p8_eval_q05b, p8_eval_q15b]
   # - id: F1
   #   approved_on: "2026-12-01"       # the day the user approved this batch
   #   reason: colab_no_a100_24h       # or: colab_quota_exhausted

@@ -11,7 +11,9 @@ approval in modal/ledger.jsonl. GPU type, GPU count, container size and hours co
 that approval, so what runs is exactly what was approved.
 
 Inside the container the run is started the same way as anywhere else:
-`python scripts/launch.py --config <yaml>`. Outputs go to the Modal Volume `mismatch-rl`:
+`python scripts/launch.py --config <yaml>`. A P8 evaluation job (--eval-job, DECISIONS.md
+D-082) runs `python scripts/eval_ckpt.py --job <id>` instead, under the same approval,
+hours and container rules. Outputs go to the Modal Volume `mismatch-rl`:
     /vol/results/raw/<run_id>/   run directory (metrics, logs, checkpoints, modal_attempts.jsonl)
     /vol/approvals/<id>.json     when an approval's first container started, and how many have run
     /vol/hf, /vol/data           model and dataset caches
@@ -216,7 +218,11 @@ def train(config: str, git_info: dict, approval_id: str, hours: dict) -> int:
             record("end", reason="tests_failed", exit_code=tests.returncode)
             return tests.returncode
 
-    process = subprocess.Popen([sys.executable, "scripts/launch.py", "--config", config], cwd="/repo", env=env, start_new_session=True)
+    # A run is started with launch.py. A P8 evaluation job (D-082) sends its own command:
+    # scripts/eval_ckpt.py --job <id>, which evaluates the job's checkpoints one after
+    # another and skips those already done, so a new container carries on where the last stopped.
+    command = hours.get("command") or ["scripts/launch.py", "--config", config]
+    process = subprocess.Popen([sys.executable, *command], cwd="/repo", env=env, start_new_session=True)
     try:
         code = process.wait(timeout=max(1.0, plan["run_seconds"] - (_utcnow() - started).total_seconds()))
         reason = "finished" if code == 0 else "failed"
@@ -231,7 +237,7 @@ def train(config: str, git_info: dict, approval_id: str, hours: dict) -> int:
         record("end", reason="interrupted", exit_code=None)
         raise
     record("end", reason=reason, exit_code=code)
-    print(f"[modal] attempt {attempt} ended: {reason}; launch.py exited with code {code}", flush=True)
+    print(f"[modal] attempt {attempt} ended: {reason}; {command[0]} exited with code {code}", flush=True)
     if reason == "attempt_limit":
         raise AttemptLimit(f"container time limit reached on attempt {attempt}; the run resumes in a new container")
     return code
@@ -250,6 +256,8 @@ def main():
     # it about two minutes after the client goes quiet (a laptop going to sleep is enough,
     # OBSERVATIONS.md O-042), --detach or not. A spawned call runs to its end by itself.
     hours = {"run_id": approval["run_id"], "max_hours": MAX_HOURS, "attempt_hours": ATTEMPT_HOURS}
+    if approval.get("kind") == "eval":
+        hours["command"] = ["scripts/eval_ckpt.py", "--job", approval["run_id"]]
     call = train.spawn(approval["config"], git_info(), approval["approval_id"], hours)
     # The app id ties the approval to Modal's bill (scripts/modal_sync.py).
     modal_budget.record_started(approval["approval_id"], app.app_id, call.object_id)

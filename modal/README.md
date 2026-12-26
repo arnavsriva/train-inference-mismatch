@@ -65,7 +65,12 @@ made before app ids were recorded, `modal_budget.py --identify <approval> <app> 
 --billed <usd>` ties it to its app, and `--withdraw-reconciliation <line>` then takes the
 line's lump-sum reconciliation back out (D-067). A plan row names its runs (`run_ids`); a run the ledger has as
 finished leaves the remaining plan, so no run is counted twice (D-065). Evaluation has no
-row: it runs on Colab. `app.py` cannot be started on its own: it needs the approval id the launcher
+row yet: since D-082 the P8 evaluations run on Modal as jobs on the fallback line
+(`python scripts/modal_launch.py --eval-job <job> --gpu A100-80GB --max-hours H --max-usd D`;
+jobs in `configs/eval_jobs.yaml`; the container runs `scripts/eval_ckpt.py --job <job>` on
+the mounted Volume; `python scripts/modal_sync.py <job> --no-summary` settles and bills the
+launch, `python scripts/modal_sync.py --evals` brings the records home and rebuilds
+`results/evals.parquet`). `app.py` cannot be started on its own: it needs the approval id the launcher
 passes it. Inside the container `scripts/launch.py` applies the GPU rule again (D-019): a
 grid run starts only on an A100, or on the type its YAML names with `allow_gpu`.
 
