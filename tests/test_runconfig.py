@@ -672,6 +672,17 @@ def test_the_7b_run_differs_from_a_15b_run_only_in_its_model_and_its_gpus():
     assert (v[rc.UPDATE_TOKENS], v[rc.SCORING_TOKENS]) == (big["verl"][rc.UPDATE_TOKENS], big["verl"][rc.SCORING_TOKENS])
 
 
+def test_the_7b_run_files_are_the_runs_the_launch_table_describes():
+    for name in ("c1", "c2"):
+        path = rc.CONFIG_DIR / "runs" / f"q7b__{name}__s0.yaml"
+        run = rc.resolve(path)
+        same = rc.resolve_run({"run_id": f"q7b__{name}__s0", "phase": "P10", "purpose": "grid", "condition": name, "model": M7, "seed": 0, "total_steps": 400, "allow_gpu": "H100"})
+        assert run["verl"] == same["verl"] and run["config_hash"] == same["config_hash"] and run["task"] == same["task"]
+        assert set(run["run"]) <= {"run_id", "phase", "purpose", "condition", "model", "seed", "total_steps", "allow_gpu", "hist_freq"}
+        assert not rc.is_reduced(run["run"]) and rc.required_gpu(run["run"]) == "H100" and rc.gpu_count(run["verl"]) == 4
+    assert rc.resolve(rc.CONFIG_DIR / "runs" / "q7b__c1__s0.yaml")["config_hash"].startswith("145ec4589b4b")
+
+
 def test_the_7b_smoke_test_is_the_full_configuration_but_for_its_checkpoints_and_validations():
     smoke = rc.resolve(rc.CONFIG_DIR / "runs" / "p10_smoke_c1_qwen7b_math_h100x4_s0.yaml")
     full = rc.resolve_run({"run_id": "x", "phase": "P10", "purpose": "grid", "condition": "c1", "model": M7, "seed": 0, "total_steps": 400, "allow_gpu": "H100"})

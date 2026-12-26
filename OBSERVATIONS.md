@@ -4207,3 +4207,86 @@ ends belong here too.
   `tests/test_runconfig.py` asserts for C1 and C2.
 - **Follow-up:** the run files are written from the same definition when the launch
   table is approved; the test then reads them from the files.
+
+## O-084 — The 7B runs at step 25: C1 passes and goes on; C2 passes everything except the gradient-norm mark (median 0.70 of C1's, the mark was within 25%) and was stopped at step 31 as instructed, with its step-25 checkpoint kept
+
+- **Date:** 2026-12-25 (2026-12-26 UTC)
+- **Run id(s):** `q7b__c1__s0` (approval `4fe7cd6b2c79`, app `ap-zpAPqYOHmzpVfiXlHrN1YK`,
+  container from 03:51:54 UTC, running) and `q7b__c2__s0` (approval `49cdd13b9799`, app
+  `ap-yfFtbXCWSJM89rJFCZ7IO2`, container from 03:53:07 UTC, stopped at 04:25:46 UTC).
+  Qwen2.5-Math-7B on MATH, seed 0, 400 steps planned, 4 x H100 each (D-089).
+- **What was seen** (`scripts/step_check.py <run_id> --through 25 --gpu H100 --cap-left
+  110`; the scratch script of D-089's marks (f) to (i); `results/raw/<run_id>/`):
+  - **C1, step 25: pass.** 25 of 25 steps with every required metric; validation at
+    step 0 (strict 0.676, flex 0.680) and step 25 (0.734, 0.734), 500 problems each; the
+    checkpoint of step 25 on the Volume. vLLM started with `--dtype bfloat16`, the
+    trainer composed with `param_dtype: bf16` over `model_dtype: fp32`. No
+    out-of-memory error; peak GPU memory 69.1 to 70.5 GiB of 79.6; trainer 57.2 GB
+    allocated. No non-finite value. 43.0 s a step wall clock, validation and
+    checkpoints included (medians: generation 16.2 s, scoring 4.9, update 16.8, step
+    40.0, checkpoint 56.7, validation 17.1). Projected: 5.02 h and $96.76 for the whole
+    run, against the estimate of $96.19 and the cap of $120.24.
+  - **C2, step 25, the usual marks (a) to (e): pass.** 25 of 25 steps; validation at
+    step 0 (strict 0.668, flex 0.670) and step 25 (0.740, 0.740); the checkpoint of step
+    25 on the Volume (12 shard files, world size 4). No out-of-memory error; peak GPU
+    memory 69.8 to 70.2 GiB; trainer 57.3 GB. 47.2 s a step wall clock (medians:
+    generation 16.4 s, scoring 5.3, update 17.6, step 43.0, checkpoint 74.8, validation
+    21.1): 10% slower than C1's host. Projected: 5.49 h and $105.70 for the whole run,
+    inside the $120.24 cap (it would not have fitted a 10% cap with room to spare).
+  - **(f) FP16 on both sides: pass, with the mark corrected.** The mark written in
+    D-089, "`dtype=torch.float16` in the log of each of the four engines", was wrong:
+    that string is in a transformers warning about Flash Attention that every run
+    prints, C1's included (three times in each log). What the log does hold is the
+    argument list each vLLM server prints at its start: `'--dtype', 'float16'` for C2
+    and `'--dtype', 'bfloat16'` for C1 (one server's copy is shown; Ray folds repeated
+    lines). The config verl composed for C2: `rollout.dtype: float16`,
+    `mixed_precision: {param_dtype: fp16, reduce_dtype: fp32, buffer_dtype: fp32}`,
+    `model_dtype: fp32`. And the mismatch, steps 1 to 25, medians, C2 against C1: mean
+    |log ratio| 0.00097 against 0.0101 (0.096 of C1's; the mark was a fifth; 1.5B: a
+    tenth), k3 KL 6.3e-6 against 4.8e-4, largest importance ratio 1.14 against 2.62,
+    fraction with |log ratio| > 0.1: 0.001% against 2.7%.
+  - **(g) Loss scaler: pass.** No step with a non-finite gradient norm in the 31 steps
+    logged, so no skipped step; verl's warning for a non-finite norm does not appear.
+    The scale, derived and not read (D-089, Q56): 65,536, its initial value.
+  - **(h) No inf or NaN: pass.** 51 logged values checked at each of the 25 steps
+    (`actor/loss`, `actor/pg_loss`, `actor/grad_norm`, `actor/entropy`, `actor/ppo_kl`,
+    every `mismatch/*` and `rollout_corr/*`): all finite. `mismatch/n_nonfinite` 0 of
+    9,770,097 tokens.
+  - **(i) Gradient norms: fail on the first of the two marks.** Steps 1 to 25: C2
+    median 0.224 (0.126 to 0.664), C1 median 0.321 (0.210 to 0.709): C2 at 0.70 of C1,
+    and the mark was within 25%. The second mark holds, barely: C2's largest norm is
+    2.97 times its median (mark: 3). No step of either run reaches the 1.0 clip. 1.5B
+    C2 over the same steps: median 0.084 to 0.086, 0.068 to 0.108, flat.
+    By blocks of five steps, C1 then C2:
+
+    | steps | gradient norm | C2 / C1 | reward | entropy |
+    |---|---|---|---|---|
+    | 1 to 5 | 0.494, 0.400 | 0.81 | 0.442, 0.445 | 0.523, 0.548 |
+    | 6 to 10 | 0.460, 0.450 | 0.98 | 0.463, 0.484 | 0.532, 0.477 |
+    | 11 to 15 | 0.324, 0.209 | 0.65 | 0.520, 0.647 | 0.408, 0.238 |
+    | 16 to 20 | 0.258, 0.190 | 0.74 | 0.570, 0.708 | 0.311, 0.173 |
+    | 21 to 25 | 0.266, 0.161 | 0.61 | 0.642, 0.757 | 0.259, 0.156 |
+
+  - **The stop.** `scripts/modal_stop.py --app ap-yfFtbXCWSJM89rJFCZ7IO2` at 04:25:33
+    UTC, exit code 0 ("stopped app ...; nothing of it runs any more"). C2's last logged
+    step is 31; its newest checkpoint is step 25. Settled with `modal_sync.py
+    --settle-unfinished`: 0.548 h, the formula's estimate $10.73; Modal had billed $2.22
+    when read (not yet complete). C1 was not touched: at step 38 when C2 was stopped,
+    its values finite.
+  - **Budget after the stop:** main line $681.58 committed of $799.71 (C1 at its worst
+    case of $120.13, C2 at $2.22 so far), $118.13 left.
+- **Possible explanation** (recorded, not concluded; one seed of each): in both runs
+  the gradient norm falls as the policy's entropy falls, and C2's entropy fell sooner
+  (0.24 by steps 11 to 15, where C1 has 0.41) while its reward rose sooner (0.65
+  against 0.52). Over steps 1 to 10, before the two part, the norms are about equal
+  (0.81 and 0.98 of C1's by block). At like entropy (0.23 to 0.29: C1's steps 18 to 25,
+  C2's steps 11 to 13) C2's mean norm is 0.217 against C1's 0.253. On this reading the
+  failed mark measures C2 being further along at step 25, not a numerical fault of
+  FP16: nothing is non-finite, no step was skipped and nothing reaches the clip. The
+  mark was written from 1.5B, where the norm stayed flat over the first 25 steps
+  although C2's entropy also fell sooner there (0.26 against 0.51 at steps 21 to 25;
+  norm 0.082 against 0.090), so it did not allow for a norm that tracks the entropy.
+  Whether C2 learning faster than C1 in its first 25 steps is an effect of the
+  condition or of the seed is not something one run of each can say.
+- **Follow-up:** whether C2 resumes from its step-25 checkpoint is the user's call
+  (Q57). C1 goes on; it is re-projected at step 200.

@@ -4419,6 +4419,82 @@ revisit it, phase ID (P0-P11).
   bills for the smoke launches differ from the formula's estimates by more than a
   dollar; the user changes the step count or the cap.
 
+## D-089 — The 7B runs are approved and launched: C1 and C2 together, 400 steps, a cap of the estimate plus 25% a run; the main line's cap is $799.71; C2's step-25 check also covers FP16 on both sides, the loss scaler, non-finite values and gradient norms; both runs are re-projected at step 200
+
+- **Date:** 2026-12-25 (2026-12-26 UTC)
+- **Phase:** P10
+- **Decision (the user's, answering Q55 (a) and (b)):** "Approved with a 25% cap per run
+  (about $120.24 each). Launch C1 and C2 together. For C2's step-25 check, besides the
+  usual checks, confirm FP16 is active on both the vLLM and trainer sides, the loss
+  scaler is working (report its scale and any skipped steps), there are no inf or NaN in
+  loss, gradients or log-probs, and gradient norms are in line with 1.5B C2. If anything
+  fails, stop C2 only and report. Re-project both runs at step 200 as well."
+- **What was done (Claude's, within that):**
+  1. **Run files:** `configs/runs/q7b__c1__s0.yaml` and `q7b__c2__s0.yaml`, the runs of
+     D-088's table (config hashes `145ec4589b4b` and `0b661368f551`, the ones O-083
+     checked). `tests/test_runconfig.py` holds the files to that definition.
+  2. **Cap.** `modal/budget.yaml` `total_cap_usd` goes from $576.75 to $799.71: the
+     $559.23 the main line had committed, plus $240.48 (two runs at $96.19, plus 25%).
+     The 7B plan row names the two run ids.
+  3. **Approved together, then launched.** The guard was run on both files without
+     recording (both passed; the two worst cases, $240.26, fit in the $240.48 left and
+     the total stays under $1,615), then each was launched with `--gpu H100 --max-hours
+     6.24 --max-usd 120.24 --sec-per-step 42.7`: approval `4fe7cd6b2c79`, app
+     `ap-zpAPqYOHmzpVfiXlHrN1YK` (C1, 03:51 UTC) and approval `49cdd13b9799`, app
+     `ap-yfFtbXCWSJM89rJFCZ7IO2` (C2, 03:52 UTC). Worst case $120.13 each. Committed
+     after both: $799.49 on the main line, $1,032.58 of the credit.
+  4. **Git state of the launches:** commit `cd37b86`, with the run files, the cap and
+     the tests of this entry not yet committed (every grid run so far has recorded an
+     uncommitted tree; the config hash is what pins a run's settings).
+  5. **An evaluation job for the 7B runs is listed, not priced:** `p10_eval_q7b` in
+     `configs/eval_jobs.yaml`, so that every grid run has a job (`tests/test_evals.py`).
+     It is not approved and gets its own table (Q55 (d)).
+  6. **The step-25 check, pass marks written before either run reached step 25.**
+     Both runs: D-088 item 6, (a) to (e); (e) against the 25% cap. For C2 also:
+     - (f) **FP16 on both sides.** vLLM: `dtype=torch.float16` in the log of each of the
+       four engines. Trainer: `mixed_precision.param_dtype: fp16` over `model_dtype:
+       fp32` in the config verl composed. And as a check that does not rest on a log
+       line: C2's mean |log ratio| over steps 1 to 25 is at most a fifth of C1's at 7B
+       (at 1.5B it was a tenth: 0.00097 against 0.0095); one side in another precision
+       would put it at C1's level or above.
+     - (g) **The loss scaler.** With `param_dtype: fp16` verl 0.9.1 creates a
+       `ShardedGradScaler(growth_interval=400)` (D-033). verl logs neither its scale nor
+       a skipped step, and does not save it in a checkpoint. What the logs do give: a
+       step is skipped exactly when a gradient is non-finite, and the gradient norm verl
+       logs is taken over those same gradients after unscaling, one optimizer step per
+       training step; so the number of skipped steps is the number of steps with a
+       non-finite `actor/grad_norm`. The scale is then known but not read: it starts at
+       65,536 (torch's default), halves at each skipped step and doubles only after 400
+       unskipped steps in a row, so it is 65,536 x 0.5^(skipped steps) up to step 399.
+       Pass mark: no skipped step. Reported as derived, not as a reading (Q56).
+     - (h) **No inf or NaN:** `actor/loss`, `actor/pg_loss`, `actor/grad_norm` and every
+       `mismatch/*` and `rollout_corr/*` value finite at every step, and
+       `mismatch/n_nonfinite` 0 (the log-probs of both engines, token by token).
+     - (i) **Gradient norms in line with 1.5B C2.** At 1.5B, steps 1 to 25: C2's median
+       0.084 to 0.086 over the three seeds, C1's 0.086 to 0.089 (C2 at 0.94 to 1.00 of
+       C1), no step above 1.3 times its run's median. The norm grows with the model (7B
+       C1 in the smoke test: 0.37), so "in line" is the same relation to C1: C2's median
+       over steps 1 to 25 within 25% of 7B C1's over the same steps, and no step above 3
+       times C2's median. The values are reported beside 1.5B C2's.
+     If any of (a) to (i) fails for C2: C2 alone is stopped (`scripts/modal_stop.py
+     --app ap-yfFtbXCWSJM89rJFCZ7IO2`) and reported; C1 goes on. If (a) to (d) fail for
+     C1, C1 is stopped and reported (D-088 item 6).
+  7. **Step 200:** `scripts/step_check.py <run_id> --through 200 --gpu H100 --cap-left
+     ...` on both runs: speed, hours and bill so far, the projected bill at step 400
+     against the $120.24 cap; and (g) to (i) again for C2 over steps 1 to 200.
+- **Why:** the user's approval; the 25% covers a host up to a quarter slower than the
+  smoke test's (D-088 item 7).
+- **Alternatives considered:**
+  - *Logging the scaler's scale from inside the trainer's worker before launching.* It
+    needs a subclass or a patch of verl's worker, which for C1 to C4 is verl's own
+    (D-008, D-009), in code no 7B smoke test has run. Not done without asking; the
+    derived figure is exact as long as verl's code is what D-033 read. Q56.
+  - *Waiting for a commit before launching.* The user said to launch; the run files are
+    in the next commit.
+- **Revisit if:** a step is skipped (the scale is then no longer its initial value, and
+  a resume would reset it: verl does not checkpoint the scaler); either run projects
+  above its cap at step 25 or step 200.
+
 ## Open questions
 
 - **Q1 (2026-11-25, P0) — Where is the git remote?** This directory is not a git
@@ -5073,3 +5149,29 @@ revisit it, phase ID (P0-P11).
   of the 7B checkpoints is not in the plan; it gets its own table before it runs.
   Blocking for the 7B launches: (a) and (b). Q54, Q50, Q43, Q44, Q34 and Q23 to Q25 are
   still open.
+- **Q55, answered in part (2026-12-25):** the user: "Approved with a 25% cap per run
+  (about $120.24 each). Launch C1 and C2 together. […] Re-project both runs at step 200
+  as well." (a) and (b) are D-089. (c), the smoke test's two checkpoints and Volume
+  storage, and (d), the 7B evaluation, are still open.
+- **Q56 (2026-12-25, P10) — Should the loss scaler's scale be logged directly?** The
+  user asked for C2's scale and skipped steps. verl 0.9.1 logs neither and does not
+  checkpoint the scaler. Skipped steps can be counted exactly from the logged gradient
+  norm; the scale follows from that count but is not read (D-089 item 6 (g)). Reading
+  it needs a patch of verl's worker (a print of `scaler.get_scale()` after each step),
+  which would be new code in the training path of a run already launched, and a restart
+  to take effect. Not done. Claude's recommendation: leave it unless a step is skipped.
+  Not blocking. Q55 (c) and (d), Q54, Q50, Q43, Q44, Q34 and Q23 to Q25 are still open.
+- **Q57 (2026-12-25, P10) — Does 7B C2 resume from its step-25 checkpoint?** C2 was
+  stopped at step 31 because its gradient norms failed the mark of D-089 item 6 (i)
+  (median 0.70 of C1's; the mark was within 25%); every other mark passed (O-084).
+  Options: (a) resume it from step 25 under a new approval: 375 steps at its measured
+  47.2 s a step are about $99.40, plus a restart of about $2; the $109.51 left of its
+  $120.24 cap covers that, and the main line has $118.13 left ($109.62 once Modal bills
+  the stopped launch in full); the loss scaler starts again at 65,536, which changes
+  nothing without a skipped step. With (a), a gradient-norm mark for the rest of the
+  run is needed: Claude's proposal is no non-finite norm, no skipped step and no step
+  above the 1.0 clip, and C2's norm compared with C1's at like entropy rather than at
+  like step. (b) Leave it stopped and decide after C1 finishes. (c) Resume and also run
+  a second seed of each condition later to see whether C2's faster start is the seed.
+  Claude's recommendation: (a). Blocking for C2 only; C1 goes on. Q56, Q55 (c) and (d),
+  Q54, Q50, Q43, Q44, Q34 and Q23 to Q25 are still open.

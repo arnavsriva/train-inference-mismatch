@@ -28,9 +28,14 @@
 #   smoke tests of 1.5B C4 and 1.5B C3, 0.5 h on H100:2 each (smoke allowance) $10.02
 # The figure is for the whole of 7b; nothing of it is launched before the user approves
 # the batch's launch table.
+# Batch 7b and all later launches are in the ledger at Modal's bill but for the second 7B
+# smoke launch, at its estimate. For the two 7B runs of P10 (D-088, D-089; the user,
+# 2026-12-25: "Approved with a 25% cap per run (about $120.24 each)"):
+#   committed before the 7B runs (every main-line launch so far)             $559.23
+#   7B C1 and C2: estimate $192.38 (2 x $96.19), +25%                        $240.48
 # D-080: the user dropped C3's smoke test (q15b__c3__s0 is its own check at step 25), so
 # one smoke test of $5.01 and not two: $296.59 + $275.15 + $5.01.
-total_cap_usd: 576.75
+total_cap_usd: 799.71
 
 # The project's Modal credit, as the user gave it, and the playbook's rule: "stop and ask
 # me if cumulative spend passes 85% of remaining credit" (D-060, D-061). The $1,900 is the
@@ -158,6 +163,7 @@ plan:
     # the 7B launch table, steps included, waits for the user's approval (D-088), and this
     # line changes nothing about the runs.
     measured_gpu_hours_each: 19.98
+    run_ids: [q7b__c1__s0, q7b__c2__s0]
   # The P8 evaluations on the fallback line (D-082, D-083): the 94 checkpoints the pilot job
   # left, in two jobs on one A100-80GB each. Priced from the pilot (O-080): 156 s a 0.5B
   # checkpoint and 250 s a 1.5B one, start to start, so 2.25 h for the 50 at 0.5B and 3.1 h

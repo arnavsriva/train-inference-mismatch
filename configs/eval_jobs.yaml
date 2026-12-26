@@ -27,3 +27,7 @@ jobs:
     runs: ["q05b__*"]
   p8_eval_q15b:
     runs: ["q15b__*"]
+  # The 7B runs of P10 (D-089): listed so that every grid run has a job. Not priced and
+  # not approved: it gets its own table before it is launched (Q55).
+  p10_eval_q7b:
+    runs: ["q7b__*"]

@@ -49,7 +49,8 @@ def test_a_save_that_did_not_finish_is_never_evaluated():
 def test_the_grid_runs_are_the_runs_evaluated():
     runs = evalplan.grid_runs()
     ids = {r["run_id"] for r in runs}
-    assert len(runs) == 30 and all(r["purpose"] == "grid" for r in runs)
+    assert len(runs) == 32 and all(r["purpose"] == "grid" for r in runs)
+    assert {"q7b__c1__s0", "q7b__c2__s0"} <= ids  # the 7B runs of P10 (D-089)
     assert {f"q15b__{c}__s{s}" for c in ("c1", "c2", "c3", "c4") for s in (0, 1, 2)} <= ids
     assert {f"q05b__{c}__s{s}" for c in ("c0", "c1", "c2", "c3", "c4", "c1h100") for s in (0, 1, 2)} <= ids
     assert not any(i.startswith(("p1_", "p2_", "p3_", "p5_", "p6_", "p7_")) for i in ids)
@@ -343,7 +344,9 @@ def test_in_a_container_the_checkpoints_are_read_from_the_mounted_volume(tmp_pat
 def test_the_jobs_cover_every_grid_run_and_the_smoke_job_is_never_a_result():
     jobs = evalplan.load_jobs()
     grid = [r["run_id"] for r in evalplan.grid_runs()]
-    assert set(evalplan.job_runs(jobs["p8_eval_q05b"], grid)) | set(evalplan.job_runs(jobs["p8_eval_q15b"], grid)) == set(grid)
+    by_size = [evalplan.job_runs(jobs[name], grid) for name in ("p8_eval_q05b", "p8_eval_q15b", "p10_eval_q7b")]
+    assert set().union(*by_size) == set(grid) and sum(len(runs) for runs in by_size) == len(grid)
+    assert by_size[2] == ["q7b__c1__s0", "q7b__c2__s0"]
     assert evalplan.job_runs(jobs["p8_eval_pilot"], grid) == ["q05b__c1__s0", "q15b__c1__s0"]
     assert jobs["p8_eval_smoke"]["limit"] == 8 and jobs["p8_eval_smoke"]["final_only"] is True
     assert not any(job.get("limit") for name, job in jobs.items() if name != "p8_eval_smoke")

@@ -1,0 +1,13 @@
+# 7B run (P10): 400 steps of C1 (vLLM bf16, trainer bf16) on MATH, seed 0, with
+# Qwen2.5-Math-7B. On Modal, four H100s.
+# The 7B confirmation of the 1.5B result, C1 against C2, one seed (DECISIONS.md D-087,
+# D-088, D-089). The same as a 1.5B run but for the model and the four GPUs; 400 steps as
+# at 1.5B. A run may already have used this file: do not change it.
+run_id: q7b__c1__s0
+phase: P10
+purpose: grid
+condition: c1
+model: qwen7b_math
+seed: 0
+total_steps: 400
+allow_gpu: H100
