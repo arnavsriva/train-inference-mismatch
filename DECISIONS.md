@@ -4551,6 +4551,74 @@ revisit it, phase ID (P0-P11).
   and entropy together with a worse outcome; a need for the zero-advantage share in the
   paper (it would have to be logged in a new run).
 
+## D-091 — C2's failure checks get numbers: entropy below 0.02 with reward falling over 25 steps, validation down by more than 0.05 between evals, truncation above 30%, or any NaN or inf; this replaces item 2 of D-090
+
+- **Date:** 2026-12-26
+- **Phase:** P10
+- **The user's words:** "Resume 7B C2 from its step-25 checkpoint under the same cap. Log
+  in DECISIONS.md that the gradient-norm mark was an untested threshold. It's replaced
+  for C2 by failure checks: entropy below 0.02 with training reward falling over 25
+  steps, validation dropping by more than 0.05 between evals, truncation above 30%, or
+  any NaN or inf. Add an OBSERVATIONS.md entry with this table (C2 ahead on reward,
+  entropy falling faster, lower gradient norm explained by more groups with zero
+  advantage). Include the zero-advantage group share and the step-25 validation for
+  both runs, which weren't in this table. Report both runs at step 200."
+- **Decision:**
+  1. **The gradient-norm mark of D-089 item 6 (i) was an untested threshold** (as in
+     D-090 item 1). It is withdrawn for C2.
+  2. **It is replaced for C2 by four failure checks.** D-090 item 2 set no number; these
+     are the user's numbers and they replace that item:
+     - (a) entropy below 0.02 with the training reward falling over 25 steps;
+     - (b) validation accuracy dropping by more than 0.05 between evals;
+     - (c) truncation above 30%;
+     - (d) any NaN or inf.
+  3. **How each is read** (Claude's reading where the words leave a choice):
+     - (a) a step's `actor/entropy` below 0.02 and the mean `critic/score/mean` of the
+       latest 25 steps below the mean of the 25 steps before them;
+     - (b) strict validation accuracy at an eval more than 0.05 below the eval before it
+       (evals are every 25 steps);
+     - (c) a step's `response_length/clip_ratio` above 0.30;
+     - (d) a non-finite value in any logged field of a step, or `mismatch/n_nonfinite`
+       above 0.
+  4. **A failed check stops C2 only and is reported,** as the user set for the step-25
+     check in D-089 ("If anything fails, stop C2 only and report"). Claude carries that
+     over here; the user's words above do not say it again.
+  5. **How they are checked:** a watcher on the laptop fetches C2's logs every three
+     minutes and runs the checks (a scratch script, not repo code:
+     `/private/tmp/claude-501/s/283051238753/scratchpad/p10/c2_checks.py`). It reads
+     only. The stop rule inside the container (D-084) is unchanged and still stops the
+     run on a non-finite value or a reward below half its peak for 50 steps, whether or
+     not the laptop is awake. If the laptop sleeps, checks (a) to (c) are late, not
+     lost.
+  6. **The resume was already done** under D-090 (06:43 UTC, approval `eca4b0c6c143`,
+     app `ap-y85riDfLnrp3cKBXUS7kWO`, worst case $109.37 inside the $109.51 left of
+     C2's cap). It was not launched a second time. It started from the step-25
+     checkpoint: the resume validation at step 25 is 0.740, as before the stop, and
+     steps 26 to 28 were logged from 06:50 UTC at about 35 s a step. FP16 is on both
+     sides in the new launch (`rollout.dtype=float16`, trainer `param_dtype: fp16`,
+     `reduce_dtype: fp32`); config hash `0b661368f551`, unchanged.
+  7. **The checks pass so far:** C2 steps 1 to 31 and the new steps 26 to 28: lowest
+     entropy 0.143, highest truncation 13.3%, validation 0.668 then 0.740, no
+     non-finite value. On C1 through step 260, for information only (the checks are
+     C2's): lowest entropy 0.105, highest truncation 12.5%, largest validation drop
+     between evals 0.008, no non-finite value.
+  8. **Both runs are reported at step 200:** C1's step 200 is in O-086; C2's is reported
+     next to it when C2 gets there, with the gradient norm (D-090 item 6).
+  9. **Not done: the zero-advantage group share.** It was never logged and cannot be
+     recovered (O-087, O-088), so the observation records "more groups with zero
+     advantage" as the proposed explanation of the lower gradient norm, not as a
+     measured one.
+- **Why:** the user's instruction. Numbers that mark real failure (no entropy left while
+  the reward falls, a validation drop, runaway length, a non-finite value) do not depend
+  on how the gradient norm is made up, which is what broke the first mark.
+- **Alternatives considered:** the qualitative checks of D-090 item 2 (replaced: they
+  left the judgement to Claude); putting the checks into the container's stop rule
+  (needs a code change while both runs are going); applying them to C1 as stop marks
+  (the user set them for C2; C1 keeps D-084).
+- **What would make us revisit it:** a check firing on a run that is healthy by its
+  reward and validation; a failure these four do not catch; the user reading (a), (b) or
+  (c) differently from item 3.
+
 ## Open questions
 
 - **Q1 (2026-11-25, P0) — Where is the git remote?** This directory is not a git

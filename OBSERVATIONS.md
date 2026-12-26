@@ -4526,3 +4526,71 @@ ends belong here too.
 - **Follow-up:** C2 resumed from step 25 (D-090). Its steps 26 to 31 are run again, so
   `metrics.jsonl` will hold those steps twice, as after the earlier resumes. Gradient
   norm, reward, validation and entropy are read against C1 at step 200.
+
+## O-088 — The 7B C2 against C1 table of steps 1 to 31 with the step-25 validation added; the zero-advantage group share could not be added because it was never logged, so "more zero-advantage groups" stays a proposed explanation of C2's lower gradient norm; C2 resumed from step 25 and is running
+
+- **Date:** 2026-12-26 (06:53 to 07:05 UTC)
+- **Run id(s):** `q7b__c2__s0` (steps 1 to 31 of the stopped launch; resumed under
+  approval `eca4b0c6c143`, app `ap-y85riDfLnrp3cKBXUS7kWO`), `q7b__c1__s0` (running)
+- **Why now:** the user asked for an entry with the table of O-087, the zero-advantage
+  group share and the step-25 validation for both runs (words quoted in D-091). O-087
+  stands as written; this entry adds to it.
+- **What was seen** (`results/raw/<run>/metrics.jsonl`; means over the steps of each
+  window, C1 then C2; the gradient norm is the median):
+
+  | | steps 1 to 10 | steps 11 to 20 | steps 21 to 31 | steps 1 to 31 |
+  |---|---|---|---|---|
+  | training reward | 0.452 / 0.464 | 0.545 / 0.678 | 0.656 / 0.749 | 0.555 / 0.634 |
+  | entropy | 0.528 / 0.513 | 0.359 / 0.206 | 0.230 / 0.156 | 0.368 / 0.287 |
+  | response length, tokens | 773 / 794 | 818 / 779 | 768 / 670 | 786 / 745 |
+  | truncated at 2,048 tokens | 10.5% / 11.4% | 10.3% / 7.6% | 8.5% / 3.9% | 9.7% / 7.5% |
+  | gradient norm, median | 0.442 / 0.412 | 0.280 / 0.197 | 0.272 / 0.156 | 0.321 / 0.188 |
+  | k3 KL | 5.3e-4 / 9e-6 | 4.7e-4 / 6e-6 | 3.9e-4 / 5e-6 | 4.6e-4 / 7e-6 |
+  | abs log ratio, mean | 0.0109 / 0.0014 | 0.0094 / 0.0009 | 0.0075 / 0.0008 | 0.0092 / 0.0010 |
+  | importance ratio, p99 | 1.116 / 1.015 | 1.113 / 1.013 | 1.108 / 1.012 | 1.112 / 1.013 |
+  | frac abs log ratio > 0.1 | 2.9% / 0 | 2.7% / 0 | 2.3% / 0 | 2.6% / 0 |
+  | zero-advantage groups (all 8 rewards equal) | not logged | not logged | not logged | not logged |
+
+  | validation, 500 problems | step 0 | step 25 | change |
+  |---|---|---|---|
+  | C1, strict | 0.676 | 0.734 | +0.058 |
+  | C2, strict | 0.668 | 0.740 | +0.072 |
+  | C1, flex | 0.680 | 0.734 | +0.054 |
+  | C2, flex | 0.670 | 0.740 | +0.070 |
+  | C1, answers boxed | 0.946 | 0.960 | +0.014 |
+  | C2, answers boxed | 0.942 | 0.964 | +0.022 |
+
+  - **In words:** C2 is ahead of C1 on training reward from step 11 on; its entropy
+    falls faster and then holds near 0.15; its responses are shorter and less often
+    truncated; its gradient norm is lower (0.585 of C1's over steps 1 to 31); its
+    validation at step 25 is level with C1's (0.740 against 0.734, three problems of
+    500).
+  - **The zero-advantage group share cannot be given.** Checked again: the only reward
+    figures in `metrics.jsonl` and in `train.log` are each step's mean, largest and
+    smallest score, reward and advantage; `trainer.rollout_data_dir` is null, so no
+    rollout or reward by group was saved in either run; and C1's step-25 checkpoint is
+    pruned, so it cannot be measured again at like steps either. The only trace: the
+    largest advantage is 2.475 (a group with one right answer in eight) at every step of
+    C1 and at 28 of C2's 31 steps; at C2's steps 20, 25 and 30 it is 1.620, so no group
+    there had exactly one right answer.
+  - **What the logs do show about the gradient norm and the reward:** in C1 alone the
+    median norm falls as the reward rises (0.321 at reward 0.53 over steps 1 to 25,
+    0.266 at 0.73 over steps 26 to 100, 0.148 at 0.77 over steps 101 to 200; O-086),
+    and at like reward and entropy C2's norm is 0.76 of C1's instead of 0.585 (O-085).
+  - **The resume:** C2 started again from its step-25 checkpoint at 06:44 UTC. The
+    resume validation at step 25 is 0.740, the same as before the stop; steps 26 to 28
+    were logged from 06:50 UTC (reward 0.729, 0.770, 0.793; entropy 0.155, 0.157,
+    0.147; gradient norm 0.132, 0.129, 0.135; about 35 s a step). FP16 on both sides in
+    the new launch. The four failure checks of D-091 pass on everything logged so far.
+- **Possible explanation.** For the lower gradient norm, the explanation the user named
+  and Claude also proposed in O-087: with a higher reward C2 has more groups in which
+  all eight answers are right; those groups have zero advantage, and their tokens still
+  count in the token mean, so the gradient is smaller. It fits what the logs show (the
+  norm falls with rising reward inside C1 too, and part of the gap closes at like
+  reward), but it is **not measured**: the share of zero-advantage groups, which would
+  test it, was not logged in any run. Recorded, not concluded: C2 ahead of C1 on reward
+  over the first 31 steps, on one seed.
+- **Follow-up:** both runs are reported at step 200 (C1's is O-086; C2's when it gets
+  there, with its gradient norm). If the zero-advantage share is wanted for the paper,
+  it has to be logged in a new run or measured from saved checkpoints on a GPU; neither
+  is planned or approved.
